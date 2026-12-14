@@ -11,7 +11,7 @@
 | 当前 task | M4 / T4.4 gate 已完成，停在 M4 gate |
 | 下一个动作 | M5 / T5.1 IEC101（需新 goal） |
 | 阻塞 | 无 |
-| 最近代码提交 | `7378e1e` feat: implement M3 Modbus OPC UA REST runtime；`2b3c888` chore: cap clippy parallel jobs；`88c7a8e` test: smoke simulator run across all protocols；`fd0f9e1` test: cover Modbus projection rebuild |
+| 最近代码提交 | `2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104；M3：`7378e1e` feat: implement M3 Modbus OPC UA REST runtime、`88c7a8e` test: smoke simulator run across all protocols、`fd0f9e1` test: cover Modbus projection rebuild |
 | 门禁 | `just gate` / `just gate-full` 通过（2026-12-15） |
 
 ## 2. 里程碑

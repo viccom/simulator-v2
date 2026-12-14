@@ -271,6 +271,8 @@ Modbus/OPC UA/REST 实际动态端口；依次用 Modbus 写 50、REST 写 25、
 `iec104sim-core` 的 rustls deprecated 警告来自只读 sibling dev-dep，不影响本地 crate 的
 `-D warnings` 门禁。
 
+代码提交：`2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104。
+
 ### 2026-12-15 / M4 / IEC104 + manager evidence
 
     iec104_gi_cot3_quality_control_clock_and_reconnect ... ok
