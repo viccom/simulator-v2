@@ -1,0 +1,326 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::SystemTime;
+
+use sim_core::config::{LuaCfg, Owner};
+use sim_core::data::DataValue;
+use sim_core::model::{Device, Model};
+use sim_core::runtime::Runtime;
+use sim_core::seed::device_seed;
+use sim_core::snapshot::Snapshot;
+use sim_core::value::Value;
+use sim_core::write::ScriptWrite;
+
+use crate::ctx::{self, CtxData, CtxVar};
+use crate::device::LuaDevice;
+use crate::hotload;
+use crate::loader;
+use crate::{Error, Result};
+
+pub struct LuaRuntime {
+    pub core: Runtime,
+    lua_devices: BTreeMap<String, LuaDevice>,
+    mtimes: BTreeMap<String, SystemTime>,
+    base_tick_ms: u64,
+    next_due_s: BTreeMap<String, f64>,
+}
+
+impl LuaRuntime {
+    pub fn new(model: std::sync::Arc<Model>) -> Result<Self> {
+        let core = Runtime::new(model.clone())?;
+        let mut require_paths = vec![model.scripts_root.join("lib")];
+        let config_stdlib = model
+            .source_path
+            .parent()
+            .map(|parent| parent.join("stdlib"))
+            .filter(|path| path.is_dir());
+        require_paths.push(config_stdlib.unwrap_or_else(|| {
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../stdlib")
+        }));
+        let mut lua_devices = BTreeMap::new();
+        let mut mtimes = BTreeMap::new();
+        for device in model.devices.values() {
+            let Some(script_name) = &device.script else {
+                continue;
+            };
+            let script = loader::load_script(&model.scripts_root, script_name)?;
+            let seed = device_seed(model.simulation.seed, &device.id);
+            let lua_device = LuaDevice::new(
+                device.id.clone(),
+                script.clone(),
+                device.lua.clone(),
+                seed,
+                require_paths.clone(),
+            )?;
+            if let Some(time) = hotload::modified(&script.path) {
+                mtimes.insert(device.id.clone(), time);
+            }
+            lua_devices.insert(device.id.clone(), lua_device);
+        }
+        let base_tick_ms = core
+            .devices
+            .values()
+            .map(|device| device.device.tick_ms)
+            .reduce(gcd)
+            .unwrap_or(100);
+        let next_due_s = core.devices.keys().map(|id| (id.clone(), 0.0)).collect();
+        let mut runtime = Self {
+            core,
+            lua_devices,
+            mtimes,
+            base_tick_ms,
+            next_due_s,
+        };
+        let ids: Vec<String> = runtime.lua_devices.keys().cloned().collect();
+        for id in ids {
+            runtime.init_device(&id);
+        }
+        Ok(runtime)
+    }
+
+    pub fn base_tick_ms(&self) -> u64 {
+        self.base_tick_ms
+    }
+
+    pub fn lua_device(&self, id: &str) -> Option<&LuaDevice> {
+        self.lua_devices.get(id)
+    }
+
+    pub fn is_degraded(&self, id: &str) -> bool {
+        self.lua_devices
+            .get(id)
+            .map(|device| device.degraded)
+            .unwrap_or(false)
+    }
+
+    pub fn step_virtual(&mut self) -> Result<()> {
+        self.core.clock.advance_virtual(self.base_tick_ms);
+        self.core.tick_count += 1;
+        let now = self.core.clock.now_s();
+        let ids: Vec<String> = self.core.devices.keys().cloned().collect();
+        for id in ids {
+            let due = self.next_due_s.get(&id).copied().unwrap_or(0.0);
+            if now + 1e-9 >= due {
+                let dt = self.core.device_dt(&id, now);
+                self.core.update_sources_for_device(&id, now)?;
+                self.run_tick(&id, dt);
+                let tick_s = self
+                    .core
+                    .devices
+                    .get(&id)
+                    .map(|device| {
+                        device.device.tick_ms as f64 / 1000.0 * self.core.clock.time_scale
+                    })
+                    .unwrap_or(0.0);
+                self.next_due_s.insert(id, due + tick_s);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn step_virtual_n(&mut self, steps: usize) -> Result<()> {
+        for _ in 0..steps {
+            self.step_virtual()?;
+        }
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.core.snapshot()
+    }
+
+    pub fn write(&mut self, device_id: &str, tag: &str, value: Value) -> Result<bool> {
+        let accepted = if let Some(lua_device) = self.lua_devices.get(device_id) {
+            if lua_device.degraded {
+                return Ok(false);
+            }
+            let data = self.ctx_data(device_id, true)?;
+            match lua_device.call_on_write(data, tag, value.clone()) {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    self.record_failure(device_id, error.to_string());
+                    return Ok(false);
+                }
+            }
+        } else {
+            true
+        };
+        if !accepted {
+            return Ok(false);
+        }
+        self.core
+            .apply_external_write(device_id, tag, value, sim_core::write::WriteSource::Rest)
+            .map_err(|error| Error::Script(error.to_string()))?;
+        Ok(true)
+    }
+
+    pub fn reload_device(&mut self, device_id: &str, reset_state: bool) -> Result<()> {
+        let script_name = self
+            .core
+            .model
+            .devices
+            .get(device_id)
+            .and_then(|device| device.script.clone())
+            .ok_or_else(|| Error::Script(format!("device {device_id:?} has no script")))?;
+        let script = loader::load_script(&self.core.model.scripts_root, &script_name)?;
+        let Some(lua_device) = self.lua_devices.get_mut(device_id) else {
+            return Err(Error::Script(format!("device {device_id:?} has no Lua VM")));
+        };
+        lua_device.reload(script.clone(), reset_state)?;
+        if let Some(time) = hotload::modified(&script.path) {
+            self.mtimes.insert(device_id.to_string(), time);
+        }
+        self.core.mark_recovered(device_id);
+        if reset_state {
+            self.init_device(device_id);
+        }
+        Ok(())
+    }
+
+    pub fn reload_if_changed(&mut self) -> Vec<(String, String)> {
+        let ids: Vec<String> = self.lua_devices.keys().cloned().collect();
+        let mut errors = Vec::new();
+        for id in ids {
+            let Some(lua_device) = self.lua_devices.get(&id) else {
+                continue;
+            };
+            if !lua_device.cfg.watch {
+                continue;
+            }
+            let Some(current) = hotload::modified(&lua_device.script.path) else {
+                continue;
+            };
+            let changed = self
+                .mtimes
+                .get(&id)
+                .map(|previous| current > *previous)
+                .unwrap_or(true);
+            if changed {
+                if let Err(error) = self.reload_device(&id, false) {
+                    errors.push((id, error.to_string()));
+                }
+            }
+        }
+        errors
+    }
+
+    fn init_device(&mut self, device_id: &str) {
+        let result = (|| -> Result<()> {
+            let Some(_) = self.lua_devices.get(device_id) else {
+                return Ok(());
+            };
+            let data = self.ctx_data(device_id, false)?;
+            let lua_device = self.lua_devices.get(device_id).unwrap();
+            lua_device.call_on_init(data.clone())?;
+            let writes = ctx::take_writes(&data);
+            self.core
+                .apply_script_writes(device_id, writes)
+                .map_err(|error| Error::Script(error.to_string()))?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                if let Some(device) = self.lua_devices.get_mut(device_id) {
+                    device.mark_success();
+                }
+            }
+            Err(error) => self.record_failure(device_id, error.to_string()),
+        }
+    }
+
+    fn run_tick(&mut self, device_id: &str, dt: f64) {
+        let result = (|| -> Result<()> {
+            let Some(lua_device) = self.lua_devices.get(device_id) else {
+                return Ok(());
+            };
+            if lua_device.degraded {
+                return Ok(());
+            }
+            let data = self.ctx_data(device_id, false)?;
+            lua_device.call_on_tick(data.clone(), dt)?;
+            let writes: Vec<ScriptWrite> = ctx::take_writes(&data);
+            self.core
+                .apply_script_writes(device_id, writes)
+                .map_err(|error| Error::Script(error.to_string()))?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                if let Some(device) = self.lua_devices.get_mut(device_id) {
+                    device.mark_success();
+                }
+            }
+            Err(error) => self.record_failure(device_id, error.to_string()),
+        }
+    }
+
+    fn record_failure(&mut self, device_id: &str, message: String) {
+        eprintln!("[sim-lua] device {device_id} failure: {message}");
+        let threshold = self
+            .lua_devices
+            .get(device_id)
+            .map(|device| device.cfg.fail_threshold)
+            .unwrap_or(1);
+        if let Some(device) = self.lua_devices.get_mut(device_id) {
+            device.mark_failure(message.clone(), threshold);
+            if device.degraded {
+                self.core.mark_degraded(device_id, message);
+            }
+        }
+    }
+
+    fn ctx_data(&self, device_id: &str, in_on_write: bool) -> Result<Rc<RefCell<CtxData>>> {
+        let device = self
+            .core
+            .model
+            .devices
+            .get(device_id)
+            .ok_or_else(|| Error::Script(format!("unknown device {device_id:?}")))?;
+        let snapshot = self
+            .core
+            .snapshot_device(device_id)
+            .ok_or_else(|| Error::Script(format!("unknown device {device_id:?}")))?;
+        let snapshot = snapshot
+            .variable_ids
+            .iter()
+            .cloned()
+            .zip(snapshot.values)
+            .collect::<BTreeMap<_, _>>();
+        let vars = device
+            .variables
+            .iter()
+            .map(|variable| {
+                (
+                    variable.id.clone(),
+                    CtxVar {
+                        data_type: variable.data_type,
+                        owner: variable.owner,
+                        script_override: variable.script_override,
+                        script_writable: variable.script_writable,
+                    },
+                )
+            })
+            .collect();
+        Ok(Rc::new(RefCell::new(CtxData {
+            device_id: device_id.to_string(),
+            snapshot,
+            vars,
+            params: device.cfg.params.clone(),
+            now_s: self.core.clock.now_s(),
+            writes: BTreeMap::new(),
+            in_on_write,
+        })))
+    }
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
+}
+
+#[allow(dead_code)]
+fn _types(_: &Device, _: &LuaCfg, _: &DataValue, _: Owner) {}

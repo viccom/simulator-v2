@@ -22,6 +22,11 @@ properties:
     minLength: 1
     default: "scripts"
     description: 脚本根目录，相对配置文件所在目录。
+  types_root:
+    type: string
+    minLength: 1
+    default: "types"
+    description: 设备类型模板根目录；模板库，不是运行时加载源。
   rest:
     $ref: "#/$defs/rest"
   log:
@@ -155,15 +160,31 @@ $defs:
         default: true
         description: 是否监听脚本文件变化并热加载。
 
+  enum_entry:
+    type: object
+    additionalProperties: false
+    required: [value, label]
+    properties:
+      value:
+        $ref: "#/$defs/scalar"
+      label:
+        type: string
+        minLength: 1
+
   rest:
     type: object
     additionalProperties: false
     properties:
+      enabled:
+        type: boolean
+        default: true
       bind:
         type: string
         minLength: 1
         default: "127.0.0.1:8080"
-        description: "host:port；写 \"off\" 关闭 REST。"
+        not:
+          const: "off"
+        description: "host:port；关闭 REST 用 enabled: false。"
       enable_web:
         type: boolean
         default: true
@@ -221,6 +242,7 @@ $defs:
         type: integer
         minimum: 0
         maximum: 255
+        description: 只允许在设备级 bindings.modbus 中出现；设备类型级由语义校验拒绝。
       blocks:
         type: object
         propertyNames:
@@ -389,7 +411,7 @@ $defs:
         enum: [measurement, status, control, setpoint, configuration, diagnostic]
       access:
         type: string
-        enum: [R, W, RW]
+        enum: [R, RW]
         description: 面向协议客户端的读写权限。
       owner:
         type: string
@@ -415,10 +437,10 @@ $defs:
           仅 owner=source 有意义：源更新节拍。实际间隔向上取整到 device.tick_ms
           （或全局 tick_ms）；缺省为每个设备 tick。
       enum:
-        type: object
-        additionalProperties:
-          type: string
-        description: 值到显示标签的映射。
+        type: array
+        items:
+          $ref: "#/$defs/enum_entry"
+        description: 值到显示标签的映射；数组保序且保留 value 的原始类型。
       default:
         $ref: "#/$defs/scalar"
       source:
@@ -465,7 +487,7 @@ $defs:
         then:
           properties:
             access:
-              enum: [W, RW]
+              const: RW
       - if:
           properties:
             owner:
@@ -511,7 +533,7 @@ $defs:
         enum: [measurement, status, control, setpoint, configuration, diagnostic]
       access:
         type: string
-        enum: [R, W, RW]
+        enum: [R, RW]
       owner:
         type: string
         enum: [source, script, client]
@@ -532,9 +554,9 @@ $defs:
         minimum: 10
         maximum: 60000
       enum:
-        type: object
-        additionalProperties:
-          type: string
+        type: array
+        items:
+          $ref: "#/$defs/enum_entry"
       default:
         $ref: "#/$defs/scalar"
       source:
@@ -595,6 +617,9 @@ $defs:
         type: string
       script:
         $ref: "#/$defs/script_name"
+      enabled:
+        type: boolean
+        default: true
       tick_ms:
         type: integer
         minimum: 10
@@ -632,7 +657,9 @@ $defs:
       bind:
         type: string
         minLength: 1
-        description: "host:port；写 \"off\" 关闭该实例。"
+        not:
+          const: "off"
+        description: "host:port；关闭该实例用 enabled: false。"
       devices:
         type: array
         items:

@@ -1,0 +1,526 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::config::*;
+use crate::error::{Result, ValidationError};
+use crate::model::{Model, VariableDef};
+
+pub fn validate_plant_file(file: &PlantFile) -> Result<()> {
+    if file.version != 1 {
+        return Err(ValidationError::new("/version", "only schema version 1 is supported").into());
+    }
+    validate_identifier(&file.plant.id, "/plant/id")?;
+    if file.scripts_root.is_empty() {
+        return Err(ValidationError::new("/scripts_root", "must not be empty").into());
+    }
+    if file.types_root.is_empty() {
+        return Err(ValidationError::new("/types_root", "must not be empty").into());
+    }
+    if file.simulation.tick_ms < 10 || file.simulation.tick_ms > 60000 {
+        return Err(
+            ValidationError::new("/simulation/tick_ms", "must be between 10 and 60000").into(),
+        );
+    }
+    if !(file.simulation.time_scale.is_finite() && file.simulation.time_scale > 0.0) {
+        return Err(ValidationError::new("/simulation/time_scale", "must be > 0").into());
+    }
+    validate_lua(&file.lua, "/lua")?;
+    validate_rest(&file.rest)?;
+
+    for (id, device_type) in &file.device_types {
+        validate_identifier(id, &format!("/device_types/{id}"))?;
+        if let Some(script) = &device_type.default_script {
+            validate_script_name(script, &format!("/device_types/{id}/default_script"))?;
+        }
+        reject_type_unit_id(
+            &device_type.bindings,
+            &format!("/device_types/{id}/bindings/modbus"),
+        )?;
+        let mut seen = BTreeSet::new();
+        for (index, variable) in device_type.variables.iter().enumerate() {
+            validate_identifier(
+                &variable.id,
+                &format!("/device_types/{id}/variables/{index}/id"),
+            )?;
+            if !seen.insert(variable.id.clone()) {
+                return Err(ValidationError::new(
+                    format!("/device_types/{id}/variables/{index}/id"),
+                    "duplicate variable id",
+                )
+                .into());
+            }
+        }
+    }
+
+    let mut seen_devices = BTreeSet::new();
+    for (index, device) in file.devices.iter().enumerate() {
+        validate_identifier(&device.id, &format!("/devices/{index}/id"))?;
+        if !seen_devices.insert(device.id.clone()) {
+            return Err(ValidationError::new(
+                format!("/devices/{index}/id"),
+                "duplicate device id",
+            )
+            .into());
+        }
+        if !file.device_types.contains_key(&device.device_type) {
+            return Err(ValidationError::new(
+                format!("/devices/{index}/type"),
+                format!("unknown device type {:?}", device.device_type),
+            )
+            .into());
+        }
+        if let Some(tick_ms) = device.tick_ms {
+            if !(10..=60000).contains(&tick_ms) {
+                return Err(ValidationError::new(
+                    format!("/devices/{}/tick_ms", device.id),
+                    "must be between 10 and 60000",
+                )
+                .into());
+            }
+        }
+        if let Some(script) = &device.script {
+            validate_script_name(script, &format!("/devices/{}/script", device.id))?;
+        }
+        if let Some(lua) = &device.lua {
+            validate_lua_override(lua, &format!("/devices/{}/lua", device.id))?;
+        }
+    }
+
+    for (id, driver) in &file.drivers {
+        validate_identifier(id, &format!("/drivers/{id}"))?;
+        reject_bind_off(driver.bind.as_deref(), &format!("/drivers/{id}/bind"))?;
+        if driver
+            .devices
+            .as_ref()
+            .is_some_and(|devices| devices.is_empty())
+        {
+            return Err(ValidationError::new(
+                format!("/drivers/{id}/devices"),
+                "devices must not be empty; omit it to select all",
+            )
+            .into());
+        }
+    }
+
+    Ok(())
+}
+
+pub fn validate_model(model: &Model) -> Result<()> {
+    for (id, device_type) in &model.device_types {
+        reject_type_unit_id(
+            &device_type.bindings,
+            &format!("/device_types/{id}/bindings/modbus"),
+        )?;
+    }
+    for device in model.devices.values() {
+        if device.tick_ms < 10 || device.tick_ms > 60000 {
+            return Err(ValidationError::new(
+                format!("/devices/{}/tick_ms", device.id),
+                "must be between 10 and 60000",
+            )
+            .into());
+        }
+        validate_lua(&device.lua, &format!("/devices/{}/lua", device.id))?;
+        let mut seen = BTreeSet::new();
+        for variable in &device.variables {
+            if !seen.insert(variable.id.clone()) {
+                return Err(ValidationError::new(
+                    format!("/devices/{}/variables/{}", device.id, variable.id),
+                    "duplicate variable id",
+                )
+                .into());
+            }
+            validate_variable(device, variable)?;
+        }
+    }
+    validate_drivers(model)?;
+    Ok(())
+}
+
+fn validate_variable(device: &crate::model::Device, variable: &VariableDef) -> Result<()> {
+    let pointer = format!("/devices/{}/variables/{}", device.id, variable.id);
+    match variable.owner {
+        Owner::Source => {
+            if variable.source.is_none() {
+                return Err(ValidationError::new(
+                    format!("{pointer}/source"),
+                    "owner: source requires source",
+                )
+                .into());
+            }
+            if variable.access != Access::R {
+                return Err(ValidationError::new(
+                    format!("{pointer}/access"),
+                    "owner: source requires access: R",
+                )
+                .into());
+            }
+        }
+        Owner::Script => {
+            if variable.source.is_some() {
+                return Err(ValidationError::new(
+                    format!("{pointer}/source"),
+                    "owner: script cannot define source",
+                )
+                .into());
+            }
+            if variable.access != Access::R {
+                return Err(ValidationError::new(
+                    format!("{pointer}/access"),
+                    "owner: script requires access: R",
+                )
+                .into());
+            }
+        }
+        Owner::Client => {
+            if variable.source.is_some() {
+                return Err(ValidationError::new(
+                    format!("{pointer}/source"),
+                    "owner: client cannot define source",
+                )
+                .into());
+            }
+            if variable.access != Access::Rw {
+                return Err(ValidationError::new(
+                    format!("{pointer}/access"),
+                    "owner: client requires access: RW",
+                )
+                .into());
+            }
+        }
+    }
+    if variable.script_override && variable.owner != Owner::Source {
+        return Err(ValidationError::new(
+            format!("{pointer}/script_override"),
+            "script_override is only valid for owner: source",
+        )
+        .into());
+    }
+    if variable.script_writable && variable.owner != Owner::Client {
+        return Err(ValidationError::new(
+            format!("{pointer}/script_writable"),
+            "script_writable is only valid for owner: client",
+        )
+        .into());
+    }
+    if let Some(interval_ms) = variable.interval_ms {
+        if variable.owner != Owner::Source {
+            return Err(ValidationError::new(
+                format!("{pointer}/interval_ms"),
+                "interval_ms is only valid for owner: source",
+            )
+            .into());
+        }
+        if !(10..=60000).contains(&interval_ms) {
+            return Err(ValidationError::new(
+                format!("{pointer}/interval_ms"),
+                "must be between 10 and 60000",
+            )
+            .into());
+        }
+    }
+    if let Some([min, max]) = variable.range {
+        if !variable.data_type.is_numeric() {
+            return Err(ValidationError::new(
+                format!("{pointer}/range"),
+                "range is only valid for numeric variables",
+            )
+            .into());
+        }
+        if !(min.is_finite() && max.is_finite() && min <= max) {
+            return Err(ValidationError::new(
+                format!("{pointer}/range"),
+                "range must be finite and min <= max",
+            )
+            .into());
+        }
+    }
+    if variable.precision.is_some() && !variable.data_type.is_numeric() {
+        return Err(ValidationError::new(
+            format!("{pointer}/precision"),
+            "precision is only valid for numeric variables",
+        )
+        .into());
+    }
+    let mut enum_values = Vec::new();
+    for (index, entry) in variable.enum_values.iter().enumerate() {
+        if entry.label.is_empty() {
+            return Err(ValidationError::new(
+                format!("{pointer}/enum/{index}/label"),
+                "label must not be empty",
+            )
+            .into());
+        }
+        let value = entry
+            .value
+            .clone()
+            .into_value(variable.data_type, &format!("{pointer}/enum/{index}/value"))?;
+        if enum_values.contains(&value) {
+            return Err(ValidationError::new(
+                format!("{pointer}/enum/{index}/value"),
+                "duplicate enum value",
+            )
+            .into());
+        }
+        enum_values.push(value);
+    }
+    let mut deps = BTreeSet::new();
+    for dep in &variable.depends_on {
+        if dep == &variable.id {
+            return Err(ValidationError::new(
+                format!("{pointer}/depends_on"),
+                "variable cannot depend on itself",
+            )
+            .into());
+        }
+        if !device
+            .variables
+            .iter()
+            .any(|candidate| candidate.id == *dep)
+        {
+            return Err(ValidationError::new(
+                format!("{pointer}/depends_on"),
+                format!("unknown dependency {dep:?}"),
+            )
+            .into());
+        }
+        if !deps.insert(dep.clone()) {
+            return Err(ValidationError::new(
+                format!("{pointer}/depends_on"),
+                "duplicate dependency",
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_drivers(model: &Model) -> Result<()> {
+    let mut by_protocol: BTreeMap<Protocol, BTreeMap<String, String>> = BTreeMap::new();
+    for (driver_id, driver) in &model.drivers {
+        if !driver.enabled {
+            continue;
+        }
+        reject_bind_off(
+            driver.bind.as_deref(),
+            &format!("/drivers/{driver_id}/bind"),
+        )?;
+        let devices = driver_device_set(model, driver_id, driver)?;
+        let slot = by_protocol.entry(driver.protocol).or_default();
+        for device in devices {
+            if let Some(previous) = slot.insert(device.clone(), driver_id.clone()) {
+                return Err(ValidationError::new(
+                    format!("/drivers/{driver_id}/devices"),
+                    format!("device {device:?} is already selected by driver {previous:?}"),
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn driver_device_set(
+    model: &Model,
+    driver_id: &str,
+    driver: &DriverCfg,
+) -> Result<BTreeSet<String>> {
+    let mut devices: BTreeSet<String> = match &driver.devices {
+        Some(ids) => {
+            let mut selected = BTreeSet::new();
+            for id in ids {
+                if id == "*" {
+                    selected.extend(
+                        model
+                            .devices
+                            .values()
+                            .filter(|d| d.enabled)
+                            .map(|d| d.id.clone()),
+                    );
+                } else if !model.devices.contains_key(id) {
+                    return Err(ValidationError::new(
+                        format!("/drivers/{driver_id}/devices"),
+                        format!("unknown device {id:?}"),
+                    )
+                    .into());
+                } else if model.devices[id].enabled {
+                    selected.insert(id.clone());
+                }
+            }
+            selected
+        }
+        None => model
+            .devices
+            .values()
+            .filter(|d| d.enabled)
+            .map(|d| d.id.clone())
+            .collect(),
+    };
+    if let Some(filter) = &driver.filter {
+        if let Some(types) = &filter.types {
+            for ty in types {
+                if !model.device_types.contains_key(ty) {
+                    return Err(ValidationError::new(
+                        format!("/drivers/{driver_id}/filter/types"),
+                        format!("unknown device type {ty:?}"),
+                    )
+                    .into());
+                }
+            }
+            devices.retain(|id| {
+                model
+                    .devices
+                    .get(id)
+                    .is_some_and(|device| types.contains(&device.device_type))
+            });
+        }
+        if let Some(groups) = &filter.groups {
+            let known: BTreeSet<&str> = model
+                .devices
+                .values()
+                .flat_map(|device| device.variables.iter().filter_map(|v| v.group.as_deref()))
+                .collect();
+            for group in groups {
+                if !known.contains(group.as_str()) {
+                    return Err(ValidationError::new(
+                        format!("/drivers/{driver_id}/filter/groups"),
+                        format!("unknown group {group:?}"),
+                    )
+                    .into());
+                }
+            }
+            devices.retain(|id| {
+                model.devices.get(id).is_some_and(|device| {
+                    device
+                        .variables
+                        .iter()
+                        .any(|variable| variable.group.as_ref().is_some_and(|g| groups.contains(g)))
+                })
+            });
+        }
+    }
+    Ok(devices)
+}
+
+fn validate_rest(rest: &RestCfg) -> Result<()> {
+    reject_bind_off(Some(&rest.bind), "/rest/bind")?;
+    Ok(())
+}
+
+fn validate_lua(lua: &LuaCfg, pointer: &str) -> Result<()> {
+    if lua.mem_limit_mb == 0 {
+        return Err(ValidationError::new(format!("{pointer}/mem_limit_mb"), "must be >= 1").into());
+    }
+    if lua.hook_instr_limit < 1000 {
+        return Err(
+            ValidationError::new(format!("{pointer}/hook_instr_limit"), "must be >= 1000").into(),
+        );
+    }
+    if lua.callback_timeout_ms == 0 {
+        return Err(
+            ValidationError::new(format!("{pointer}/callback_timeout_ms"), "must be >= 1").into(),
+        );
+    }
+    if lua.fail_threshold == 0 {
+        return Err(
+            ValidationError::new(format!("{pointer}/fail_threshold"), "must be >= 1").into(),
+        );
+    }
+    Ok(())
+}
+
+fn validate_lua_override(lua: &LuaOverrideCfg, pointer: &str) -> Result<()> {
+    if let Some(value) = lua.mem_limit_mb {
+        if value == 0 {
+            return Err(
+                ValidationError::new(format!("{pointer}/mem_limit_mb"), "must be >= 1").into(),
+            );
+        }
+    }
+    if let Some(value) = lua.hook_instr_limit {
+        if value < 1000 {
+            return Err(ValidationError::new(
+                format!("{pointer}/hook_instr_limit"),
+                "must be >= 1000",
+            )
+            .into());
+        }
+    }
+    if let Some(value) = lua.callback_timeout_ms {
+        if value == 0 {
+            return Err(ValidationError::new(
+                format!("{pointer}/callback_timeout_ms"),
+                "must be >= 1",
+            )
+            .into());
+        }
+    }
+    if let Some(value) = lua.fail_threshold {
+        if value == 0 {
+            return Err(
+                ValidationError::new(format!("{pointer}/fail_threshold"), "must be >= 1").into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn reject_type_unit_id(bindings: &Bindings, pointer: &str) -> Result<()> {
+    let Some(modbus) = bindings.get("modbus").and_then(|value| value.as_mapping()) else {
+        return Ok(());
+    };
+    if modbus
+        .get(serde_yaml::Value::String("unit_id".into()))
+        .is_some()
+    {
+        return Err(ValidationError::new(
+            pointer,
+            "unit_id is only allowed at device-level bindings.modbus",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn reject_bind_off(bind: Option<&str>, pointer: &str) -> Result<()> {
+    if bind == Some("off") {
+        return Err(ValidationError::new(
+            pointer,
+            "bind: off is not supported; use enabled: false",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub fn validate_identifier(value: &str, pointer: &str) -> Result<()> {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return Err(ValidationError::new(pointer, "identifier must not be empty").into());
+    };
+    if !first.is_ascii_alphabetic() {
+        return Err(ValidationError::new(pointer, "identifier must start with a letter").into());
+    }
+    if value.len() > 64 || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(ValidationError::new(
+            pointer,
+            "identifier must be 1-64 chars of [A-Za-z0-9_-]",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub fn validate_script_name(value: &str, pointer: &str) -> Result<()> {
+    if value.len() > 124 || !value.ends_with(".lua") {
+        return Err(ValidationError::new(pointer, "script must be a .lua file").into());
+    }
+    let stem = &value[..value.len() - 4];
+    if stem.is_empty()
+        || !stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(ValidationError::new(pointer, "script name must be [A-Za-z0-9_-]+.lua").into());
+    }
+    Ok(())
+}

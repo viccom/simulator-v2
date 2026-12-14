@@ -3,6 +3,7 @@
 
 function on_init(ctx)
   ctx.state.level = 5.0
+  ctx:set("level", ctx.state.level)
 end
 
 function on_tick(ctx, dt)

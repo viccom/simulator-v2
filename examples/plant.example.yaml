@@ -11,8 +11,10 @@ simulation:
   seed: 1
 
 scripts_root: scripts
+types_root: types
 
 rest:
+  enabled: true
   bind: "127.0.0.1:8080"
   enable_web: true
 
@@ -72,10 +74,6 @@ device_types:
           modbus: { kind: holding_register, address: 6, type: f32, byte_order: ab_cd }
           opcua: {}
 
-    bindings:
-      modbus:
-        unit_id: 1
-
 devices:
   - id: tank1
     type: tank
@@ -83,6 +81,9 @@ devices:
     params:
       rated_flow: 20
       area_m2: 1.0
+    bindings:
+      modbus:
+        unit_id: 1
 
   - id: tank2
     type: tank

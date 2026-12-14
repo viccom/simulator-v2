@@ -1,0 +1,11 @@
+[package]
+name = "sim-lua"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sim-core.workspace = true
+mlua.workspace = true
+thiserror.workspace = true

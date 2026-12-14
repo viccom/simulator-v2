@@ -1,0 +1,461 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::value::{DataType, Scalar};
+
+pub type Bindings = BTreeMap<String, serde_yaml::Value>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Access {
+    R,
+    #[serde(rename = "RW")]
+    Rw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Owner {
+    Source,
+    Script,
+    Client,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariableKind {
+    Measurement,
+    Status,
+    Control,
+    Setpoint,
+    Configuration,
+    Diagnostic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClockMode {
+    Real,
+    Virtual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    Opcua,
+    Modbus,
+    Iec104,
+    Iec101,
+    Pmu,
+    S7,
+    Eip,
+    Melsec,
+    Fins,
+    Dlms,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlantFile {
+    pub version: u32,
+    pub plant: PlantCfg,
+    #[serde(default)]
+    pub simulation: SimulationCfg,
+    #[serde(default)]
+    pub lua: LuaCfg,
+    #[serde(default = "default_scripts_root")]
+    pub scripts_root: String,
+    #[serde(default = "default_types_root")]
+    pub types_root: String,
+    #[serde(default)]
+    pub rest: RestCfg,
+    #[serde(default)]
+    pub log: LogCfg,
+    pub device_types: BTreeMap<String, DeviceTypeCfg>,
+    pub devices: Vec<DeviceCfg>,
+    #[serde(default)]
+    pub drivers: BTreeMap<String, DriverCfg>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlantCfg {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SimulationCfg {
+    #[serde(default = "default_tick_ms")]
+    pub tick_ms: u64,
+    #[serde(default = "default_clock")]
+    pub clock: ClockMode,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default = "default_time_scale")]
+    pub time_scale: f64,
+    #[serde(default)]
+    pub epoch_ms: Option<i64>,
+}
+
+impl Default for SimulationCfg {
+    fn default() -> Self {
+        Self {
+            tick_ms: default_tick_ms(),
+            clock: default_clock(),
+            seed: 0,
+            time_scale: default_time_scale(),
+            epoch_ms: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LuaCfg {
+    #[serde(default = "default_mem_limit_mb")]
+    pub mem_limit_mb: u64,
+    #[serde(default = "default_hook_instr_limit")]
+    pub hook_instr_limit: u64,
+    #[serde(default = "default_callback_timeout_ms")]
+    pub callback_timeout_ms: u64,
+    #[serde(default = "default_fail_threshold")]
+    pub fail_threshold: u32,
+    #[serde(default = "default_watch")]
+    pub watch: bool,
+}
+
+impl Default for LuaCfg {
+    fn default() -> Self {
+        Self {
+            mem_limit_mb: default_mem_limit_mb(),
+            hook_instr_limit: default_hook_instr_limit(),
+            callback_timeout_ms: default_callback_timeout_ms(),
+            fail_threshold: default_fail_threshold(),
+            watch: default_watch(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LuaOverrideCfg {
+    pub mem_limit_mb: Option<u64>,
+    pub hook_instr_limit: Option<u64>,
+    pub callback_timeout_ms: Option<u64>,
+    pub fail_threshold: Option<u32>,
+    pub watch: Option<bool>,
+}
+
+impl LuaCfg {
+    pub fn apply_override(&self, over: &LuaOverrideCfg) -> Self {
+        Self {
+            mem_limit_mb: over.mem_limit_mb.unwrap_or(self.mem_limit_mb),
+            hook_instr_limit: over.hook_instr_limit.unwrap_or(self.hook_instr_limit),
+            callback_timeout_ms: over.callback_timeout_ms.unwrap_or(self.callback_timeout_ms),
+            fail_threshold: over.fail_threshold.unwrap_or(self.fail_threshold),
+            watch: over.watch.unwrap_or(self.watch),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestCfg {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_rest_bind")]
+    pub bind: String,
+    #[serde(default = "default_true")]
+    pub enable_web: bool,
+}
+
+impl Default for RestCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind: default_rest_bind(),
+            enable_web: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogCfg {
+    #[serde(default = "default_log_level")]
+    pub level: String,
+    #[serde(default = "default_log_format")]
+    pub format: String,
+}
+
+impl Default for LogCfg {
+    fn default() -> Self {
+        Self {
+            level: default_log_level(),
+            format: default_log_format(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceTypeCfg {
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub default_script: Option<String>,
+    pub variables: Vec<VariableCfg>,
+    #[serde(default)]
+    pub bindings: Bindings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceCfg {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub device_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub vendor: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub serial: Option<String>,
+    #[serde(default)]
+    pub firmware: Option<String>,
+    #[serde(default)]
+    pub script: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub tick_ms: Option<u64>,
+    #[serde(default)]
+    pub lua: Option<LuaOverrideCfg>,
+    #[serde(default)]
+    pub params: BTreeMap<String, Scalar>,
+    #[serde(default)]
+    pub overrides: BTreeMap<String, VariableOverrideCfg>,
+    #[serde(default)]
+    pub bindings: Bindings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariableCfg {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub data_type: DataType,
+    pub kind: VariableKind,
+    pub access: Access,
+    pub owner: Owner,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub range: Option<[f64; 2]>,
+    #[serde(default)]
+    pub precision: Option<u8>,
+    #[serde(default)]
+    pub interval_ms: Option<u64>,
+    #[serde(default, rename = "enum")]
+    pub enum_values: Vec<EnumEntry>,
+    #[serde(default)]
+    pub default: Option<Scalar>,
+    #[serde(default)]
+    pub source: Option<SourceCfg>,
+    #[serde(default)]
+    pub script_override: bool,
+    #[serde(default)]
+    pub script_writable: bool,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub bindings: Bindings,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariableOverrideCfg {
+    #[serde(rename = "type")]
+    pub data_type: Option<DataType>,
+    pub kind: Option<VariableKind>,
+    pub access: Option<Access>,
+    pub owner: Option<Owner>,
+    pub group: Option<String>,
+    pub unit: Option<String>,
+    pub range: Option<[f64; 2]>,
+    pub precision: Option<u8>,
+    pub interval_ms: Option<u64>,
+    #[serde(rename = "enum")]
+    pub enum_values: Option<Vec<EnumEntry>>,
+    pub default: Option<Scalar>,
+    pub source: Option<SourceCfg>,
+    pub script_override: Option<bool>,
+    pub script_writable: Option<bool>,
+    pub depends_on: Option<Vec<String>>,
+    pub bindings: Option<Bindings>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnumEntry {
+    pub value: Scalar,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceCfg {
+    pub constant: Option<ConstantSrc>,
+    pub sine: Option<SineSrc>,
+    pub random: Option<RandomSrc>,
+    pub ramp: Option<RampSrc>,
+    pub step: Option<StepSrc>,
+    pub expr: Option<ExprSrc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConstantSrc {
+    pub value: Scalar,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SineSrc {
+    pub amplitude: f64,
+    pub period_s: f64,
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub phase: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RandomSrc {
+    pub min: f64,
+    pub max: f64,
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RampSrc {
+    pub step: f64,
+    pub min: f64,
+    pub max: f64,
+    pub initial: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepSrc {
+    pub values: Vec<Scalar>,
+    #[serde(default)]
+    pub hold_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExprSrc {
+    pub expr: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriverCfg {
+    pub protocol: Protocol,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub bind: Option<String>,
+    #[serde(default)]
+    pub devices: Option<Vec<String>>,
+    #[serde(default)]
+    pub filter: Option<DriverFilterCfg>,
+    #[serde(default)]
+    pub options: BTreeMap<String, serde_yaml::Value>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriverFilterCfg {
+    #[serde(default)]
+    pub types: Option<Vec<String>>,
+    #[serde(default)]
+    pub groups: Option<Vec<String>>,
+}
+
+pub fn default_tick_ms() -> u64 {
+    100
+}
+
+pub fn default_clock() -> ClockMode {
+    ClockMode::Real
+}
+
+pub fn default_time_scale() -> f64 {
+    1.0
+}
+
+pub fn default_scripts_root() -> String {
+    "scripts".to_string()
+}
+
+pub fn default_types_root() -> String {
+    "types".to_string()
+}
+
+pub fn default_rest_bind() -> String {
+    "127.0.0.1:8080".to_string()
+}
+
+pub fn default_log_level() -> String {
+    "info".to_string()
+}
+
+pub fn default_log_format() -> String {
+    "text".to_string()
+}
+
+pub fn default_mem_limit_mb() -> u64 {
+    32
+}
+
+pub fn default_hook_instr_limit() -> u64 {
+    1_000_000
+}
+
+pub fn default_callback_timeout_ms() -> u64 {
+    1000
+}
+
+pub fn default_fail_threshold() -> u32 {
+    3
+}
+
+pub fn default_watch() -> bool {
+    true
+}
+
+pub fn default_true() -> bool {
+    true
+}
