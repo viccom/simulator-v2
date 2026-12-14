@@ -278,7 +278,7 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - T4.1：`DriverManager` 落在 `crates/simulator/src/manager.rs`；命名实例、状态、同协议设备重叠拒绝、单实例失败隔离与旧 driver set 回滚均已实现。
 - T4.2：动态 API 在 `crates/simulator/src/rest.rs`；`PUT /drivers/{id}`、`POST /config/reload`、`GET /config/status`、`GET /events/stream` 已落地。成功 reload 只递增一次 model_version，兼容值从旧 Snapshot 迁移。
 - T4.3：IEC104 复用 `crates/simulator/src/iec104/{link,asdu}.rs` 的 v1 codec，新增 v2 projection server；支持 CA/IOA/TI、STARTDT、GI、COT3、时钟同步、45–51、QDS/CP56 和重连。控制矩阵 e2e 证明 select 不落值、select→execute 落值并回 ActTerm，只读 IOA/未支持 TI/错误 CA 一律负确认且不写模型。
-- T4.4：`just gate-full` 包含 feature 三档、M3/M4 e2e、第三方 IEC104 master、feature 裁剪错误路径；真实 `simulator run` 四协议 smoke 通过（114 测试）。
+- T4.4：`just gate-full` 包含 feature 三档、M3/M4 e2e、第三方 IEC104 master、feature 裁剪错误路径；真实 `simulator run` 四协议 smoke 通过（115 测试）。
 
 ## 7. M5 — 其余协议 + 迁移
 

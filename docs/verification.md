@@ -254,7 +254,7 @@ Modbus/OPC UA/REST 实际动态端口；依次用 Modbus 写 50、REST 写 25、
     schema-check: ok (1 example(s))
     driver_manager: 3 passed
     config_api: 1 passed
-    iec104_e2e: 2 passed
+    iec104_e2e: 3 passed
     iec104_third_party: 1 passed
     feature_gates: 4 passed
     cargo clippy -j 2 -p simulator --no-default-features --features rest --all-targets -- -D warnings
@@ -263,7 +263,7 @@ Modbus/OPC UA/REST 实际动态端口；依次用 Modbus 写 50、REST 写 25、
     cargo build -j 2 -p simulator
     cargo build -j 2 -p simulator --features full
 
-结论：pass。workspace 测试总数 114：sim-core 24、sim-lua 13、simulator 77。
+结论：pass。workspace 测试总数 115：sim-core 24、sim-lua 13、simulator 78。
 `feature_gates` 在 default/minimal/full 三档各跑一次（每档 4 passed）。minimal 档
 `cargo test` 为 8 passed（lib 2 + feature_gates 4 + rest_e2e 2），其余协议测试因
 `[[test]] required-features` 未满足由 cargo 自动跳过；`feature-matrix` 因此不再出现
@@ -271,12 +271,13 @@ Modbus/OPC UA/REST 实际动态端口；依次用 Modbus 写 50、REST 写 25、
 `iec104sim-core` 的 rustls deprecated 警告来自只读 sibling dev-dep，不影响本地 crate 的
 `-D warnings` 门禁。
 
-代码提交：`2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104。
+代码提交：`2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104、`58b9446` test: cover IEC104 projection rebuild。
 
 ### 2026-12-15 / M4 / IEC104 + manager evidence
 
     iec104_gi_cot3_quality_control_clock_and_reconnect ... ok
     iec104_select_execute_matrix_and_negative_confirms ... ok
+    iec104_rebuild_replaces_projection_and_reports_new_model_version ... ok
     iec104_interops_with_independent_master ... ok
     manager_stats_and_apply_modes_cover_live_and_restart ... ok
     manager_rejects_overlap_and_failed_start_rolls_back ... ok
@@ -290,6 +291,12 @@ select 只回 ActCon 且不改模型值；select→execute 才落值并追加 Ac
 
 注意：控制方向帧必须沿用同一 `SeqState` —— 链路层按协议丢弃 N(S) 不同步的 I 帧，
 只有新连接（重连用例）才重置序列号。
+
+`iec104_rebuild_…` 覆盖生命周期里的投影重建：换成 IOA 布局不同的候选模型 rebuild 后，
+status 报 `model_version=2` / 2 点、bind 地址刷新、GI 只出现新 IOA 777（旧 100 消失）、
+且原先可写的控制在只读的新模型上被负确认。**该用例做过变异验证**：临时把 `rebuild`
+改成保留旧映射后，它在大点序断言处 FAILED（`2 passed; 1 failed`），另外两例不受影响，
+证明不是永远为真的测试；随后已把 `server.rs` 还原为提交版本（`git diff` 为空）。
 
 ### 2026-12-15 / M4 / four-protocol `simulator run` smoke
 
