@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sim_core::config::Access;
+use sim_core::config::{Access, ClockMode};
 use sim_core::data::DataValue;
 use sim_core::model::Model;
 use sim_core::quality::Quality;
@@ -417,7 +417,10 @@ fn runtime_write_and_scheduler_determinism() {
         "        source: { constant: { value: 1.0 } }\n      - id: cmd\n        type: f32\n        kind: control\n        access: RW\n        owner: client\n        default: 0",
     );
     let path = temp_config("runtime", &cfg);
-    let model = Arc::new(Model::load(&path).unwrap());
+    let mut model = Model::load(&path).unwrap();
+    model.simulation.clock = ClockMode::Virtual;
+    model.simulation.epoch_ms = Some(0);
+    let model = Arc::new(model);
     let mut a = Scheduler::new(Runtime::new(model.clone()).unwrap());
     let mut b = Scheduler::new(Runtime::new(model).unwrap());
     a.runtime
