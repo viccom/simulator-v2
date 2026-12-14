@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -141,11 +141,16 @@ struct AutoCandidate {
 }
 
 impl ModbusMap {
-    pub fn build(devices: &BTreeMap<String, Device>) -> Result<Self> {
+    pub fn build(
+        devices: &BTreeMap<String, Device>,
+        selected: Option<&BTreeSet<String>>,
+    ) -> Result<Self> {
         let mut used: BTreeMap<(u8, PointKind), Vec<(u32, u32)>> = BTreeMap::new();
         let mut pending: Vec<Pending> = Vec::new();
 
-        for device in devices.values().filter(|device| device.enabled) {
+        for device in devices.values().filter(|device| {
+            device.enabled && selected.is_none_or(|selected| selected.contains(&device.id))
+        }) {
             for variable in &device.variables {
                 let pointer = format!("/devices/{}/variables/{}", device.id, variable.id);
                 let merged = merge_bindings(&device.bindings, &variable.bindings);

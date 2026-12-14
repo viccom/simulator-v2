@@ -7,8 +7,6 @@ rust-version.workspace = true
 
 [dependencies]
 sim-core.workspace = true
+sim-lua.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-sim-lua.workspace = true

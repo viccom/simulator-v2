@@ -21,7 +21,7 @@ pub struct Model {
     pub device_types: BTreeMap<String, DeviceType>,
     pub devices: BTreeMap<String, Device>,
     pub drivers: BTreeMap<String, DriverCfg>,
-    pub modbus: ModbusMap,
+    pub modbus: BTreeMap<String, ModbusMap>,
     pub model_version: u64,
 }
 
@@ -176,11 +176,28 @@ impl Model {
             device_types,
             devices,
             drivers: file.drivers,
-            modbus: ModbusMap::default(),
+            modbus: BTreeMap::new(),
             model_version: 1,
         };
         validate::validate_model(&model)?;
-        model.modbus = ModbusMap::build(&model.devices)?;
+        let modbus_drivers: Vec<(String, DriverCfg)> = model
+            .drivers
+            .iter()
+            .filter(|(_, driver)| driver.enabled && driver.protocol == Protocol::Modbus)
+            .map(|(id, driver)| (id.clone(), driver.clone()))
+            .collect();
+        if modbus_drivers.is_empty() {
+            model.modbus.insert(
+                "__default__".to_string(),
+                ModbusMap::build(&model.devices, None)?,
+            );
+        } else {
+            for (driver_id, driver) in modbus_drivers {
+                let selected = validate::driver_device_set(&model, &driver_id, &driver)?;
+                let map = ModbusMap::build(&model.devices, Some(&selected))?;
+                model.modbus.insert(driver_id, map);
+            }
+        }
         Ok(model)
     }
 
@@ -198,6 +215,18 @@ impl Model {
         self.devices
             .get(device)
             .and_then(|device| device.variables.iter().position(|v| v.id == variable))
+    }
+
+    pub fn modbus_map(&self, driver_id: &str) -> Option<&ModbusMap> {
+        self.modbus.get(driver_id)
+    }
+
+    pub fn modbus_map_any(&self) -> Option<&ModbusMap> {
+        self.modbus.values().next()
+    }
+
+    pub fn modbus_points(&self) -> usize {
+        self.modbus.values().map(|map| map.points.len()).sum()
     }
 }
 

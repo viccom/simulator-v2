@@ -56,3 +56,16 @@ fn require_resolves_only_stdlib_and_physics_works() {
         .unwrap();
     assert!(!ok);
 }
+
+#[test]
+fn dry_run_with_roots_matches_runtime_require_behavior() {
+    let script = LuaScript {
+        name: "require.lua".to_string(),
+        path: PathBuf::from("require.lua"),
+        source: "local p = require('physics')\nfunction on_tick(ctx, dt) end".to_string(),
+    };
+    assert!(script.dry_run(&LuaCfg::default()).is_err());
+    assert!(script
+        .dry_run_with_roots(&LuaCfg::default(), &[stdlib()])
+        .is_ok());
+}

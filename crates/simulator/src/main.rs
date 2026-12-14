@@ -24,6 +24,7 @@ fn run(args: Vec<String>) -> anyhow::Result<()> {
     };
     let print_model = args.iter().any(|arg| arg == "--print-model");
     let model = Model::load(path)?;
+    sim_lua::runtime::validate_model(&model).map_err(|error| anyhow::anyhow!(error.to_string()))?;
     if print_model {
         println!("{}", render_model(&model));
     } else {
@@ -33,7 +34,7 @@ fn run(args: Vec<String>) -> anyhow::Result<()> {
             model.device_types.len(),
             model.devices.len(),
             model.drivers.len(),
-            model.modbus.points.len()
+            model.modbus_points()
         );
     }
     Ok(())
@@ -65,6 +66,6 @@ fn render_model(model: &Model) -> serde_json::Value {
         "plant": model.plant.id,
         "model_version": model.model_version,
         "devices": devices,
-        "modbus_points": model.modbus.points.len(),
+        "modbus_points": model.modbus_points(),
     })
 }

@@ -23,7 +23,12 @@ impl LuaScript {
     }
 
     pub fn dry_run(&self, cfg: &LuaCfg) -> Result<Manifest> {
+        self.dry_run_with_roots(cfg, &[])
+    }
+
+    pub fn dry_run_with_roots(&self, cfg: &LuaCfg, roots: &[PathBuf]) -> Result<Manifest> {
         let lua = engine::new_vm(cfg)?;
+        install_require(&lua, roots)?;
         self.load_into(&lua)?;
         let manifest = manifest::detect(&lua);
         if !manifest.any() {

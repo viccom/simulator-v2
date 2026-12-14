@@ -20,6 +20,8 @@ pub enum WriteError {
     DeviceDisabled(String),
     #[error("variable {0} is not writable by {1:?}")]
     NotWritable(String, WriteSource),
+    #[error("write rejected: {0}")]
+    Rejected(String),
     #[error("type mismatch: {0}")]
     TypeMismatch(String),
     #[error("write queue disconnected")]

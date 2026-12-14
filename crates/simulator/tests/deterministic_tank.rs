@@ -6,6 +6,7 @@ use sim_core::config::ClockMode;
 use sim_core::model::Model;
 use sim_core::quality::Quality;
 use sim_core::value::Value;
+use sim_core::write::WriteSource;
 use sim_lua::runtime::LuaRuntime;
 
 fn example_path() -> PathBuf {
@@ -58,7 +59,9 @@ fn tank_runtime_is_deterministic_and_accepts_commands() {
         "level did not rise: {level:?}"
     );
 
-    assert!(a.write("tank1", "valve_cmd", Value::Float(50.0)).unwrap());
+    assert!(a
+        .write("tank1", "valve_cmd", Value::Float(50.0), WriteSource::Rest)
+        .unwrap());
     a.step_virtual_n(1).unwrap();
     let outflow = a.snapshot().devices["tank1"]
         .get("outflow")
@@ -66,7 +69,56 @@ fn tank_runtime_is_deterministic_and_accepts_commands() {
         .value
         .clone();
     assert_eq!(outflow, Value::Float(10.0));
-    assert!(!a.write("tank1", "level", Value::Float(9.0)).unwrap());
+    assert!(!a
+        .write("tank1", "level", Value::Float(9.0), WriteSource::Rest)
+        .unwrap());
+}
+
+#[test]
+fn real_clock_step_advances_lua_runtime() {
+    let mut model = Model::load(example_path()).unwrap();
+    model.simulation.clock = ClockMode::Real;
+    model.simulation.epoch_ms = Some(0);
+    let mut runtime = LuaRuntime::new(Arc::new(model)).unwrap();
+    runtime.step_real(0.1).unwrap();
+    let snapshot = runtime.snapshot();
+    assert!(
+        snapshot.devices["tank1"]
+            .get("level")
+            .unwrap()
+            .value
+            .as_f64()
+            .unwrap()
+            > 5.0
+    );
+}
+
+#[test]
+fn write_with_ack_reports_accept_and_reject() {
+    let mut runtime = LuaRuntime::new(Arc::new(virtual_example())).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(runtime
+        .write_with_ack(
+            "tank1",
+            "valve_cmd",
+            Value::Float(50.0),
+            WriteSource::Protocol,
+            Some(tx),
+        )
+        .unwrap());
+    assert!(rx.recv().unwrap().is_ok());
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(!runtime
+        .write_with_ack(
+            "tank1",
+            "level",
+            Value::Float(9.0),
+            WriteSource::Protocol,
+            Some(tx),
+        )
+        .unwrap());
+    assert!(rx.recv().unwrap().is_err());
 }
 
 #[test]

@@ -76,7 +76,7 @@ fn model_example_loads_and_modbus_points() {
     let model = Model::load(example_path()).unwrap();
     assert_eq!(model.plant.id, "demo");
     assert_eq!(model.devices.len(), 2);
-    assert_eq!(model.modbus.points.len(), 8);
+    assert_eq!(model.modbus_points(), 8);
     assert_eq!(model.devices["tank1"].tick_ms, 100);
     assert_eq!(
         model.variable("tank1", "valve_cmd").unwrap().access,
@@ -265,7 +265,8 @@ devices:
     let path = temp_config("modbus-auto", cfg);
     let model = Model::load(&path).unwrap();
     let mut addresses = model
-        .modbus
+        .modbus_map_any()
+        .unwrap()
         .points
         .iter()
         .map(|point| (point.variable.as_str(), point.address))
@@ -313,14 +314,16 @@ devices:
     let path = temp_config("modbus-explicit", explicit_cfg);
     let model = Model::load(&path).unwrap();
     let b = model
-        .modbus
+        .modbus_map_any()
+        .unwrap()
         .points
         .iter()
         .find(|point| point.variable == "b")
         .unwrap();
     assert_eq!(b.address, 100);
     let a = model
-        .modbus
+        .modbus_map_any()
+        .unwrap()
         .points
         .iter()
         .find(|point| point.variable == "a")
@@ -372,6 +375,38 @@ devices:
 "#;
     let path = temp_config("modbus-collision", collision);
     assert!(Model::load(&path).is_err());
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn modbus_projection_is_per_driver_instance() {
+    let cfg = r#"
+version: 1
+plant: { id: demo }
+device_types:
+  sensor:
+    variables:
+      - id: x
+        type: u16
+        kind: measurement
+        access: R
+        owner: source
+        source: { constant: { value: 1 } }
+        bindings: { modbus: { kind: holding_register, type: u16, address: 0 } }
+devices:
+  - { id: d1, type: sensor, bindings: { modbus: { unit_id: 1 } } }
+  - { id: d2, type: sensor, bindings: { modbus: { unit_id: 1 } } }
+drivers:
+  a: { protocol: modbus, bind: '127.0.0.1:0', devices: [d1] }
+  b: { protocol: modbus, bind: '127.0.0.1:0', devices: [d2] }
+"#;
+    let path = temp_config("modbus-per-driver", cfg);
+    let model = Model::load(&path).unwrap();
+    assert_eq!(model.modbus.len(), 2);
+    assert_eq!(model.modbus_map("a").unwrap().points.len(), 1);
+    assert_eq!(model.modbus_map("a").unwrap().points[0].device, "d1");
+    assert_eq!(model.modbus_map("b").unwrap().points[0].device, "d2");
+    assert_eq!(model.modbus_points(), 2);
     let _ = fs::remove_file(path);
 }
 
