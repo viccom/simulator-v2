@@ -11,7 +11,7 @@
 | 当前 task | T1.0 Workspace / toolchain / gates |
 | 下一个动作 | 创建 Rust workspace 与 `justfile` |
 | 阻塞 | 无 |
-| 最近提交 | 见 `git log --oneline -5` |
+| 最近提交 | `060a4a7` docs: add implementation plan and execution guardrails；`a0bf80a` chore: bootstrap simulator-v2 M0 design and schema |
 
 ## 2. 里程碑
 

@@ -83,16 +83,16 @@
 
 结论：pass
 
-### 2026-12-14 / M0 / git 初始化
+### 2026-12-14 / M0 / git 初始化与基线提交
 
-命令：`git init -b main`
+命令：`git init -b main`；`git log --oneline -2`
 
 输出：
 
-    Initialized empty Git repository in /home/ncpe/iot-git/simulator-v2/.git/
-    ## No commits yet on main
+    060a4a7 docs: add implementation plan and execution guardrails
+    a0bf80a chore: bootstrap simulator-v2 M0 design and schema
 
-结论：pass（本地仓库；无 remote）
+结论：pass（本地 `main`；无 remote）
 
 ## 6. 已知不可达 / 待验证
 
