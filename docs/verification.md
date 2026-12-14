@@ -197,7 +197,7 @@
 
 结论：pass。workspace 测试总数 58：sim-core 24、sim-lua 13、simulator 21。
 
-代码提交：`7378e1e` feat: implement M3 Modbus OPC UA REST runtime。
+代码提交：`7378e1e` feat: implement M3 Modbus OPC UA REST runtime；后续 `2b3c888` chore: cap clippy parallel jobs。
 
 ### 2026-12-15 / M3 / 协议 e2e 明细
 

@@ -11,7 +11,7 @@
 | 当前 task | M3 / T3.5 gate 已完成，停在 M3 gate |
 | 下一个动作 | M4 / T4.0 feature matrix（需新 goal） |
 | 阻塞 | 无 |
-| 最近代码提交 | `7378e1e` feat: implement M3 Modbus OPC UA REST runtime |
+| 最近代码提交 | `7378e1e` feat: implement M3 Modbus OPC UA REST runtime；`2b3c888` chore: cap clippy parallel jobs |
 | 门禁 | `just gate` / `just gate-full` 通过（2026-12-14） |
 
 ## 2. 里程碑
