@@ -277,3 +277,20 @@ fn modbus_connection_limit_closes_extra_connections() {
         result => panic!("extra connection was not closed: {result:?}"),
     }
 }
+
+#[test]
+fn modbus_rebuild_replaces_projection_and_reports_new_model_version() {
+    let mut harness = Harness::new("rebuild", 8);
+    let mut model = (*harness.sim.state().model).clone();
+    model.model_version = 2;
+    harness
+        .server
+        .rebuild(&model, harness.sim.state())
+        .expect("rebuild modbus projection");
+    harness.bind = harness.server.bind_addr().to_string();
+    assert_eq!(harness.server.status().model_version, 2);
+
+    let mut stream = harness.connect();
+    assert_eq!(read_holding(&mut stream, 1, 0, 2), vec![0, (-5i16) as u16]);
+    assert_eq!(read_holding(&mut stream, 2, 0, 1), vec![0]);
+}
