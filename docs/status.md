@@ -11,7 +11,7 @@
 | 当前 task | M3 / T3.0 Driver trait + minimal registry（未开始） |
 | 下一个动作 | 开 M3 前先读 `docs/implementation-plan.md` 与 `docs/decisions.md` |
 | 阻塞 | 无 |
-| 最近代码提交 | `4e42bb7` feat: implement M1-M2 core model and Lua runtime |
+| 最近代码提交 | `b9426e6` fix: harden M1-M2 preflight for M3 |
 | 门禁 | `just gate` 通过（2026-12-14） |
 
 ## 2. 里程碑
@@ -63,16 +63,24 @@
 
 - 建立三 crate workspace：`sim-core` / `sim-lua` / `simulator`。
 - 实现 Value/Quality/DataValue、model/overrides、bindings 深合并、Modbus 多 unit 地址分配、scheduler/sources/clock/seed、snapshot/write queue、`simulator check`。
-- `cargo test -p sim-core`：23 个测试通过（11 单元 + 12 集成）。
+- `cargo test -p sim-core`：24 个测试通过（11 单元 + 13 集成）。
 - `just gate` 通过。
 
 ### 2026-12-14 / M2
 
 - 实现 mlua 0.12 沙箱、每设备 VM/state、ctx API、脚本 dry-run/manifest、degraded、热加载、physics/alarm stdlib。
 - 储罐示例：确定性两次运行一致、写命令接受/拒绝、液位越限 quality、热加载状态保留/坏脚本回滚、单设备 degraded 不影响其他设备。
-- `cargo test -p sim-lua`：12 个测试通过（4 单元 + 5 ctx + 3 scripts）。
-- `cargo test -p simulator`：5 个测试通过（CLI + degraded + 3 tank）。
+- `cargo test -p sim-lua`：13 个测试通过（4 单元 + 5 ctx + 4 scripts）。
+- `cargo test -p simulator`：8 个测试通过（2 CLI + degraded + 5 tank）。
 - `just gate` 通过；`schema-check: ok`。
+
+### 2026-12-14 / M1-M2 前置修复（M3 review P0）
+
+- 增加 `LuaRuntime::step_real` + `run_real_for`；储罐 real-clock 测试通过。
+- Modbus 投影改为 `BTreeMap<driver_id, ModbusMap>`；每个驱动实例只投影自己选中的设备，多实例同地址测试通过。
+- `simulator check` 接入 Lua dry-run；`dry_run_with_roots` 与运行时 require 根一致，语法错误脚本被 CLI 拒绝。
+- `LuaRuntime::write_with_ack` 接收 `WriteSource` + ack；REST/Protocol 来源可区分，接受/拒绝回执测试通过。
+- `just gate` 再次通过；测试总数 45（sim-core 24、sim-lua 13、simulator 8）。
 
 ## 6. 已知未覆盖 / 下一步
 
@@ -80,6 +88,7 @@
 - 物理 RTU/101 串口环回不可达；M3+ 串口测试用 `socat` pty，Windows COM 可选/SKIP。
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。
 - `simulator` 目前只有 `check` 子命令；没有 `run`/REST 服务。
+- 热加载仍是 `reload_if_changed` 轮询式检测，M3 run loop 需要主动调用。
 
 ## 7. 更新规则
 

@@ -101,7 +101,7 @@
 输出（摘要）：
 
     running 11 tests ... test result: ok. 11 passed
-    Running tests/m1.rs ... running 12 tests ... test result: ok. 12 passed
+    Running tests/m1.rs ... running 13 tests ... test result: ok. 13 passed
 
 结论：pass
 
@@ -123,7 +123,7 @@
 
     unittests: 4 passed
     tests/ctx.rs: 5 passed
-    tests/scripts.rs: 3 passed
+    tests/scripts.rs: 4 passed
 
 结论：pass
 
@@ -133,9 +133,9 @@
 
 输出（摘要）：
 
-    tests/cli_check.rs: 1 passed
+    tests/cli_check.rs: 2 passed
     tests/degraded.rs: 1 passed
-    tests/deterministic_tank.rs: 3 passed
+    tests/deterministic_tank.rs: 5 passed
 
 结论：pass
 
@@ -154,6 +154,29 @@
 结论：pass
 
 代码提交：`4e42bb7` feat: implement M1-M2 core model and Lua runtime。
+
+### 2026-12-14 / M1-M2 前置修复（M3 review P0）
+
+命令：`just gate`
+
+输出（摘要）：
+
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test -j 2 --workspace
+    schema-check: ok (1 example(s))
+
+关键新增测试：
+
+    real_clock_step_advances_lua_runtime ... ok
+    modbus_projection_is_per_driver_instance ... ok
+    check_rejects_lua_syntax_errors ... ok
+    dry_run_with_roots_matches_runtime_require_behavior ... ok
+    write_with_ack_reports_accept_and_reject ... ok
+
+测试总数：45（sim-core 24、sim-lua 13、simulator 8）。
+
+代码提交：`b9426e6` fix: harden M1-M2 preflight for M3。
 
 ## 6. 已知不可达 / 待验证
 
