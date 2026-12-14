@@ -190,15 +190,15 @@
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test -j 2 --workspace
     schema-check: ok (1 example(s))
-    cargo test -j 2 -p simulator --test modbus_e2e     # 4 passed
+    cargo test -j 2 -p simulator --test modbus_e2e     # 5 passed
     cargo test -j 2 -p simulator --test opcua_e2e      # 3 passed
     cargo test -j 2 -p simulator --test rest_e2e       # 2 passed
     cargo test -j 2 -p simulator --test cross_protocol # 2 passed
     cargo test -j 2 -p simulator --test run_smoke      # 1 passed
 
-结论：pass。workspace 测试总数 59：sim-core 24、sim-lua 13、simulator 22。
+结论：pass。workspace 测试总数 60：sim-core 24、sim-lua 13、simulator 23。
 
-代码提交：`7378e1e` feat: implement M3 Modbus OPC UA REST runtime；后续 `2b3c888` chore: cap clippy parallel jobs、`88c7a8e` test: smoke simulator run across all protocols。
+代码提交：`7378e1e` feat: implement M3 Modbus OPC UA REST runtime；后续 `2b3c888` chore: cap clippy parallel jobs、`88c7a8e` test: smoke simulator run across all protocols、`fd0f9e1` test: cover Modbus projection rebuild。
 
 ### 2026-12-15 / M3 / 协议 e2e 明细
 
@@ -206,6 +206,7 @@
     modbus_writes_flow_through_the_model_and_32bit_word_order_roundtrips ... ok
     modbus_maps_unknown_address_and_rejected_write_to_exceptions ... ok
     modbus_connection_limit_closes_extra_connections ... ok
+    modbus_rebuild_replaces_projection_and_reports_new_model_version ... ok
     opcua_browses_reads_writes_and_projects_quality ... ok
     opcua_rejects_write_to_read_only_node ... ok
     opcua_rebuild_uses_new_model_version_and_invalidates_old_session ... ok
