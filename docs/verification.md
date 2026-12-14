@@ -271,7 +271,8 @@ Modbus/OPC UA/REST 实际动态端口；依次用 Modbus 写 50、REST 写 25、
 `iec104sim-core` 的 rustls deprecated 警告来自只读 sibling dev-dep，不影响本地 crate 的
 `-D warnings` 门禁。
 
-代码提交：`2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104、`58b9446` test: cover IEC104 projection rebuild。
+代码提交：`2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104、`58b9446` test: cover IEC104 projection rebuild、`f0157a4` fix: report every rejected config change on the event stream、`afee556` test: freeze the sample before comparing cross-protocol timestamps。
+最终 HEAD 复跑 `just gate-full` → EXIT=0（115 测试），四协议 `simulator run` smoke → EXIT=0。
 
 ### 2026-12-15 / M4 / IEC104 + manager evidence
 

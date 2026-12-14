@@ -11,7 +11,7 @@
 | 当前 task | M4 / T4.4 gate 已完成，停在 M4 gate |
 | 下一个动作 | M5 / T5.1 IEC101（需新 goal） |
 | 阻塞 | 无 |
-| 最近代码提交 | `2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104、`58b9446` test: cover IEC104 projection rebuild；M3：`7378e1e` feat: implement M3 Modbus OPC UA REST runtime、`88c7a8e` test: smoke simulator run across all protocols |
+| 最近代码提交 | `2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104、`58b9446` test: cover IEC104 projection rebuild、`f0157a4` fix: report every rejected config change on the event stream、`afee556` test: freeze the sample before comparing cross-protocol timestamps |
 | 门禁 | `just gate` / `just gate-full` 通过（2026-12-15） |
 
 ## 2. 里程碑
