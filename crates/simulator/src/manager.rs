@@ -150,9 +150,14 @@ impl DriverManager {
 
     pub fn reload_config(&mut self) -> anyhow::Result<u64> {
         let path = self.model.source_path.clone();
-        let mut candidate = Model::load(&path)?;
+        let mut candidate = match Model::load(&path) {
+            Ok(candidate) => candidate,
+            Err(error) => return Err(self.reject(None, error.into())),
+        };
         candidate.model_version = self.model.model_version.saturating_add(1);
-        self.apply_model(Arc::new(candidate))?;
+        if let Err(error) = self.apply_model(Arc::new(candidate)) {
+            return Err(self.reject(None, error));
+        }
         self.events.publish(RuntimeEvent {
             event: "config_applied".to_string(),
             model_version: self.model.model_version,
@@ -180,9 +185,14 @@ impl DriverManager {
         };
         let mut file = self.model.file.clone();
         file.drivers.insert(driver_id.to_string(), cfg);
-        let mut candidate = Model::from_file(file, &self.model.source_path)?;
+        let mut candidate = match Model::from_file(file, &self.model.source_path) {
+            Ok(candidate) => candidate,
+            Err(error) => return Err(self.reject(Some(driver_id.to_string()), error.into())),
+        };
         candidate.model_version = self.model.model_version.saturating_add(1);
-        self.apply_model(Arc::new(candidate))?;
+        if let Err(error) = self.apply_model(Arc::new(candidate)) {
+            return Err(self.reject(Some(driver_id.to_string()), error));
+        }
         self.apply_modes.insert(driver_id.to_string(), mode);
         self.events.publish(RuntimeEvent {
             event: "config_applied".to_string(),
@@ -233,6 +243,21 @@ impl DriverManager {
         self.simulation.stop();
     }
 
+    /// Report a rejected candidate on the event stream and hand the error back.
+    ///
+    /// Both public config entry points route every failure through here, so a
+    /// rejected reload is observable even when the candidate never got far enough
+    /// to build a model.
+    fn reject(&self, driver: Option<String>, error: anyhow::Error) -> anyhow::Error {
+        self.events.publish(RuntimeEvent {
+            event: "config_rejected".to_string(),
+            model_version: self.model.model_version,
+            driver,
+            message: Some(error.to_string()),
+        });
+        error
+    }
+
     fn apply_model(&mut self, candidate: Arc<Model>) -> anyhow::Result<()> {
         let previous = self.simulation.state().snapshot();
         let old_model = self.model.clone();
@@ -264,17 +289,18 @@ impl DriverManager {
                         self.registry = registry;
                     }
                     Err(rollback_error) => {
-                        return Err(anyhow::anyhow!(
+                        // The previous set could not come back either, so the
+                        // reported state must say so instead of leaving stale
+                        // Running entries behind.
+                        let detail = anyhow::anyhow!(
                             "reload failed: {error}; rollback failed: {rollback_error}"
-                        ));
+                        );
+                        for driver_id in self.registry.enabled_driver_ids() {
+                            self.registry.mark_failed(&driver_id, detail.to_string());
+                        }
+                        return Err(detail);
                     }
                 }
-                self.events.publish(RuntimeEvent {
-                    event: "config_rejected".to_string(),
-                    model_version: self.model.model_version,
-                    driver: None,
-                    message: Some(error.to_string()),
-                });
                 Err(error)
             }
         }

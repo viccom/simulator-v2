@@ -164,7 +164,7 @@ async fn config_api_applies_driver_and_reloads_transactionally() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(json(&body)["model_version"], 3);
     let mut seen = String::new();
-    let mut chunk = [0u8; 1024];
+    let mut chunk = [0u8; 4096];
     for _ in 0..20 {
         let read = events.read(&mut chunk).unwrap();
         if read == 0 {
@@ -177,11 +177,32 @@ async fn config_api_applies_driver_and_reloads_transactionally() {
     }
     assert!(seen.contains("config_applied"), "event stream: {seen}");
 
+    // The stream is still open, so the rejected reload must surface there too:
+    // a config that fails validation has to be observable, not just answered 400.
     fs::write(&h.path, "version: 1\nplant: [").unwrap();
     let (status, body) = http(&h.addr, "POST", "/api/v1/config/reload", Some(""));
     assert_eq!(status, 400, "{body}");
     assert!(!json(&body)["error"].as_str().unwrap().is_empty());
+    for _ in 0..20 {
+        let read = events.read(&mut chunk).unwrap();
+        if read == 0 {
+            break;
+        }
+        seen.push_str(&String::from_utf8_lossy(&chunk[..read]));
+        if seen.contains("config_rejected") {
+            break;
+        }
+    }
+    assert!(seen.contains("config_rejected"), "event stream: {seen}");
+
     let (status, body) = http(&h.addr, "GET", "/api/v1/config/status", None);
     assert_eq!(status, 200);
     assert_eq!(json(&body)["model_version"], 3);
+    // Rollback left the surviving driver running, and it never reports the
+    // rejected candidate's version.
+    let drivers = json(&body)["drivers"].as_array().unwrap().clone();
+    assert_eq!(drivers.len(), 1, "{body}");
+    assert_eq!(drivers[0]["state"], "running", "{body}");
+    assert_eq!(drivers[0]["model_version"], 3, "{body}");
+    assert!(drivers[0]["last_error"].is_null(), "{body}");
 }

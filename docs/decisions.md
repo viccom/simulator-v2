@@ -80,6 +80,7 @@
 | D51 | IEC104 设备级 `ca/ioa_base`，变量级 `ioa/asdu_type/access`；缺省 CA=1、IOA 从 1 自动分配；QDS 映射 Good/Uncertain/Bad | 同一驱动实例 `(ca,ioa)` 冲突拒绝；控制方向只对 `read_write` 执行，写经统一 ack；不维护独立 image。 |
 | D52 | `iec104sim-core` 作为 sibling path dev-dep（MIT）做第三方 IEC104 master 对测 | 仅用于测试，不进入运行时依赖；复用 v1 `link/asdu` codec 时保留 MIT 归属与许可说明。 |
 | D53 | M4 起每个集成测试在 `crates/simulator/Cargo.toml` 用显式 `[[test]] required-features` 声明依赖的 feature，`feature-matrix` 门禁增加 minimal 档 `clippy --all-targets` 与 `cargo test` | `cargo build` 三档不编译测试目标，因此未裁剪的测试会让 minimal 档留下"构建绿、测试编不过"的假绿。代价是新增测试必须同步声明 required-features。 |
+| D54 | 两个配置入口（`reload_config` / `apply_driver_cfg`）的**所有**失败路径统一经 `DriverManager::reject` 发布 `config_rejected` 事件；回滚也失败时把 enabled 驱动标为 Failed 并写入 last_error | 先前只在 `apply_model` 失败时发布，候选模型连解析都失败（如 YAML 截断）时 REST 返回 400 但事件流静默，不满足 T4.2「SSE 报告 config applied/rejected」。状态上报不能残留旧的 Running。 |
 
 ## 6. 新歧义的默认裁决顺序
 

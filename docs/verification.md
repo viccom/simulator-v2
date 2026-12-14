@@ -330,6 +330,17 @@ Modbus 写 50、REST 写 25、OPC UA 写 75、IEC104 写 60，另外三协议读
 四协议同时运行、`config/status` 的 state 全部 running、features 只报实际编入的 5 项，
 均与 `just gate-full` 结果一致。
 
+### 2026-12-15 / M4 / rejected-reload 事件缺失
+
+`config_api` 增补断言后暴露真实缺陷：`reload_config` 在 `Model::load`
+失败时提前 `return Err`，`config_rejected` 事件从未发布——REST 返回 400 但
+SSE 静默，不满足 T4.2「SSE 报告 config applied/rejected」。两个配置入口现统一
+经 `DriverManager::reject` 发布（D54），测试同时断言回滚后
+`drivers[0].state == running` 且 `model_version` 不回退：
+
+    cargo test -j 2 -p simulator --test config_api
+    test result: ok. 1 passed
+
 ### 2026-12-15 / M4 / feature 裁剪错误路径
 
 minimal 二进制（`--no-default-features --features rest`）：
