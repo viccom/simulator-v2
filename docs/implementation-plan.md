@@ -1,6 +1,6 @@
 # simulator-v2 实施计划
 
-> 状态：M1–M3 完成，M4 待开始。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
+> 状态：M1–M4 完成，M5 待开始。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
 > 执行方式：逐任务 TDD；每任务更新 `status.md` 与 `verification.md`；每 milestone 跑完整门禁。
 > 未决项按 `decisions.md` 默认值裁决，不请求人工确认。
 
@@ -269,6 +269,16 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 ### T4.4 M4 gate
 
 - 动作：feature 矩阵 + lifecycle + IEC104；更新 status/verification；提交 milestone。
+
+### M4 完成记录
+
+2026-12-15 完成 T4.0–T4.4，停在 M4 gate，未进入 M5。实际实现与计划的差异：
+
+- T4.0：`default = opcua+modbus+iec104+rest+lua`；minimal 为 `--no-default-features --features rest`；full 构建包含 M5 预留 feature，但 M4 只注册 Modbus/OPC UA/IEC104，其他协议启用时明确 Unsupported。集成测试用 `[[test]] required-features` 声明依赖（D53），`just feature-matrix` 对 minimal 档额外跑 `clippy --all-targets` 与 `cargo test`，`tests/feature_gates.rs` 覆盖三档裁剪错误路径。
+- T4.1：`DriverManager` 落在 `crates/simulator/src/manager.rs`；命名实例、状态、同协议设备重叠拒绝、单实例失败隔离与旧 driver set 回滚均已实现。
+- T4.2：动态 API 在 `crates/simulator/src/rest.rs`；`PUT /drivers/{id}`、`POST /config/reload`、`GET /config/status`、`GET /events/stream` 已落地。成功 reload 只递增一次 model_version，兼容值从旧 Snapshot 迁移。
+- T4.3：IEC104 复用 `crates/simulator/src/iec104/{link,asdu}.rs` 的 v1 codec，新增 v2 projection server；支持 CA/IOA/TI、STARTDT、GI、COT3、时钟同步、45–51、QDS/CP56 和重连。控制矩阵 e2e 证明 select 不落值、select→execute 落值并回 ActTerm，只读 IOA/未支持 TI/错误 CA 一律负确认且不写模型。
+- T4.4：`just gate-full` 包含 feature 三档、M3/M4 e2e、第三方 IEC104 master、feature 裁剪错误路径；真实 `simulator run` 四协议 smoke 通过（114 测试）。
 
 ## 7. M5 — 其余协议 + 迁移
 

@@ -11,12 +11,8 @@ use opcua_types::{
     TimestampsToReturn, UserTokenPolicy, Variant,
 };
 use sim_core::model::Model;
-use simulator::driver::{DriverCtx, ProtocolDriver};
-use simulator::driver_modbus::ModbusServer;
-use simulator::driver_opcua::OpcuaServer;
-use simulator::registry::Registry;
+use simulator::manager::DriverManager;
 use simulator::rest::RestServer;
-use simulator::SimulationHandle;
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir =
@@ -59,9 +55,7 @@ drivers:
 }
 
 struct Harness {
-    simulation: SimulationHandle,
-    modbus: ModbusServer,
-    opcua: OpcuaServer,
+    manager: Arc<Mutex<DriverManager>>,
     rest: RestServer,
     modbus_addr: String,
     opcua_url: String,
@@ -74,34 +68,28 @@ impl Harness {
         let dir = temp_dir(name);
         let path = write_project(&dir);
         let model = Arc::new(Model::load(&path).unwrap());
-        let simulation = SimulationHandle::new(model.clone()).unwrap();
-        let state = simulation.state();
-        let mut modbus = ModbusServer::bind(&model, "mb1").unwrap();
-        let modbus_addr = modbus.bind_addr().to_string();
-        modbus
-            .start(DriverCtx {
-                state: state.clone(),
-            })
-            .unwrap();
-        let mut opcua = OpcuaServer::bind(&model, "ua1").unwrap();
-        let opcua_url = format!("opc.tcp://{}", opcua.bind_addr());
-        opcua
-            .start(DriverCtx {
-                state: state.clone(),
-            })
-            .unwrap();
-        let registry = Arc::new(Mutex::new(Registry::new(model.drivers.clone())));
-        registry.lock().unwrap().mark_running("mb1");
-        registry.lock().unwrap().mark_running("ua1");
+        let manager = Arc::new(Mutex::new(DriverManager::start(model.clone()).unwrap()));
+        let statuses = manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .driver_status();
+        let modbus_addr = statuses
+            .iter()
+            .find(|status| status.protocol == "modbus")
+            .and_then(|status| status.bind.clone())
+            .expect("modbus bind");
+        let opcua_addr = statuses
+            .iter()
+            .find(|status| status.protocol == "opcua")
+            .and_then(|status| status.bind.clone())
+            .expect("opcua bind");
+        let opcua_url = format!("opc.tcp://{opcua_addr}");
         let mut rest = RestServer::bind(&model).unwrap();
         let rest_addr = rest.bind_addr().to_string();
-        rest.start(state.clone(), registry).unwrap();
-        state.set_ready(true);
+        rest.start(manager.clone()).unwrap();
         tokio::time::sleep(Duration::from_millis(250)).await;
         Self {
-            simulation,
-            modbus,
-            opcua,
+            manager,
             rest,
             modbus_addr,
             opcua_url,
@@ -114,9 +102,10 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         self.rest.stop();
-        let _ = self.opcua.stop();
-        let _ = self.modbus.stop();
-        self.simulation.stop();
+        self.manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stop();
         let _ = fs::remove_dir_all(&self.dir);
     }
 }

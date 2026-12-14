@@ -1,6 +1,6 @@
 # simulator-v2 架构设计
 
-> 状态：M1–M3 已实现（2026-12-14）；M4/M5 仍按本文设计推进。M3 可执行能力为 Modbus TCP、OPC UA、REST/SSE 与 `simulator run`。
+> 状态：M1–M4 已实现（2026-12-15）；M5 仍按本文设计推进。M4 可执行能力为 feature matrix、DriverManager/动态 config、Modbus TCP、OPC UA、IEC104、REST/SSE 与 `simulator run`。
 > 定位：工业协议仿真器。不是协议一致性测试仪，也不是历史数据库；它是物理工业设备在数字世界里的轻量替身。
 
 ## 1. 背景
@@ -330,23 +330,23 @@ end
 
 ```toml
 [features]
-default = ["opcua", "modbus", "rest", "lua"]
+default = ["opcua", "modbus", "iec104", "rest", "lua"]
 opcua = ["dep:async-opcua"]
-modbus = []                         # M3 自研 TCP 帧；RTU 复用依赖留到 M4/M5
+modbus = []                         # 自研 TCP 帧；RTU 留在 M5
 iec104 = []
-iec101 = ["dep:serialport"]
+iec101 = []
 pmu = []
-s7 = ["dep:snap7-server"]
-eip = ["dep:ethernetip-logix", "dep:ethernetip-connections"]
+s7 = []
+eip = []
 melsec = []
 fins = []
-dlms = ["dep:dlms-cosem-kit"]
-rest = ["dep:axum"]
-lua = ["dep:mlua"]
+dlms = []
+rest = ["dep:axum", "dep:tokio-stream"]
+lua = ["dep:sim-lua"]
 full = ["opcua", "modbus", "iec104", "iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms", "rest", "lua"]
 ```
 
-`GET /api/v1/features` 返回当前二进制实际编入的驱动集合。CI 至少跑 default、minimal、full 三档。
+`GET /api/v1/features` 返回当前二进制实际编入且可用的驱动集合。未实现协议的 feature 名称可预留，但启用配置时必须返回明确 Unsupported；不得伪实现。CI/门禁至少跑 minimal、default、full 三档。
 
 ### 6.2 运行期：DriverManager
 
@@ -396,7 +396,18 @@ OPC UA tokio task  ── read snapshot / write queue ──┼─> same Snapsho
 REST/SSE tokio task ── read Snapshot / write queue ──┘
 ```
 
-`simulator run` 负责启动/停止 enabled 驱动与 REST；e2e 全部用动态端口。M3 不提供 REST 配置 reload，单驱动 `rebuild` 是可测试的投影重建原语。
+`simulator run` 负责启动/停止 enabled 驱动与 REST；e2e 全部用动态端口。单驱动 `rebuild` 是可测试的投影重建原语。
+
+### 6.2.2 M4 DriverManager 与动态配置
+
+`DriverManager` 持有当前 `Arc<Model>`、`SimulationHandle`、命名 driver 实例和 `Registry`：
+
+- `PUT /api/v1/drivers/{id}` 接受完整 `DriverCfg`，返回 `live` 或 `restart-required`；当前实现会在进程内重建投影，bind/protocol/options 变化标记 restart-required。
+- `POST /api/v1/config/reload` 从原配置文件读取候选模型；校验失败保留旧模型、旧 driver 和旧 Snapshot。
+- 成功 reload 只增加一次 `model_version`；兼容变量值从旧 Snapshot 迁移到新 `SimulationState`，脚本/设备变化按 M2 语义处理。
+- `GET /api/v1/config/status` 输出 model_version、driver state/bind/points/last_error/apply_mode。
+- `GET /api/v1/events/stream` 通过 SSE 发布 driver_started/stopped/failed、config_applied/rejected。
+- reload 采用“新 Simulation + 新 driver set 启动成功后才替换旧集合”；启动失败会重建旧 driver set，避免半更新。
 
 ### 6.3 协议投影
 
@@ -435,6 +446,14 @@ bindings:
 - f64/i64/u64/string/bytes/timestamp 不支持 Modbus 绑定，语义校验拒绝。
 - 配置校验按 `(driver_instance, unit_id, kind, address)` 检测重叠，含 32 位跨寄存器。
 - 网关建模：一个 TCP 监听端 + N 个 unit；不再需要把多台设备挤进一个 unit 的地址空间。
+
+### 6.5 IEC 104 投影（M4）
+
+- 设备级 `bindings.iec104: { ca, ioa_base }`；变量级 `bindings.iec104: { ioa, asdu_type, access }`。
+- 缺省 CA=1，缺省 IOA 从 1 开始按设备声明顺序自动分配；同一驱动实例内 `(ca, ioa)` 冲突由模型校验拒绝。
+- 支持 STARTDT/STOPDT、GI、COT3 变化上送、时钟同步、45–51 控制、select/execute、QDS 和 CP56Time2a。
+- 读只读共享 Snapshot；写走 `WriteSource::Protocol` + ack；拒绝映射为负确认，不维护独立 image。
+- `iec104sim-core` 作为 sibling path dev-dep 做第三方 master 对测（MIT）。
 
 ### 6.5 模型变更
 

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::bindings::merge_bindings;
 use crate::config::*;
 use crate::error::{Result, ValidationError};
+use crate::iec104_map::Iec104Map;
 use crate::modbus_map::ModbusMap;
 use crate::validate;
 use crate::value::{DataType, Value};
@@ -11,6 +12,7 @@ use crate::value::{DataType, Value};
 #[derive(Debug, Clone)]
 pub struct Model {
     pub source_path: PathBuf,
+    pub file: PlantFile,
     pub plant: PlantCfg,
     pub simulation: SimulationCfg,
     pub lua: LuaCfg,
@@ -22,6 +24,7 @@ pub struct Model {
     pub devices: BTreeMap<String, Device>,
     pub drivers: BTreeMap<String, DriverCfg>,
     pub modbus: BTreeMap<String, ModbusMap>,
+    pub iec104: BTreeMap<String, Iec104Map>,
     pub model_version: u64,
 }
 
@@ -79,6 +82,7 @@ impl Model {
 
     pub fn from_file(file: PlantFile, path: &Path) -> Result<Self> {
         validate::validate_plant_file(&file)?;
+        let raw_file = file.clone();
         let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
         let scripts_root = base_dir.join(&file.scripts_root);
         let types_root = base_dir.join(&file.types_root);
@@ -166,6 +170,7 @@ impl Model {
 
         let mut model = Model {
             source_path: path.to_path_buf(),
+            file: raw_file,
             plant: file.plant,
             simulation: file.simulation,
             lua: file.lua,
@@ -177,6 +182,7 @@ impl Model {
             devices,
             drivers: file.drivers,
             modbus: BTreeMap::new(),
+            iec104: BTreeMap::new(),
             model_version: 1,
         };
         validate::validate_model(&model)?;
@@ -196,6 +202,24 @@ impl Model {
                 let selected = validate::driver_device_set(&model, &driver_id, &driver)?;
                 let map = ModbusMap::build(&model.devices, Some(&selected))?;
                 model.modbus.insert(driver_id, map);
+            }
+        }
+        let iec104_drivers: Vec<(String, DriverCfg)> = model
+            .drivers
+            .iter()
+            .filter(|(_, driver)| driver.enabled && driver.protocol == Protocol::Iec104)
+            .map(|(id, driver)| (id.clone(), driver.clone()))
+            .collect();
+        if iec104_drivers.is_empty() {
+            model.iec104.insert(
+                "__default__".to_string(),
+                Iec104Map::build(&model.devices, None)?,
+            );
+        } else {
+            for (driver_id, driver) in iec104_drivers {
+                let selected = validate::driver_device_set(&model, &driver_id, &driver)?;
+                let map = Iec104Map::build(&model.devices, Some(&selected))?;
+                model.iec104.insert(driver_id, map);
             }
         }
         Ok(model)
@@ -227,6 +251,14 @@ impl Model {
 
     pub fn modbus_points(&self) -> usize {
         self.modbus.values().map(|map| map.points.len()).sum()
+    }
+
+    pub fn iec104_map(&self, driver_id: &str) -> Option<&Iec104Map> {
+        self.iec104.get(driver_id)
+    }
+
+    pub fn iec104_points(&self) -> usize {
+        self.iec104.values().map(|map| map.points.len()).sum()
     }
 }
 

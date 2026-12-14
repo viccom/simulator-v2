@@ -13,6 +13,7 @@ use opcua_types::{
     AttributeId, DataValue, EndpointDescription, MessageSecurityMode, NodeId, ReadValueId,
     StatusCode, TimestampsToReturn, UserTokenPolicy, Variant, WriteValue,
 };
+use simulator::iec104::{asdu, link};
 
 fn temp_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("simulator-v2-run-smoke-{}", std::process::id()));
@@ -28,6 +29,7 @@ fn write_project(dir: &Path) -> PathBuf {
     config = config.replace("bind: \"0.0.0.0:1502\"", "bind: \"127.0.0.1:0\"");
     config = config.replace("bind: \"0.0.0.0:4840\"", "bind: \"127.0.0.1:0\"");
     config = config.replace("bind: \"127.0.0.1:28080\"", "bind: \"127.0.0.1:0\"");
+    config = config.replace("bind: \"0.0.0.0:2404\"", "bind: \"127.0.0.1:0\"");
     let path = dir.join("plant.yaml");
     fs::write(&path, config).unwrap();
     fs::copy(
@@ -67,6 +69,7 @@ struct Endpoints {
     modbus: String,
     opcua: String,
     rest: String,
+    iec104: String,
 }
 
 fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
@@ -80,12 +83,13 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
             let _ = tx.send(line);
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(45);
     let mut lines = Vec::new();
     let mut endpoints = Endpoints {
         modbus: String::new(),
         opcua: String::new(),
         rest: String::new(),
+        iec104: String::new(),
     };
     while Instant::now() < deadline {
         let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else {
@@ -100,12 +104,15 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
                 endpoints.opcua = endpoint.to_string();
             } else if line.contains("rest ") {
                 endpoints.rest = endpoint.to_string();
+            } else if line.contains("iec104 ") {
+                endpoints.iec104 = endpoint.to_string();
             }
         }
         if line.contains("[simulator] ready:") {
             if endpoints.modbus.is_empty()
                 || endpoints.opcua.is_empty()
                 || endpoints.rest.is_empty()
+                || endpoints.iec104.is_empty()
             {
                 anyhow::bail!("ready without all endpoints: {lines:?}");
             }
@@ -276,8 +283,89 @@ async fn write_opcua_value(session: &opcua_client::Session, ns: u16, value: f32)
     assert_eq!(statuses, vec![StatusCode::Good]);
 }
 
+struct Iec104Master {
+    stream: TcpStream,
+    sequence: link::SeqState,
+}
+
+impl Iec104Master {
+    fn connect(addr: &str) -> Self {
+        let stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut master = Self {
+            stream,
+            sequence: link::SeqState::default(),
+        };
+        master
+            .stream
+            .write_all(&link::build_u(link::UKind::StartDtAct))
+            .unwrap();
+        let response = master.recv();
+        assert_eq!(
+            link::parse_apci(&response),
+            Ok(link::FrameType::U(link::UKind::StartDtCon))
+        );
+        master
+    }
+
+    fn recv(&mut self) -> Vec<u8> {
+        let mut head = [0u8; 2];
+        self.stream.read_exact(&mut head).unwrap();
+        let len = usize::from(head[1]) + 2;
+        let mut frame = vec![0u8; len];
+        frame[..2].copy_from_slice(&head);
+        self.stream.read_exact(&mut frame[2..]).unwrap();
+        frame
+    }
+
+    fn send(&mut self, ti: u8, body: &[u8]) {
+        let mut frame = vec![0x68, 0, 0, 0, 0, 0, ti, 1, asdu::COT_ACTIVATION, 0];
+        frame.extend_from_slice(&1u16.to_le_bytes());
+        frame.extend_from_slice(body);
+        frame[1] = (frame.len() - 2) as u8;
+        let frame = link::stamp_and_finish(&mut self.sequence, frame);
+        self.stream.write_all(&frame).unwrap();
+    }
+
+    fn gi(&mut self) {
+        self.send(asdu::TI_C_IC, &[0, 0, 0, 20]);
+        for _ in 0..40 {
+            let frame = self.recv();
+            if let Ok(link::FrameType::I { .. }) = link::parse_apci(&frame) {
+                if let Ok(peeled) = asdu::peel(&frame) {
+                    if peeled.cot == asdu::COT_INTERROGATED {
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("IEC104 GI returned no interrogated data");
+    }
+
+    fn setpoint(&mut self, ioa: u32, value: f32) {
+        let ioa = ioa.to_le_bytes();
+        let mut body = vec![ioa[0], ioa[1], ioa[2]];
+        body.extend(value.to_le_bytes());
+        body.push(0);
+        self.send(asdu::TI_C_SE_NC, &body);
+        for _ in 0..40 {
+            let frame = self.recv();
+            if let Ok(link::FrameType::I { .. }) = link::parse_apci(&frame) {
+                if let Ok(peeled) = asdu::peel(&frame) {
+                    if peeled.ti == asdu::TI_C_SE_NC && peeled.cot == asdu::COT_ACTCON {
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("IEC104 setpoint was not accepted");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn simulator_run_smoke_covers_all_three_protocols() {
+async fn simulator_run_smoke_covers_all_four_protocols() {
     let dir = temp_dir();
     let config = write_project(&dir);
     let mut child = Command::new(env!("CARGO_BIN_EXE_simulator"))
@@ -305,6 +393,14 @@ async fn simulator_run_smoke_covers_all_three_protocols() {
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!((read_modbus_value(&endpoints.modbus) - 75.0).abs() < 0.01);
     assert!((read_rest_value(&endpoints.rest) - 75.0).abs() < 0.01);
+
+    let mut iec104 = Iec104Master::connect(&endpoints.iec104);
+    iec104.gi();
+    iec104.setpoint(4, 60.0);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!((read_modbus_value(&endpoints.modbus) - 60.0).abs() < 0.01);
+    assert!((read_rest_value(&endpoints.rest) - 60.0).abs() < 0.01);
+    assert!((read_opcua_value(&session, ns).await - 60.0).abs() < 0.01);
 
     let status = guard.stop();
     assert!(status.success(), "simulator shutdown status: {status:?}");

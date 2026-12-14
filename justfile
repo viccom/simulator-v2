@@ -21,4 +21,18 @@ m3-e2e:
     cargo test -j 2 -p simulator --test cross_protocol
     cargo test -j 2 -p simulator --test run_smoke
 
-gate-full: gate m3-e2e
+feature-matrix:
+    cargo clippy -j 2 -p simulator --no-default-features --features rest --all-targets -- -D warnings
+    cargo build -j 2 -p simulator --no-default-features --features rest
+    cargo test -j 2 -p simulator --no-default-features --features rest
+    cargo build -j 2 -p simulator
+    cargo build -j 2 -p simulator --features full
+
+m4-e2e:
+    cargo test -j 2 -p simulator --test driver_manager
+    cargo test -j 2 -p simulator --test config_api
+    cargo test -j 2 -p simulator --test iec104_e2e
+    cargo test -j 2 -p simulator --test iec104_third_party
+    cargo test -j 2 -p simulator --test feature_gates
+
+gate-full: gate m3-e2e m4-e2e feature-matrix

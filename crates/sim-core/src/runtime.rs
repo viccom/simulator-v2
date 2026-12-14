@@ -253,6 +253,29 @@ impl Runtime {
         })
     }
 
+    /// Carry forward values that still exist with a compatible type after a
+    /// model reload. Devices/scripts are rebuilt from the new model; this only
+    /// preserves the observable values, including quality and timestamps.
+    pub fn adopt_snapshot(&mut self, previous: &Snapshot) {
+        for (device_id, device) in &mut self.devices {
+            let Some(old_device) = previous.devices.get(device_id) else {
+                continue;
+            };
+            for (index, variable) in device.device.variables.iter().enumerate() {
+                let Some(old_value) = old_device.get(&variable.id) else {
+                    continue;
+                };
+                if old_value
+                    .value
+                    .coerce_to(variable.data_type, "adopt snapshot")
+                    .is_ok()
+                {
+                    device.values[index] = old_value.clone();
+                }
+            }
+        }
+    }
+
     pub fn mark_degraded(&mut self, device_id: &str, reason: impl Into<String>) {
         if let Some(device) = self.devices.get_mut(device_id) {
             device.degraded = true;

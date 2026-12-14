@@ -240,9 +240,125 @@
 Modbus/OPC UA/REST 实际动态端口；依次用 Modbus 写 50、REST 写 25、OPC UA 写 75，
 另两协议读回均一致。测试 `simulator_run_smoke_covers_all_three_protocols ... ok`。
 
+### 2026-12-15 / M4 / full gate
+
+命令（在 `simulator-v2/` 下执行）：
+
+    just gate-full
+
+真实输出摘要：
+
+    cargo fmt --all -- --check
+    cargo clippy -j 2 --workspace --all-targets -- -D warnings
+    cargo test -j 2 --workspace
+    schema-check: ok (1 example(s))
+    driver_manager: 3 passed
+    config_api: 1 passed
+    iec104_e2e: 2 passed
+    iec104_third_party: 1 passed
+    feature_gates: 4 passed
+    cargo clippy -j 2 -p simulator --no-default-features --features rest --all-targets -- -D warnings
+    cargo build -j 2 -p simulator --no-default-features --features rest
+    cargo test -j 2 -p simulator --no-default-features --features rest
+    cargo build -j 2 -p simulator
+    cargo build -j 2 -p simulator --features full
+
+结论：pass。workspace 测试总数 114：sim-core 24、sim-lua 13、simulator 77。
+`feature_gates` 在 default/minimal/full 三档各跑一次（每档 4 passed）。minimal 档
+`cargo test` 为 8 passed（lib 2 + feature_gates 4 + rest_e2e 2），其余协议测试因
+`[[test]] required-features` 未满足由 cargo 自动跳过；`feature-matrix` 因此不再出现
+「三档 build 绿但 minimal 档测试编不过」的假绿（见 decisions.md D53）。
+`iec104sim-core` 的 rustls deprecated 警告来自只读 sibling dev-dep，不影响本地 crate 的
+`-D warnings` 门禁。
+
+### 2026-12-15 / M4 / IEC104 + manager evidence
+
+    iec104_gi_cot3_quality_control_clock_and_reconnect ... ok
+    iec104_select_execute_matrix_and_negative_confirms ... ok
+    iec104_interops_with_independent_master ... ok
+    manager_stats_and_apply_modes_cover_live_and_restart ... ok
+    manager_rejects_overlap_and_failed_start_rolls_back ... ok
+    failed_model_reload_keeps_old_model_and_snapshot ... ok
+    config_api_applies_driver_and_reloads_transactionally ... ok
+
+IEC104 e2e 覆盖 GI、COT3、QDS quality、时钟同步、动态端口与重连。控制矩阵另证：
+select 只回 ActCon 且不改模型值；select→execute 才落值并追加 ActTerm；只读 IOA、
+45–51 之外的 TI、错误 CA 三类非法控制都回 P/N=1 负确认且不写入模型（对常量源 `locked`
+断言值不变）。第三方 `iec104sim-core` master 独立解析 GI 和时钟同步帧。
+
+注意：控制方向帧必须沿用同一 `SeqState` —— 链路层按协议丢弃 N(S) 不同步的 I 帧，
+只有新连接（重连用例）才重置序列号。
+
+### 2026-12-15 / M4 / four-protocol `simulator run` smoke
+
+命令：
+
+    target/debug/simulator run examples/plant.example.yaml
+    # 等启动日志出现 ready 后发送 SIGTERM
+
+真实输出：
+
+    [simulator] iec104 iec104_main listening on 0.0.0.0:2404 (2 devices, 8 points)
+    [simulator] modbus modbus_gw1 listening on 0.0.0.0:1502 (2 devices, 8 points)
+    [simulator] opcua opcua_main listening on 0.0.0.0:4840 (2 devices, 8 points)
+    [simulator] rest listening on 127.0.0.1:28080
+    [simulator] ready: plant=demo model_version=1 drivers=3
+    [simulator] shutdown requested
+    [simulator] stopped
+
+退出码：0（优雅停止）。`tests/run_smoke.rs` 另外从启动日志读取动态端口，依次用
+Modbus 写 50、REST 写 25、OPC UA 写 75、IEC104 写 60，另外三协议读回一致；
+测试 `simulator_run_smoke_covers_all_four_protocols ... ok`。
+
+同一次 smoke 里对 REST 管理面的实测请求（地址取自启动日志，非固定表）：
+
+    GET /healthz            -> 200 {"status":"ok"}
+    GET /readyz             -> 200 {"model_version":1,"status":"ready"}
+    GET /api/v1/features    -> 200 {"features":["modbus","opcua","iec104","rest","lua"],"model_version":1}
+    GET /api/v1/config/status -> 200 drivers=[iec104_main 0.0.0.0:2404 running 2 devices/8 points,
+                                              modbus_gw1 …, opcua_main …] apply_mode=null
+
+四协议同时运行、`config/status` 的 state 全部 running、features 只报实际编入的 5 项，
+均与 `just gate-full` 结果一致。
+
+### 2026-12-15 / M4 / feature 裁剪错误路径
+
+minimal 二进制（`--no-default-features --features rest`）：
+
+    target/debug/simulator check <含 script 的配置>
+    -> error: this binary was built without the `lua` feature; device scripts are unavailable   (exit=1)
+
+    target/debug/simulator run <source-only 配置>
+    -> [simulator] rest listening on 127.0.0.1:33563
+    -> [simulator] ready: plant=minimal model_version=1 drivers=0
+    -> SIGTERM -> [simulator] shutdown requested / [simulator] stopped   (EXIT: 0)
+
+同一份含脚本配置切回 default 档即通过：
+
+    cargo build -j 2 -p simulator
+    target/debug/simulator check <同一配置>
+    -> ok: plant=minimal-scripted types=1 devices=1 drivers=0 (exit=0)
+
+`tests/feature_gates.rs`（4 例，三档各跑）另覆盖：source-only 恒通过；script 跟随 `lua`；
+未编译协议与 iec101/pmu/s7/eip/melsec/fins/dlms 一律报 `not compiled in`；
+`GET /api/v1/features` 只报实际编入档位且从不含 M5 预留协议。
+
+结论：pass（含 script 的配置在无 `lua` 档明确拒绝并报出 feature 名；source-only 配置
+可启动并可 SIGTERM 优雅停止，退出码 0）。
+
+复现要点：`scripts_root` 相对**配置文件所在目录**解析，且脚本存在性在 `Model::load`
+阶段就校验，早于 CLI 的 `lua` feature 判断。所以
+
+    target/debug/simulator check examples/plant.example.yaml   # 仓库根执行
+
+才会报「without the `lua` feature」；若把示例拷到 `examples/` 之外，会先报
+`script not found: .../scripts/tank.lua`（路径效应，不是 feature 效应）。
+上面 `<含 script 的配置>` 一节即用自包含临时项目验证 feature 路径；
+`tests/feature_gates.rs` 同理，不依赖仓库示例的位置。
+
 ## 6. 已知不可达 / 待验证
 
-- M1–M3 已实现；M4/M5 尚未开始，不能把 DriverManager/IEC104/其余协议门禁视为通过。
+- M1–M4 已实现；M5 的 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS 尚未开始，不能把 M5 门禁视为通过。
 - 物理 RTU/101 串口环回不存在：协议串口 e2e 用 `socat` pty；Windows COM 测试为可选/SKIP。
 - `PmuSim` 未在本工作区：`SIM_PMUSIM_DIR` 未设置时 PMU 互操作 e2e SKIP。
-- M3 的示例使用非特权端口 `1502/4840/28080`；协议 e2e 仍全部动态端口。
+- M4 的示例使用非特权端口 `1502/4840/2404/28080`；协议 e2e 仍全部动态端口。

@@ -6,9 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sim_core::model::Model;
-use simulator::registry::Registry;
+use simulator::manager::DriverManager;
 use simulator::rest::RestServer;
-use simulator::SimulationHandle;
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("simulator-v2-rest-{}-{name}", std::process::id()));
@@ -43,7 +42,7 @@ devices:
 }
 
 struct Harness {
-    simulation: SimulationHandle,
+    manager: Arc<Mutex<DriverManager>>,
     rest: RestServer,
     addr: String,
     dir: PathBuf,
@@ -54,15 +53,13 @@ impl Harness {
         let dir = temp_dir(name);
         let path = write_project(&dir);
         let model = Arc::new(Model::load(&path).unwrap());
-        let simulation = SimulationHandle::new(model.clone()).unwrap();
-        let registry = Arc::new(Mutex::new(Registry::new(model.drivers.clone())));
+        let manager = Arc::new(Mutex::new(DriverManager::start(model.clone()).unwrap()));
         let mut rest = RestServer::bind(&model).unwrap();
         let addr = rest.bind_addr().to_string();
-        rest.start(simulation.state(), registry).unwrap();
-        simulation.state().set_ready(true);
+        rest.start(manager.clone()).unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         Self {
-            simulation,
+            manager,
             rest,
             addr,
             dir,
@@ -73,7 +70,10 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         self.rest.stop();
-        self.simulation.stop();
+        self.manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stop();
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -123,16 +123,53 @@ async fn rest_exposes_features_model_devices_values_and_health() {
     let (status, body) = http(&harness.addr, "GET", "/api/v1/features", None);
     assert_eq!(status, 200);
     let features = json(&body);
-    assert!(features["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|feature| feature == "modbus"));
-    assert!(features["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|feature| feature == "opcua"));
+    let compiled = features["features"].as_array().unwrap();
+    // The endpoint must report what is actually compiled into this binary, so it
+    // always advertises `rest` (this test only builds with it) and never claims a
+    // protocol that is not compiled in. Feature-gated assertions below keep the
+    // test valid for the minimal, default and full builds alike.
+    assert!(
+        compiled.iter().any(|feature| feature == "rest"),
+        "{compiled:?}"
+    );
+    #[cfg(feature = "modbus")]
+    assert!(
+        compiled.iter().any(|feature| feature == "modbus"),
+        "{compiled:?}"
+    );
+    #[cfg(not(feature = "modbus"))]
+    assert!(
+        !compiled.iter().any(|feature| feature == "modbus"),
+        "{compiled:?}"
+    );
+    #[cfg(feature = "opcua")]
+    assert!(
+        compiled.iter().any(|feature| feature == "opcua"),
+        "{compiled:?}"
+    );
+    #[cfg(not(feature = "opcua"))]
+    assert!(
+        !compiled.iter().any(|feature| feature == "opcua"),
+        "{compiled:?}"
+    );
+    #[cfg(feature = "iec104")]
+    assert!(
+        compiled.iter().any(|feature| feature == "iec104"),
+        "{compiled:?}"
+    );
+    #[cfg(not(feature = "iec104"))]
+    assert!(
+        !compiled.iter().any(|feature| feature == "iec104"),
+        "{compiled:?}"
+    );
+    // M5 protocols are reserved in the feature matrix but not registered, so they
+    // must never show up here even in the `full` build.
+    for reserved in ["iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms"] {
+        assert!(
+            !compiled.iter().any(|feature| feature == reserved),
+            "features endpoint advertised unimplemented protocol {reserved:?}"
+        );
+    }
 
     let (status, body) = http(&harness.addr, "GET", "/api/v1/model", None);
     assert_eq!(status, 200);

@@ -2,121 +2,98 @@
 
 use std::sync::{Arc, Mutex};
 
-use sim_core::config::Protocol;
 use sim_core::model::Model;
+#[cfg(feature = "lua")]
 use sim_lua::runtime::validate_model as validate_lua_model;
 
-use crate::driver::{DriverCtx, ProtocolDriver};
-use crate::driver_modbus::ModbusServer;
-use crate::driver_opcua::OpcuaServer;
-use crate::registry::Registry;
+use crate::manager::DriverManager;
+#[cfg(feature = "rest")]
 use crate::rest::RestServer;
-use crate::simulation::SimulationHandle;
 
 pub fn run_plant(path: &str) -> anyhow::Result<()> {
     let model = Arc::new(Model::load(path)?);
+    #[cfg(feature = "lua")]
     validate_lua_model(&model).map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let registry = Arc::new(Mutex::new(Registry::new(model.drivers.clone())));
-    registry
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .validate_all()
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    #[cfg(not(feature = "lua"))]
+    if model.devices.values().any(|device| device.script.is_some()) {
+        anyhow::bail!(
+            "this binary was built without the `lua` feature; device scripts are unavailable"
+        );
+    }
+    #[cfg(not(feature = "rest"))]
+    if model.rest.enabled {
+        anyhow::bail!("this binary was built without the `rest` feature");
+    }
 
-    let simulation = SimulationHandle::new(model.clone())?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|error| anyhow::anyhow!("build tokio runtime: {error}"))?;
-    runtime.block_on(run_async(model, simulation, registry))
+    runtime.block_on(async move {
+        let manager = Arc::new(Mutex::new(DriverManager::start(model)?));
+        run_async(manager).await
+    })
 }
 
-async fn run_async(
-    model: Arc<Model>,
-    mut simulation: SimulationHandle,
-    registry: Arc<Mutex<Registry>>,
-) -> anyhow::Result<()> {
-    let state = simulation.state();
-    let mut drivers: Vec<Box<dyn ProtocolDriver>> = Vec::new();
+async fn run_async(manager: Arc<Mutex<DriverManager>>) -> anyhow::Result<()> {
+    #[cfg(feature = "rest")]
     let mut rest = None;
 
-    let startup = (|| -> anyhow::Result<()> {
-        for (driver_id, cfg) in &model.drivers {
-            if !cfg.enabled {
-                continue;
-            }
-            let mut driver: Box<dyn ProtocolDriver> = match cfg.protocol {
-                Protocol::Modbus => Box::new(ModbusServer::bind(&model, driver_id)?),
-                Protocol::Opcua => Box::new(OpcuaServer::bind(&model, driver_id)?),
-                protocol => {
-                    anyhow::bail!(
-                        "driver {driver_id:?} protocol {protocol:?} is not available in M3"
-                    );
-                }
-            };
-            driver
-                .validate(&model)
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            driver
-                .start(DriverCtx {
-                    state: state.clone(),
-                })
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            let status = driver.status();
-            registry
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .set_status(status.clone());
-            println!(
-                "[simulator] {} {} listening on {} ({} devices, {} points)",
-                status.protocol,
-                status.id,
-                status.bind.as_deref().unwrap_or("<none>"),
-                status.devices,
-                status.points
-            );
-            drivers.push(driver);
-        }
-        if model.rest.enabled {
-            let mut server = RestServer::bind(&model)?;
-            server.start(state.clone(), registry.clone())?;
-            println!("[simulator] rest listening on {}", server.bind_addr());
-            rest = Some(server);
-        }
-        state.set_ready(true);
+    let (model, statuses, ready) = {
+        let manager = manager.lock().unwrap_or_else(|error| error.into_inner());
+        (manager.model(), manager.driver_status(), manager.is_ready())
+    };
+    for status in statuses.iter().filter(|status| status.enabled) {
         println!(
-            "[simulator] ready: plant={} model_version={} drivers={}",
-            model.plant.id,
-            model.model_version,
-            drivers.len()
+            "[simulator] {} {} listening on {} ({} devices, {} points)",
+            status.protocol,
+            status.id,
+            status.bind.as_deref().unwrap_or("<none>"),
+            status.devices,
+            status.points
         );
-        Ok(())
-    })();
-
-    if let Err(error) = startup {
-        state.set_ready(false);
-        if let Some(rest) = &mut rest {
-            rest.stop();
-        }
-        for driver in &mut drivers {
-            let _ = driver.stop();
-        }
-        simulation.stop();
-        return Err(error);
     }
+
+    #[cfg(feature = "rest")]
+    if model.rest.enabled {
+        let mut server = RestServer::bind(&model)?;
+        server.start(manager.clone())?;
+        println!("[simulator] rest listening on {}", server.bind_addr());
+        rest = Some(server);
+    }
+    #[cfg(not(feature = "rest"))]
+    if model.rest.enabled {
+        manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stop();
+        anyhow::bail!("this binary was built without the `rest` feature");
+    }
+
+    if !ready {
+        manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stop();
+        anyhow::bail!("simulator did not become ready");
+    }
+    println!(
+        "[simulator] ready: plant={} model_version={} drivers={}",
+        model.plant.id,
+        model.model_version,
+        statuses.iter().filter(|status| status.enabled).count()
+    );
 
     shutdown_signal().await;
     println!("[simulator] shutdown requested");
-    state.set_ready(false);
+    #[cfg(feature = "rest")]
     if let Some(rest) = &mut rest {
         rest.stop();
     }
-    for driver in &mut drivers {
-        if let Err(error) = driver.stop() {
-            eprintln!("[simulator] stop {} failed: {error}", driver.id());
-        }
-    }
-    simulation.stop();
+    manager
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .stop();
     println!("[simulator] stopped");
     Ok(())
 }

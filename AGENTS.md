@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M1–M3 完成，M4 待开始。当前已有 core 模型/调度、每设备 Lua、Modbus TCP/OPC UA/REST、跨协议一致性测试与 `simulator run`。
+> 状态：M1–M4 完成，M5 待开始。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/OPC UA/IEC104/REST 与 `simulator run`。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量
@@ -49,7 +49,7 @@ simulator-v2/
   scripts/               # 用户脚本
   crates/sim-core/       # M1：模型/值/质量/校验/调度
   crates/sim-lua/        # M2：mlua 沙箱/ctx/physics
-  crates/simulator/      # M3+：bin/DriverManager/REST/协议 feature
+  crates/simulator/      # M3+：bin/DriverManager/REST/协议 feature；M4 起含 IEC104
 ```
 
 ## 4. 环境与资源
@@ -70,7 +70,7 @@ simulator-v2/
 
 ## 5. 命令与门禁
 
-T1.0 会创建 `justfile` 与 `tools/check_schema.py`；之后统一走：
+T1.0 已创建 `justfile` 与 `tools/check_schema.py`；之后统一走：
 
 ```bash
 just fmt          # cargo fmt --check
@@ -78,7 +78,7 @@ just clippy       # cargo clippy --workspace --all-targets -- -D warnings
 just test         # cargo test -j 2 --workspace
 just schema-check # schema + examples validation
 just gate         # fmt + clippy + test + schema-check
-just gate-full    # default/minimal/full feature matrix + protocol e2e
+just gate-full    # default/minimal/full feature matrix + M3/M4 protocol e2e + feature error paths
 ```
 
 M0 阶段临时用 `README.md` 里的 schema 校验片段。任何任务完成前必须跑与改动范围匹配的最窄门禁；milestone 结束必须跑完整门禁。
@@ -86,10 +86,13 @@ M0 阶段临时用 `README.md` 里的 schema 校验片段。任何任务完成�
 Feature 档：
 
 - `minimal`：`--no-default-features --features rest`
-- `default`：`opcua + modbus + rest + lua`
-- `full`：全部协议 + `rest + lua`
+- `default`：`opcua + modbus + iec104 + rest + lua`
+- `full`：全部协议 + `rest + lua`（M5 协议只声明 feature 名，不注册驱动）
 
-M3 已做 Modbus TCP + OPC UA + REST/SSE；M4 加 DriverManager + IEC104；M5 再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS。
+新增集成测试时必须同步在 `crates/simulator/Cargo.toml` 写 `[[test]] required-features`，
+否则 minimal 档会出现「三档 build 全绿但测试目标编不过」的假绿（见 `decisions.md` D53）。
+
+M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS。
 
 ## 6. 测试策略
 
@@ -123,4 +126,4 @@ Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全�
 
 ## 10. 当前下一步
 
-M3 已在 gate 停止；下一步是 **M4 / T4.0 feature matrix**，不要在本轮提前改 M4 范围。M3 的协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
+M4 已在 gate 停止；下一步是 **M5 / T5.1 IEC101**，不要在本轮提前改 M5 范围。M4 的协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。

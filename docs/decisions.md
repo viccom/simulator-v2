@@ -75,6 +75,11 @@
 | D46 | M3 新增运行时依赖：`async-opcua 0.19`（MPL-2.0，server feature）、`axum 0.8`（MIT）、`tokio 1`（MIT）、`tokio-stream 0.1`（MIT）；测试端 `async-opcua-client 0.19` / `async-opcua-types 0.19` 同版本、MPL-2.0 | 协议服务、REST/SSE 与异步生命周期必需；版本用 `Cargo.lock` 固定。v1 已使用同版本 async-opcua，许可与 API 路径已验证。 |
 | D47 | M3 Modbus TCP 使用自研帧解析，不引入 `rmodbus` 运行时依赖 | 需要同时覆盖多 unit、FC 1/2/3/4/5/6/15/16、32 位字序与写回 ack；自研帧层减少 rmodbus 地址/异常语义差异。RTU 再在 M4/M5 评估复用 v1。 |
 | D48 | 单驱动 `rebuild(model, state)`：先取消旧 OPC UA 会话/线程，重新 bind 并重建投影；Modbus 重新 bind 并替换 `(unit,kind,address)` 映射 | M3 不暴露配置 reload API；先提供可测试的投影重建原语。OPC UA 旧会话必须在重建时失效，NodeId 字符串保持稳定。 |
+| D49 | M4 feature 语义：default=`opcua+modbus+iec104+rest+lua`；minimal=`--no-default-features --features rest`；full 声明 M5 预留 feature 名但不注册未实现驱动 | 关闭 lua 时只允许 source/内置源设备，配置含 script 明确拒绝；关闭协议时对应模块/依赖不编译；未实现协议启用必须 Unsupported。 |
+| D50 | 配置 reload 采用候选模型先校验、成功启动新 Simulation + driver set 后再替换；失败重建旧 driver set并保留旧 Snapshot | 成功 reload 只递增一次 model_version；兼容变量值从旧 Snapshot 迁移；`PUT /drivers/{id}` 的 bind/protocol/options 变化返回 restart-required。 |
+| D51 | IEC104 设备级 `ca/ioa_base`，变量级 `ioa/asdu_type/access`；缺省 CA=1、IOA 从 1 自动分配；QDS 映射 Good/Uncertain/Bad | 同一驱动实例 `(ca,ioa)` 冲突拒绝；控制方向只对 `read_write` 执行，写经统一 ack；不维护独立 image。 |
+| D52 | `iec104sim-core` 作为 sibling path dev-dep（MIT）做第三方 IEC104 master 对测 | 仅用于测试，不进入运行时依赖；复用 v1 `link/asdu` codec 时保留 MIT 归属与许可说明。 |
+| D53 | M4 起每个集成测试在 `crates/simulator/Cargo.toml` 用显式 `[[test]] required-features` 声明依赖的 feature，`feature-matrix` 门禁增加 minimal 档 `clippy --all-targets` 与 `cargo test` | `cargo build` 三档不编译测试目标，因此未裁剪的测试会让 minimal 档留下"构建绿、测试编不过"的假绿。代价是新增测试必须同步声明 required-features。 |
 
 ## 6. 新歧义的默认裁决顺序
 

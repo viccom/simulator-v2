@@ -1,0 +1,383 @@
+//! Named driver lifecycle and transactional config reload.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+#[cfg(any(feature = "modbus", feature = "opcua", feature = "iec104"))]
+use sim_core::config::Protocol;
+use sim_core::model::Model;
+use sim_core::snapshot::Snapshot;
+use sim_core::value::Value;
+use sim_core::write::{WriteError, WriteSource};
+use tokio::sync::broadcast;
+
+use crate::driver::{DriverCtx, DriverError, DriverState, DriverStatus, ProtocolDriver};
+use crate::registry::Registry;
+use crate::simulation::{SimulationHandle, SimulationState};
+
+type DriverSet = (BTreeMap<String, Box<dyn ProtocolDriver>>, Registry);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyMode {
+    Live,
+    Restart,
+}
+
+impl ApplyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Restart => "restart-required",
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RuntimeEvent {
+    pub event: String,
+    pub model_version: u64,
+    pub driver: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct EventHub {
+    sender: Option<broadcast::Sender<RuntimeEvent>>,
+}
+
+impl EventHub {
+    pub fn new() -> Self {
+        let (sender, _) = broadcast::channel(128);
+        Self {
+            sender: Some(sender),
+        }
+    }
+
+    pub fn subscribe(&self) -> Option<broadcast::Receiver<RuntimeEvent>> {
+        self.sender.as_ref().map(broadcast::Sender::subscribe)
+    }
+
+    fn publish(&self, event: RuntimeEvent) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(event);
+        }
+    }
+}
+
+pub struct DriverManager {
+    model: Arc<Model>,
+    simulation: SimulationHandle,
+    drivers: BTreeMap<String, Box<dyn ProtocolDriver>>,
+    registry: Registry,
+    apply_modes: BTreeMap<String, ApplyMode>,
+    events: EventHub,
+}
+
+impl DriverManager {
+    pub fn start(model: Arc<Model>) -> anyhow::Result<Self> {
+        let simulation = SimulationHandle::new(model.clone())?;
+        let events = EventHub::new();
+        let (drivers, registry) = match start_driver_set(&model, simulation.state(), &events) {
+            Ok(set) => set,
+            Err(error) => {
+                let mut simulation = simulation;
+                simulation.stop();
+                return Err(error);
+            }
+        };
+        simulation.state().set_ready(true);
+        let manager = Self {
+            model,
+            simulation,
+            drivers,
+            registry,
+            apply_modes: BTreeMap::new(),
+            events,
+        };
+        manager.emit_started();
+        Ok(manager)
+    }
+
+    pub fn model(&self) -> Arc<Model> {
+        self.model.clone()
+    }
+
+    pub fn state(&self) -> Arc<SimulationState> {
+        self.simulation.state()
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.simulation.state().snapshot()
+    }
+
+    pub fn model_version(&self) -> u64 {
+        self.model.model_version
+    }
+
+    pub fn write(
+        &self,
+        device: &str,
+        variable: &str,
+        value: Value,
+        source: WriteSource,
+    ) -> Result<(), WriteError> {
+        self.simulation
+            .state()
+            .write(device, variable, value, source)
+    }
+
+    pub fn is_ready(&self) -> bool {
+        let drivers_ready = self
+            .registry
+            .status()
+            .iter()
+            .filter(|driver| driver.enabled)
+            .all(|driver| driver.state == DriverState::Running);
+        self.simulation.state().is_ready() && drivers_ready
+    }
+
+    pub fn driver_status(&self) -> Vec<DriverStatus> {
+        self.registry.status()
+    }
+
+    pub fn apply_modes(&self) -> &BTreeMap<String, ApplyMode> {
+        &self.apply_modes
+    }
+
+    pub fn events(&self) -> EventHub {
+        self.events.clone()
+    }
+
+    pub fn reload_config(&mut self) -> anyhow::Result<u64> {
+        let path = self.model.source_path.clone();
+        let mut candidate = Model::load(&path)?;
+        candidate.model_version = self.model.model_version.saturating_add(1);
+        self.apply_model(Arc::new(candidate))?;
+        self.events.publish(RuntimeEvent {
+            event: "config_applied".to_string(),
+            model_version: self.model.model_version,
+            driver: None,
+            message: Some("configuration reloaded".to_string()),
+        });
+        Ok(self.model.model_version)
+    }
+
+    pub fn apply_driver_cfg(
+        &mut self,
+        driver_id: &str,
+        cfg: sim_core::config::DriverCfg,
+    ) -> anyhow::Result<ApplyMode> {
+        let old = self.model.drivers.get(driver_id);
+        let mode = match old {
+            Some(old)
+                if old.protocol == cfg.protocol
+                    && old.bind == cfg.bind
+                    && old.options == cfg.options =>
+            {
+                ApplyMode::Live
+            }
+            _ => ApplyMode::Restart,
+        };
+        let mut file = self.model.file.clone();
+        file.drivers.insert(driver_id.to_string(), cfg);
+        let mut candidate = Model::from_file(file, &self.model.source_path)?;
+        candidate.model_version = self.model.model_version.saturating_add(1);
+        self.apply_model(Arc::new(candidate))?;
+        self.apply_modes.insert(driver_id.to_string(), mode);
+        self.events.publish(RuntimeEvent {
+            event: "config_applied".to_string(),
+            model_version: self.model.model_version,
+            driver: Some(driver_id.to_string()),
+            message: Some(mode.as_str().to_string()),
+        });
+        Ok(mode)
+    }
+
+    pub fn config_status(&self) -> serde_json::Value {
+        let drivers = self
+            .driver_status()
+            .into_iter()
+            .map(|driver| {
+                serde_json::json!({
+                    "id": driver.id,
+                    "protocol": driver.protocol,
+                    "enabled": driver.enabled,
+                    "state": driver.state.to_string(),
+                    "bind": driver.bind,
+                    "devices": driver.devices,
+                    "points": driver.points,
+                    "model_version": driver.model_version,
+                    "last_error": driver.last_error,
+                    "apply_mode": self.apply_modes.get(&driver.id).map(|mode| mode.as_str()),
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({
+            "model_version": self.model.model_version,
+            "ready": self.is_ready(),
+            "drivers": drivers,
+        })
+    }
+
+    pub fn stop(&mut self) {
+        self.simulation.state().set_ready(false);
+        for driver in self.drivers.values_mut() {
+            let _ = driver.stop();
+            self.events.publish(RuntimeEvent {
+                event: "driver_stopped".to_string(),
+                model_version: self.model.model_version,
+                driver: Some(driver.id().to_string()),
+                message: None,
+            });
+        }
+        self.simulation.stop();
+    }
+
+    fn apply_model(&mut self, candidate: Arc<Model>) -> anyhow::Result<()> {
+        let previous = self.simulation.state().snapshot();
+        let old_model = self.model.clone();
+        let old_state = self.simulation.state();
+        let mut new_simulation =
+            SimulationHandle::new_with_snapshot(candidate.clone(), Some(previous))?;
+
+        for driver in self.drivers.values_mut() {
+            let _ = driver.stop();
+        }
+        let new_set = start_driver_set(&candidate, new_simulation.state(), &self.events);
+        match new_set {
+            Ok((drivers, registry)) => {
+                self.simulation.stop();
+                self.model = candidate;
+                self.drivers = drivers;
+                self.registry = registry;
+                self.simulation = new_simulation;
+                self.simulation.state().set_ready(true);
+                Ok(())
+            }
+            Err(error) => {
+                new_simulation.stop();
+                let rollback = start_driver_set(&old_model, old_state, &self.events);
+                match rollback {
+                    Ok((drivers, registry)) => {
+                        self.model = old_model;
+                        self.drivers = drivers;
+                        self.registry = registry;
+                    }
+                    Err(rollback_error) => {
+                        return Err(anyhow::anyhow!(
+                            "reload failed: {error}; rollback failed: {rollback_error}"
+                        ));
+                    }
+                }
+                self.events.publish(RuntimeEvent {
+                    event: "config_rejected".to_string(),
+                    model_version: self.model.model_version,
+                    driver: None,
+                    message: Some(error.to_string()),
+                });
+                Err(error)
+            }
+        }
+    }
+
+    fn emit_started(&self) {
+        for status in self
+            .registry
+            .status()
+            .into_iter()
+            .filter(|status| status.enabled)
+        {
+            self.events.publish(RuntimeEvent {
+                event: "driver_started".to_string(),
+                model_version: self.model.model_version,
+                driver: Some(status.id),
+                message: status.bind,
+            });
+        }
+    }
+}
+
+impl Drop for DriverManager {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn start_driver_set(
+    model: &Arc<Model>,
+    state: Arc<SimulationState>,
+    events: &EventHub,
+) -> anyhow::Result<DriverSet> {
+    let mut registry = Registry::new(model.drivers.clone());
+    registry
+        .validate_all()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let mut drivers: BTreeMap<String, Box<dyn ProtocolDriver>> = BTreeMap::new();
+    for (driver_id, cfg) in &model.drivers {
+        if !cfg.enabled {
+            continue;
+        }
+        let mut driver = build_driver(model, driver_id)?;
+        driver
+            .validate(model)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        driver
+            .start(DriverCtx {
+                state: state.clone(),
+            })
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let status = driver.status();
+        registry.set_status(status.clone());
+        events.publish(RuntimeEvent {
+            event: "driver_started".to_string(),
+            model_version: model.model_version,
+            driver: Some(driver_id.clone()),
+            message: status.bind.clone(),
+        });
+        drivers.insert(driver_id.clone(), driver);
+    }
+    Ok((drivers, registry))
+}
+
+fn build_driver(model: &Arc<Model>, driver_id: &str) -> anyhow::Result<Box<dyn ProtocolDriver>> {
+    let protocol = model
+        .drivers
+        .get(driver_id)
+        .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?
+        .protocol;
+    match protocol {
+        #[cfg(feature = "modbus")]
+        Protocol::Modbus => Ok(Box::new(crate::driver_modbus::ModbusServer::bind(
+            model, driver_id,
+        )?)),
+        #[cfg(feature = "opcua")]
+        Protocol::Opcua => Ok(Box::new(crate::driver_opcua::OpcuaServer::bind(
+            model, driver_id,
+        )?)),
+        #[cfg(feature = "iec104")]
+        Protocol::Iec104 => Ok(Box::new(crate::iec104::Iec104Server::bind(
+            model, driver_id,
+        )?)),
+        other => Err(DriverError::Unsupported(
+            driver_id.to_string(),
+            format!("protocol {other:?} is not compiled in"),
+        )
+        .into()),
+    }
+}
+
+pub fn available_features() -> Vec<&'static str> {
+    let features: &[&'static str] = &[
+        #[cfg(feature = "modbus")]
+        "modbus",
+        #[cfg(feature = "opcua")]
+        "opcua",
+        #[cfg(feature = "iec104")]
+        "iec104",
+        #[cfg(feature = "rest")]
+        "rest",
+        #[cfg(feature = "lua")]
+        "lua",
+    ];
+    features.to_vec()
+}

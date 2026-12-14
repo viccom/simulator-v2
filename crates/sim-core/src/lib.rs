@@ -5,6 +5,7 @@ pub mod clock;
 pub mod config;
 pub mod data;
 pub mod error;
+pub mod iec104_map;
 pub mod modbus_map;
 pub mod model;
 pub mod quality;

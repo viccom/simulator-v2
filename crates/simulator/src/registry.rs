@@ -61,14 +61,11 @@ impl Registry {
                     "enabled driver requires bind".to_string(),
                 ));
             }
-            match handle.cfg.protocol {
-                sim_core::config::Protocol::Modbus | sim_core::config::Protocol::Opcua => {}
-                protocol => {
-                    return Err(crate::driver::DriverError::Unsupported(
-                        handle.id.clone(),
-                        protocol_name(protocol).to_string(),
-                    ));
-                }
+            if !protocol_compiled(handle.cfg.protocol) {
+                return Err(crate::driver::DriverError::Unsupported(
+                    handle.id.clone(),
+                    protocol_name(handle.cfg.protocol).to_string(),
+                ));
             }
         }
         Ok(())
@@ -146,14 +143,30 @@ fn protocol_name(protocol: sim_core::config::Protocol) -> &'static str {
     }
 }
 
+fn protocol_compiled(protocol: sim_core::config::Protocol) -> bool {
+    match protocol {
+        sim_core::config::Protocol::Modbus => cfg!(feature = "modbus"),
+        sim_core::config::Protocol::Opcua => cfg!(feature = "opcua"),
+        sim_core::config::Protocol::Iec104 => cfg!(feature = "iec104"),
+        sim_core::config::Protocol::Iec101
+        | sim_core::config::Protocol::Pmu
+        | sim_core::config::Protocol::S7
+        | sim_core::config::Protocol::Eip
+        | sim_core::config::Protocol::Melsec
+        | sim_core::config::Protocol::Fins
+        | sim_core::config::Protocol::Dlms => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver::DriverError;
     use sim_core::config::{DriverCfg, Protocol};
 
-    fn cfg(bind: Option<&str>) -> DriverCfg {
+    fn cfg_with(protocol: Protocol, bind: Option<&str>) -> DriverCfg {
         DriverCfg {
-            protocol: Protocol::Modbus,
+            protocol,
             enabled: true,
             bind: bind.map(str::to_string),
             devices: Some(vec!["d1".to_string()]),
@@ -163,6 +176,50 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "modbus")]
+    fn cfg(bind: Option<&str>) -> DriverCfg {
+        cfg_with(Protocol::Modbus, bind)
+    }
+
+    #[test]
+    fn registry_rejects_protocols_that_are_not_compiled_in() {
+        // M4 reserves the iec101/pmu/s7/eip/melsec/fins/dlms feature names without
+        // registering a driver, so an enabled driver on those protocols must fail
+        // validation instead of pretending to work at runtime.
+        for protocol in [
+            Protocol::Iec101,
+            Protocol::Pmu,
+            Protocol::S7,
+            Protocol::Eip,
+            Protocol::Melsec,
+            Protocol::Fins,
+            Protocol::Dlms,
+        ] {
+            let mut drivers = BTreeMap::new();
+            drivers.insert("p".to_string(), cfg_with(protocol, Some("127.0.0.1:0")));
+            let registry = Registry::new(drivers);
+            let error = registry
+                .validate_all()
+                .expect_err("unimplemented protocol must be rejected");
+            assert!(
+                matches!(error, DriverError::Unsupported(ref id, _) if id == "p"),
+                "unexpected error for {protocol:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_rejects_enabled_driver_without_bind() {
+        let mut drivers = BTreeMap::new();
+        drivers.insert("a".to_string(), cfg_with(Protocol::S7, None));
+        let registry = Registry::new(drivers);
+        assert!(matches!(
+            registry.validate_all(),
+            Err(DriverError::Invalid(ref id, _)) if id == "a"
+        ));
+    }
+
+    #[cfg(feature = "modbus")]
     #[test]
     fn registry_validates_and_lifecycle() {
         let mut drivers = BTreeMap::new();

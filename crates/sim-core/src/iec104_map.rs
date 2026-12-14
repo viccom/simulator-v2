@@ -1,0 +1,254 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result, ValidationError};
+use crate::model::Device;
+use crate::value::DataType;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Iec104Access {
+    #[default]
+    Read,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Iec104TypeId {
+    #[serde(rename = "m_sp_na_1")]
+    MSpNa1,
+    #[serde(rename = "m_dp_na_1")]
+    MDpNa1,
+    #[serde(rename = "m_st_na_1")]
+    MStNa1,
+    #[serde(rename = "m_bo_na_1")]
+    MBoNa1,
+    #[serde(rename = "m_me_na_1")]
+    MMeNa1,
+    #[serde(rename = "m_me_nb_1")]
+    MMeNb1,
+    #[serde(rename = "m_me_nc_1")]
+    MMeNc1,
+}
+
+impl Iec104TypeId {
+    pub const fn id(self) -> u8 {
+        match self {
+            Self::MSpNa1 => 1,
+            Self::MDpNa1 => 3,
+            Self::MStNa1 => 5,
+            Self::MBoNa1 => 7,
+            Self::MMeNa1 => 9,
+            Self::MMeNb1 => 11,
+            Self::MMeNc1 => 13,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Iec104BindingCfg {
+    pub ca: Option<u16>,
+    pub ioa_base: Option<u32>,
+    pub ioa: Option<u32>,
+    pub asdu_type: Option<Iec104TypeId>,
+    pub access: Option<Iec104Access>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Iec104Point {
+    pub device: String,
+    pub variable: String,
+    pub data_type: DataType,
+    pub ca: u16,
+    pub ioa: u32,
+    pub ti: u8,
+    pub writable: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Iec104Map {
+    pub points: Vec<Iec104Point>,
+    index: HashMap<(u16, u32), usize>,
+}
+
+impl Iec104Map {
+    pub fn build(
+        devices: &BTreeMap<String, Device>,
+        selected: Option<&BTreeSet<String>>,
+    ) -> Result<Self> {
+        let mut used: BTreeMap<u16, Vec<(u32, u32)>> = BTreeMap::new();
+        let mut next_auto: BTreeMap<u16, u32> = BTreeMap::new();
+        let mut points = Vec::new();
+        for device in devices.values().filter(|device| {
+            device.enabled && selected.is_none_or(|selected| selected.contains(&device.id))
+        }) {
+            for variable in &device.variables {
+                let pointer = format!("/devices/{}/variables/{}", device.id, variable.id);
+                let Some(value) = variable.bindings.get("iec104") else {
+                    continue;
+                };
+                let cfg: Iec104BindingCfg =
+                    serde_yaml::from_value(value.clone()).map_err(|error| {
+                        Error::Validation(ValidationError::new(
+                            pointer.clone(),
+                            format!("invalid iec104 binding: {error}"),
+                        ))
+                    })?;
+                if cfg.ca.is_some() {
+                    return Err(ValidationError::new(
+                        pointer,
+                        "ca is only allowed at device-level bindings.iec104",
+                    )
+                    .into());
+                }
+                let ca = device_binding_ca(device, &pointer)?;
+                let base = device_binding_base(device, &pointer)?;
+                let ioa = match cfg.ioa {
+                    Some(ioa) => ioa,
+                    None => allocate(&mut used, &mut next_auto, ca, base, &pointer)?,
+                };
+                if ioa == 0 || ioa > 0x00FF_FFFF {
+                    return Err(ValidationError::new(
+                        pointer,
+                        "iec104 ioa must be in 1..=16777215",
+                    )
+                    .into());
+                }
+                reserve(&mut used, ca, ioa, &pointer)?;
+                let ti = cfg
+                    .asdu_type
+                    .map(Iec104TypeId::id)
+                    .unwrap_or_else(|| default_ti(variable.data_type));
+                validate_ti(ti, variable.data_type, &pointer)?;
+                points.push(Iec104Point {
+                    device: device.id.clone(),
+                    variable: variable.id.clone(),
+                    data_type: variable.data_type,
+                    ca,
+                    ioa,
+                    ti,
+                    writable: cfg.access == Some(Iec104Access::ReadWrite),
+                });
+            }
+        }
+        let mut map = Self::default();
+        for point in points {
+            let key = (point.ca, point.ioa);
+            if map.index.insert(key, map.points.len()).is_some() {
+                return Err(ValidationError::new(
+                    format!("/devices/{}/variables/{}", point.device, point.variable),
+                    "duplicate iec104 ca/ioa",
+                )
+                .into());
+            }
+            map.points.push(point);
+        }
+        Ok(map)
+    }
+
+    pub fn get(&self, ca: u16, ioa: u32) -> Option<&Iec104Point> {
+        self.index
+            .get(&(ca, ioa))
+            .and_then(|index| self.points.get(*index))
+    }
+}
+
+fn device_binding_ca(device: &Device, pointer: &str) -> Result<u16> {
+    let Some(value) = device.bindings.get("iec104") else {
+        return Ok(1);
+    };
+    let cfg: Iec104BindingCfg = serde_yaml::from_value(value.clone()).map_err(|error| {
+        Error::Validation(ValidationError::new(
+            pointer.to_string(),
+            format!("invalid device iec104 binding: {error}"),
+        ))
+    })?;
+    Ok(cfg.ca.unwrap_or(1))
+}
+
+fn device_binding_base(device: &Device, pointer: &str) -> Result<u32> {
+    let Some(value) = device.bindings.get("iec104") else {
+        return Ok(1);
+    };
+    let cfg: Iec104BindingCfg = serde_yaml::from_value(value.clone()).map_err(|error| {
+        Error::Validation(ValidationError::new(
+            pointer.to_string(),
+            format!("invalid device iec104 binding: {error}"),
+        ))
+    })?;
+    Ok(cfg.ioa_base.unwrap_or(1).max(1))
+}
+
+fn default_ti(data_type: DataType) -> u8 {
+    if matches!(data_type, DataType::Bool) {
+        1
+    } else {
+        13
+    }
+}
+
+fn validate_ti(ti: u8, data_type: DataType, pointer: &str) -> Result<()> {
+    let valid = match ti {
+        1 | 3 => matches!(data_type, DataType::Bool),
+        5 | 9 | 11 | 13 => data_type.is_numeric(),
+        7 => matches!(data_type, DataType::U32 | DataType::I32),
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(ValidationError::new(
+            pointer.to_string(),
+            format!(
+                "iec104 type id {ti} is not compatible with {}",
+                data_type.as_str()
+            ),
+        )
+        .into())
+    }
+}
+
+fn reserve(
+    used: &mut BTreeMap<u16, Vec<(u32, u32)>>,
+    ca: u16,
+    ioa: u32,
+    pointer: &str,
+) -> Result<()> {
+    let ranges = used.entry(ca).or_default();
+    if ranges
+        .iter()
+        .any(|(start, end)| *start <= ioa && ioa < *end)
+    {
+        return Err(ValidationError::new(pointer.to_string(), "duplicate iec104 ioa").into());
+    }
+    ranges.push((ioa, ioa + 1));
+    ranges.sort_by_key(|range| range.0);
+    Ok(())
+}
+
+fn allocate(
+    used: &mut BTreeMap<u16, Vec<(u32, u32)>>,
+    next_auto: &mut BTreeMap<u16, u32>,
+    ca: u16,
+    base: u32,
+    pointer: &str,
+) -> Result<u32> {
+    let mut candidate = (*next_auto.get(&ca).unwrap_or(&base)).max(base);
+    loop {
+        if candidate == 0 || candidate > 0x00FF_FFFF {
+            return Err(ValidationError::new(pointer.to_string(), "no free iec104 ioa").into());
+        }
+        let occupied = used.get(&ca).is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|(start, end)| *start <= candidate && candidate < *end)
+        });
+        if !occupied {
+            next_auto.insert(ca, candidate + 1);
+            return Ok(candidate);
+        }
+        candidate += 1;
+    }
+}

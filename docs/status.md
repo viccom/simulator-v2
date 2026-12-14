@@ -7,9 +7,9 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M3 done**；M4 pending（本轮不进入） |
-| 当前 task | M3 / T3.5 gate 已完成，停在 M3 gate |
-| 下一个动作 | M4 / T4.0 feature matrix（需新 goal） |
+| 当前 milestone | **M1–M4 done**；M5 pending（本轮不进入） |
+| 当前 task | M4 / T4.4 gate 已完成，停在 M4 gate |
+| 下一个动作 | M5 / T5.1 IEC101（需新 goal） |
 | 阻塞 | 无 |
 | 最近代码提交 | `7378e1e` feat: implement M3 Modbus OPC UA REST runtime；`2b3c888` chore: cap clippy parallel jobs；`88c7a8e` test: smoke simulator run across all protocols；`fd0f9e1` test: cover Modbus projection rebuild |
 | 门禁 | `just gate` / `just gate-full` 通过（2026-12-15） |
@@ -22,7 +22,7 @@
 | M1 sim-core | done | 模型/校验/bindings/调度/快照/CLI |
 | M2 sim-lua | done | VM/沙箱/ctx/热加载/physics/储罐 |
 | M3 Modbus + OPC UA + REST | done | Modbus 多 unit、OPC UA 地址空间、REST/SSE、跨协议 e2e |
-| M4 DriverManager + IEC104 | pending | 依赖 M3 |
+| M4 DriverManager + IEC104 | done | feature matrix、Manager/动态 config、IEC104 e2e |
 | M5 其余协议 + 迁移 | pending | 依赖 M4 |
 
 ## 3. M1 任务
@@ -61,7 +61,17 @@
 | T3.2 OPC UA address space | done | `tests/opcua_e2e.rs` 3 例：browse/read/write、quality、重建取消旧会话 |
 | T3.3 REST/SSE + run | done | `tests/rest_e2e.rs` 2 例；`tests/run_smoke.rs` 真实 CLI 三协议读写 |
 | T3.4 Cross-protocol consistency | done | `tests/cross_protocol.rs` 2 例 |
-| T3.5 M3 gate | done | `just gate` + 四协议 e2e + smoke |
+| T3.5 M3 gate | done | `just gate` + 三协议 e2e + smoke |
+
+## 4.2 M4 任务
+
+| Task | 状态 | 证据 |
+|---|---|---|
+| T4.0 Feature matrix | done | `just feature-matrix`：minimal clippy+build+test / default build / full build；`tests/feature_gates.rs` 4 例；`available_features` |
+| T4.1 DriverManager lifecycle | done | `tests/driver_manager.rs` 3 例：live/restart、重叠、启动失败回滚、reload 保留旧模型 |
+| T4.2 Dynamic config API | done | `tests/config_api.rs`：driver PUT、reload、status、事件流 |
+| T4.3 IEC104 driver | done | `tests/iec104_e2e.rs` 2 例（GI/COT3/quality/重连 + select-execute 与负确认矩阵）、`tests/iec104_third_party.rs` |
+| T4.4 M4 gate | done | `just gate-full` + 特征矩阵 + 四协议 smoke |
 
 ## 5. 进度日志
 
@@ -100,15 +110,24 @@
 - T3.2：OPC UA Device→Object / Variable→Variable，DataType/AccessLevel/EngineeringUnits/EURange，quality/双时标，稳定字符串 NodeId；默认 none + anonymous；重建取消旧会话。
 - T3.3：REST `/healthz`、`/readyz`、`/api/v1/features|model|devices|values`、`PUT /api/v1/values/{device}/{variable}`、SSE `/api/v1/values/stream`；`simulator run` 启动并优雅停止全部 enabled 驱动。
 - T3.4：同一变量经 Modbus/OPC UA/REST 读同一 Snapshot；一侧写后另一侧下一拍可见；REST/OPC UA quality/timestamp 一致。
-- T3.5：workspace + 四个协议 e2e + `simulator run` smoke 通过；测试总数 60（sim-core 24、sim-lua 13、simulator 23）。
+- T3.5：workspace + 三协议 e2e + `simulator run` smoke 通过；测试总数 60（sim-core 24、sim-lua 13、simulator 23）。
+
+### 2026-12-15 / M4
+
+- T4.0：完成 default/minimal/full feature matrix；minimal 无 Lua 时 source-only 可运行，含 script 配置明确拒绝；features endpoint 不再硬编码全集。
+- T4.1：`DriverManager` 管理命名实例、状态、设备集合、model_version、last_error；单实例失败与配置 reload 失败均保留旧 driver set/Snapshot。
+- T4.2：`PUT /api/v1/drivers/{id}`、`POST /api/v1/config/reload`、`GET /api/v1/config/status`、`GET /api/v1/events/stream` 落地。
+- T4.3：IEC104 CA/IOA/TI、STARTDT/STOPDT、GI、COT3、45–51、select/execute、QDS/CP56、重连；第三方 `iec104sim-core` master 对测通过。
+- T4.4：`just gate-full` 通过；测试总数 114（sim-core 24、sim-lua 13、simulator 77）；四协议启动 smoke 通过。
+- T4.0 收尾：集成测试改为显式 `[[test]] required-features`（D53），否则 minimal 档三档 build 会绿但测试目标编不过；`feature-matrix` 增加 minimal 档 `clippy --all-targets` 与 `cargo test`；补 `tests/feature_gates.rs` 与 IEC104 控制矩阵 e2e；清理 M4 遗留死代码占位。
 
 ## 6. 已知未覆盖 / 下一步
 
-- M4 DriverManager 动态启停/重配、feature matrix、IEC104 未开始；M5 其余协议未开始。
-- M3 没有 REST 动态配置 reload；`rebuild` 是投影重建原语，不是完整配置管理 API。
+- M5 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS、迁移与差分未开始。
+- M4 动态 driver PUT 是进程内重建；磁盘配置仍以 `POST /config/reload` 为准，不回写 PUT 到源文件。
 - 物理 RTU/101 串口环回不可达；M3+ 串口测试用 `socat` pty，Windows COM 可选/SKIP。
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。
-- `simulator` 已有 `check` 与 `run`；`run` 支持 Ctrl-C/SIGTERM 优雅停止，示例使用 `1502/4840/28080`。
+- `simulator` 已有 `check` 与 `run`；`run` 支持 Ctrl-C/SIGTERM 优雅停止，示例使用 `1502/4840/2404/28080`。
 - 热加载仍是 `reload_if_changed` 轮询式检测；`simulator run` 已每 tick 主动调用。
 
 ## 7. 更新规则

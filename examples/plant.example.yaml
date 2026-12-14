@@ -39,6 +39,7 @@ device_types:
         bindings:
           modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
           opcua: {}
+          iec104: {}
 
       - id: outflow
         type: f32
@@ -50,6 +51,7 @@ device_types:
         bindings:
           modbus: { kind: holding_register, address: 2, type: f32, byte_order: ab_cd }
           opcua: {}
+          iec104: {}
 
       - id: level
         type: f32
@@ -61,6 +63,7 @@ device_types:
         bindings:
           modbus: { kind: holding_register, address: 4, type: f32, byte_order: ab_cd }
           opcua: {}
+          iec104: {}
 
       - id: valve_cmd
         type: f32
@@ -73,6 +76,7 @@ device_types:
         bindings:
           modbus: { kind: holding_register, address: 6, type: f32, byte_order: ab_cd }
           opcua: {}
+          iec104: { access: read_write }
 
 devices:
   - id: tank1
@@ -84,6 +88,9 @@ devices:
     bindings:
       modbus:
         unit_id: 1
+      iec104:
+        ca: 1
+        ioa_base: 1
 
   - id: tank2
     type: tank
@@ -94,6 +101,9 @@ devices:
     bindings:
       modbus:
         unit_id: 2
+      iec104:
+        ca: 2
+        ioa_base: 1
 
 drivers:
   modbus_gw1:
@@ -109,3 +119,11 @@ drivers:
     devices: ["*"]
     options:
       url: "opc.tcp://127.0.0.1:4840"
+
+  iec104_main:
+    protocol: iec104
+    bind: "0.0.0.0:2404"
+    devices: [tank1, tank2]
+    options:
+      push_ms: 200
+      max_connections: 8
