@@ -224,7 +224,7 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 
 ### M3 完成记录
 
-2026-12-14 完成 T3.0–T3.5，停在 M3 gate，未进入 M4。实现路径与计划的差异：
+2026-12-15 完成 T3.0–T3.5，停在 M3 gate，未进入 M4。实现路径与计划的差异：
 
 - Driver 实现落在 `crates/simulator/src/driver.rs` + `registry.rs`，协议实现为 `driver_modbus.rs` / `driver_opcua.rs`。
 - Modbus M3 使用自研 TCP 帧解析（FC 1/2/3/4/5/6/15/16），不引入 RTU 依赖；RTU 留到 M4/M5。

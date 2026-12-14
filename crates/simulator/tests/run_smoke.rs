@@ -1,0 +1,312 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use opcua_client::{ClientBuilder, IdentityToken};
+use opcua_types::{
+    AttributeId, DataValue, EndpointDescription, MessageSecurityMode, NodeId, ReadValueId,
+    StatusCode, TimestampsToReturn, UserTokenPolicy, Variant, WriteValue,
+};
+
+fn temp_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("simulator-v2-run-smoke-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    dir
+}
+
+fn write_project(dir: &Path) -> PathBuf {
+    let example =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/plant.example.yaml");
+    let mut config = fs::read_to_string(example).unwrap();
+    config = config.replace("bind: \"0.0.0.0:1502\"", "bind: \"127.0.0.1:0\"");
+    config = config.replace("bind: \"0.0.0.0:4840\"", "bind: \"127.0.0.1:0\"");
+    config = config.replace("bind: \"127.0.0.1:28080\"", "bind: \"127.0.0.1:0\"");
+    let path = dir.join("plant.yaml");
+    fs::write(&path, config).unwrap();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/scripts/tank.lua"),
+        dir.join("scripts/tank.lua"),
+    )
+    .unwrap();
+    path
+}
+
+struct ChildGuard {
+    child: Child,
+}
+
+impl ChildGuard {
+    fn stop(&mut self) -> std::process::ExitStatus {
+        if let Some(status) = self.child.try_wait().expect("poll simulator") {
+            return status;
+        }
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status();
+        self.child.wait().expect("wait for simulator shutdown")
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+struct Endpoints {
+    modbus: String,
+    opcua: String,
+    rest: String,
+}
+
+fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("simulator stdout unavailable"))?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut lines = Vec::new();
+    let mut endpoints = Endpoints {
+        modbus: String::new(),
+        opcua: String::new(),
+        rest: String::new(),
+    };
+    while Instant::now() < deadline {
+        let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else {
+            continue;
+        };
+        lines.push(line.clone());
+        if let Some((_, tail)) = line.split_once(" listening on ") {
+            let endpoint = tail.split_whitespace().next().unwrap_or_default();
+            if line.contains("modbus ") {
+                endpoints.modbus = endpoint.to_string();
+            } else if line.contains("opcua ") {
+                endpoints.opcua = endpoint.to_string();
+            } else if line.contains("rest ") {
+                endpoints.rest = endpoint.to_string();
+            }
+        }
+        if line.contains("[simulator] ready:") {
+            if endpoints.modbus.is_empty()
+                || endpoints.opcua.is_empty()
+                || endpoints.rest.is_empty()
+            {
+                anyhow::bail!("ready without all endpoints: {lines:?}");
+            }
+            return Ok(endpoints);
+        }
+    }
+    anyhow::bail!("simulator did not become ready: {lines:?}")
+}
+
+fn http(addr: &str, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let body = body.unwrap_or("");
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let status = response
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|status| status.parse().ok())
+        .unwrap_or(0);
+    let body = response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or_default();
+    (status, body)
+}
+
+fn read_rest_value(addr: &str) -> f32 {
+    let (status, body) = http(addr, "GET", "/api/v1/values/tank1/valve_cmd", None);
+    assert_eq!(status, 200, "{body}");
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    value["value"].as_f64().unwrap() as f32
+}
+
+fn write_rest_value(addr: &str, value: f32) {
+    let (status, body) = http(
+        addr,
+        "PUT",
+        "/api/v1/values/tank1/valve_cmd",
+        Some(&format!(r#"{{"value":{value}}}"#)),
+    );
+    assert_eq!(status, 200, "{body}");
+}
+
+fn modbus_request(transaction: u16, function: u8, address: u16, payload: &[u8]) -> Vec<u8> {
+    let mut frame = transaction.to_be_bytes().to_vec();
+    frame.extend([0, 0]);
+    frame.extend(((4 + payload.len()) as u16).to_be_bytes());
+    frame.extend([1, function]);
+    frame.extend(address.to_be_bytes());
+    frame.extend(payload);
+    frame
+}
+
+fn modbus_roundtrip(stream: &mut TcpStream, request: &[u8]) -> Vec<u8> {
+    stream.write_all(request).unwrap();
+    let mut header = [0u8; 7];
+    stream.read_exact(&mut header).unwrap();
+    let len = u16::from_be_bytes([header[4], header[5]]) as usize;
+    let mut body = vec![0u8; len - 1];
+    stream.read_exact(&mut body).unwrap();
+    let mut response = vec![header[6]];
+    response.extend(body);
+    response
+}
+
+fn read_modbus_value(addr: &str) -> f32 {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let response = modbus_roundtrip(&mut stream, &modbus_request(1, 3, 6, &2u16.to_be_bytes()));
+    assert_eq!(response[1], 3, "response: {response:?}");
+    let bits = ((response[3] as u32) << 24)
+        | ((response[4] as u32) << 16)
+        | ((response[5] as u32) << 8)
+        | response[6] as u32;
+    f32::from_bits(bits)
+}
+
+fn write_modbus_value(addr: &str, value: f32) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut payload = 2u16.to_be_bytes().to_vec();
+    payload.push(4);
+    payload.extend(value.to_bits().to_be_bytes());
+    let response = modbus_roundtrip(&mut stream, &modbus_request(2, 16, 6, &payload));
+    assert_eq!(response[1], 16, "response: {response:?}");
+}
+
+async fn opcua_connect(url: &str) -> (std::sync::Arc<opcua_client::Session>, u16) {
+    let mut client = ClientBuilder::new()
+        .application_name("simulator-v2-run-smoke")
+        .application_uri("urn:simulator-v2:run-smoke")
+        .product_uri("urn:simulator-v2:run-smoke")
+        .create_sample_keypair(true)
+        .trust_server_certs(true)
+        .verify_server_certs(false)
+        .pki_dir(
+            std::env::temp_dir().join(format!("simulator-v2-run-smoke-pki-{}", std::process::id())),
+        )
+        .client()
+        .expect("build OPC UA client");
+    let endpoint: EndpointDescription = (
+        url,
+        "None",
+        MessageSecurityMode::None,
+        UserTokenPolicy::anonymous(),
+    )
+        .into();
+    let (session, event_loop) = client
+        .connect_to_matching_endpoint(endpoint, IdentityToken::Anonymous)
+        .await
+        .expect("connect OPC UA");
+    let _event_loop_handle = event_loop.spawn();
+    session.wait_for_connection().await;
+    let namespaces = session.read_namespace_array().await.expect("namespaces");
+    let ns = namespaces
+        .get_index("urn:simulator-v2:model")
+        .expect("simulator namespace");
+    (session, ns)
+}
+
+fn opcua_node(ns: u16) -> NodeId {
+    NodeId::new(ns, "Devices/tank1/valve_cmd")
+}
+
+fn opcua_read_id(ns: u16) -> ReadValueId {
+    ReadValueId {
+        node_id: opcua_node(ns),
+        attribute_id: AttributeId::Value as u32,
+        index_range: Default::default(),
+        data_encoding: Default::default(),
+    }
+}
+
+async fn read_opcua_value(session: &opcua_client::Session, ns: u16) -> f32 {
+    let values = session
+        .read(&[opcua_read_id(ns)], TimestampsToReturn::Both, 0.0)
+        .await
+        .expect("read OPC UA value");
+    match values[0].value {
+        Some(Variant::Float(value)) => value,
+        ref other => panic!("unexpected OPC UA value: {other:?}"),
+    }
+}
+
+async fn write_opcua_value(session: &opcua_client::Session, ns: u16, value: f32) {
+    let statuses = session
+        .write(&[WriteValue {
+            node_id: opcua_node(ns),
+            attribute_id: AttributeId::Value as u32,
+            index_range: Default::default(),
+            value: DataValue::new_now(Variant::Float(value)),
+        }])
+        .await
+        .expect("write OPC UA value");
+    assert_eq!(statuses, vec![StatusCode::Good]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simulator_run_smoke_covers_all_three_protocols() {
+    let dir = temp_dir();
+    let config = write_project(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_simulator"))
+        .args(["run", config.to_str().unwrap()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn simulator");
+    let endpoints = wait_for_ready(&mut child).expect("wait for simulator ready");
+    let mut guard = ChildGuard { child };
+
+    write_modbus_value(&endpoints.modbus, 50.0);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!((read_rest_value(&endpoints.rest) - 50.0).abs() < 0.01);
+
+    let (session, ns) = opcua_connect(&format!("opc.tcp://{}", endpoints.opcua)).await;
+    assert!((read_opcua_value(&session, ns).await - 50.0).abs() < 0.01);
+    write_rest_value(&endpoints.rest, 25.0);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!((read_modbus_value(&endpoints.modbus) - 25.0).abs() < 0.01);
+    assert!((read_opcua_value(&session, ns).await - 25.0).abs() < 0.01);
+
+    write_opcua_value(&session, ns, 75.0).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!((read_modbus_value(&endpoints.modbus) - 75.0).abs() < 0.01);
+    assert!((read_rest_value(&endpoints.rest) - 75.0).abs() < 0.01);
+
+    let status = guard.stop();
+    assert!(status.success(), "simulator shutdown status: {status:?}");
+    let _ = fs::remove_dir_all(dir);
+}

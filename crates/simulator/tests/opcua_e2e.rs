@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use opcua_client::{ClientBuilder, IdentityToken};
 use opcua_types::{
-    AttributeId, BrowseDescription, BrowseDirection, DataValue, EndpointDescription,
+    AttributeId, BrowseDescription, BrowseDirection, DataTypeId, DataValue, EndpointDescription,
     MessageSecurityMode, NodeId, ReadValueId, ReferenceTypeId, StatusCode, TimestampsToReturn,
     UserTokenPolicy, Variant, WriteValue,
 };
@@ -239,6 +239,14 @@ async fn opcua_browses_reads_writes_and_projects_quality() {
         .expect("read type/access attributes");
     assert!(attributes[0].status.is_none() || attributes[0].status == Some(StatusCode::Good));
     assert!(attributes[1].status.is_none() || attributes[1].status == Some(StatusCode::Good));
+    assert!(matches!(
+        &attributes[0].value,
+        Some(Variant::NodeId(node_id)) if **node_id == DataTypeId::UInt16
+    ));
+    assert!(matches!(
+        &attributes[1].value,
+        Some(Variant::Byte(bits)) if bits & 0x03 == 0x03
+    ));
 
     let properties = session
         .read(
@@ -253,8 +261,14 @@ async fn opcua_browses_reads_writes_and_projects_quality() {
         .expect("read engineering properties");
     assert!(properties[0].status.is_none() || properties[0].status == Some(StatusCode::Good));
     assert!(properties[1].status.is_none() || properties[1].status == Some(StatusCode::Good));
-    assert!(properties[0].value.is_some());
-    assert!(properties[1].value.is_some());
+    assert!(matches!(
+        properties[0].value,
+        Some(Variant::ExtensionObject(_))
+    ));
+    assert!(matches!(
+        properties[1].value,
+        Some(Variant::ExtensionObject(_))
+    ));
 
     let write = session
         .write(&[WriteValue {

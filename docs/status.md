@@ -12,7 +12,7 @@
 | 下一个动作 | M4 / T4.0 feature matrix（需新 goal） |
 | 阻塞 | 无 |
 | 最近代码提交 | `7378e1e` feat: implement M3 Modbus OPC UA REST runtime；`2b3c888` chore: cap clippy parallel jobs |
-| 门禁 | `just gate` / `just gate-full` 通过（2026-12-14） |
+| 门禁 | `just gate` / `just gate-full` 通过（2026-12-15） |
 
 ## 2. 里程碑
 
@@ -59,7 +59,7 @@
 | T3.0 Driver trait + registry | done | `crates/simulator/src/driver.rs` / `registry.rs`；单测 `registry_validates_and_lifecycle` |
 | T3.1 Modbus TCP multi-unit | done | `tests/modbus_e2e.rs` 4 例：多 unit、FC 矩阵、32 位字序、异常、连接上限 |
 | T3.2 OPC UA address space | done | `tests/opcua_e2e.rs` 3 例：browse/read/write、quality、重建取消旧会话 |
-| T3.3 REST/SSE + run | done | `tests/rest_e2e.rs` 2 例；`simulator run` smoke |
+| T3.3 REST/SSE + run | done | `tests/rest_e2e.rs` 2 例；`tests/run_smoke.rs` 真实 CLI 三协议读写 |
 | T3.4 Cross-protocol consistency | done | `tests/cross_protocol.rs` 2 例 |
 | T3.5 M3 gate | done | `just gate` + 四协议 e2e + smoke |
 
@@ -100,7 +100,7 @@
 - T3.2：OPC UA Device→Object / Variable→Variable，DataType/AccessLevel/EngineeringUnits/EURange，quality/双时标，稳定字符串 NodeId；默认 none + anonymous；重建取消旧会话。
 - T3.3：REST `/healthz`、`/readyz`、`/api/v1/features|model|devices|values`、`PUT /api/v1/values/{device}/{variable}`、SSE `/api/v1/values/stream`；`simulator run` 启动并优雅停止全部 enabled 驱动。
 - T3.4：同一变量经 Modbus/OPC UA/REST 读同一 Snapshot；一侧写后另一侧下一拍可见；REST/OPC UA quality/timestamp 一致。
-- T3.5：workspace + 四个协议 e2e + `simulator run` smoke 通过；测试总数 58（sim-core 24、sim-lua 13、simulator 21）。
+- T3.5：workspace + 四个协议 e2e + `simulator run` smoke 通过；测试总数 59（sim-core 24、sim-lua 13、simulator 22）。
 
 ## 6. 已知未覆盖 / 下一步
 

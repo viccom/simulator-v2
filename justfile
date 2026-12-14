@@ -19,5 +19,6 @@ m3-e2e:
     cargo test -j 2 -p simulator --test opcua_e2e
     cargo test -j 2 -p simulator --test rest_e2e
     cargo test -j 2 -p simulator --test cross_protocol
+    cargo test -j 2 -p simulator --test run_smoke
 
 gate-full: gate m3-e2e

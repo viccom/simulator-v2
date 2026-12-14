@@ -146,7 +146,7 @@
 输出（摘要）：
 
     cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -j 2 --workspace --all-targets -- -D warnings
     cargo test -j 2 --workspace
     python3 tools/check_schema.py
     schema-check: ok (1 example(s))
@@ -194,8 +194,9 @@
     cargo test -j 2 -p simulator --test opcua_e2e      # 3 passed
     cargo test -j 2 -p simulator --test rest_e2e       # 2 passed
     cargo test -j 2 -p simulator --test cross_protocol # 2 passed
+    cargo test -j 2 -p simulator --test run_smoke      # 1 passed
 
-结论：pass。workspace 测试总数 58：sim-core 24、sim-lua 13、simulator 21。
+结论：pass。workspace 测试总数 59：sim-core 24、sim-lua 13、simulator 22。
 
 代码提交：`7378e1e` feat: implement M3 Modbus OPC UA REST runtime；后续 `2b3c888` chore: cap clippy parallel jobs。
 
@@ -212,8 +213,9 @@
     rest_write_uses_model_validation_and_sse_is_live ... ok
     same_variable_is_consistent_across_three_protocols ... ok
     cross_protocol_quality_and_timestamps_are_the_same_datavalue ... ok
+    simulator_run_smoke_covers_all_three_protocols ... ok
 
-结论：pass。所有协议 e2e 使用 `127.0.0.1:0`；没有新增固定端口表。
+结论：pass。所有协议 e2e 使用动态端口；`run_smoke` 启动真实 CLI 子进程并从启动日志读取实际端口，未使用固定端口表。
 
 ### 2026-12-15 / M3 / `simulator run` smoke
 
@@ -232,6 +234,10 @@
     [simulator] stopped
 
 退出码：0（优雅停止）。结论：pass。
+
+补充：`tests/run_smoke.rs` 进一步启动真实 `simulator run` 子进程，从启动日志读取
+Modbus/OPC UA/REST 实际动态端口；依次用 Modbus 写 50、REST 写 25、OPC UA 写 75，
+另两协议读回均一致。测试 `simulator_run_smoke_covers_all_three_protocols ... ok`。
 
 ## 6. 已知不可达 / 待验证
 
