@@ -94,9 +94,70 @@
 
 结论：pass（本地 `main`；无 remote）
 
+### 2026-12-14 / M1 / sim-core
+
+命令：`cargo test -j 2 -p sim-core`
+
+输出（摘要）：
+
+    running 10 tests ... test result: ok. 10 passed
+    Running tests/m1.rs ... running 12 tests ... test result: ok. 12 passed
+
+结论：pass
+
+### 2026-12-14 / M1 / simulator check
+
+命令：`cargo run -j 2 -p simulator -- check examples/plant.example.yaml`
+
+输出：
+
+    ok: plant=demo types=1 devices=2 drivers=2 modbus_points=8
+
+结论：pass
+
+### 2026-12-14 / M2 / sim-lua
+
+命令：`cargo test -j 2 -p sim-lua`
+
+输出（摘要）：
+
+    unittests: 4 passed
+    tests/ctx.rs: 5 passed
+    tests/scripts.rs: 3 passed
+
+结论：pass
+
+### 2026-12-14 / M2 / simulator deterministic + degraded
+
+命令：`cargo test -j 2 -p simulator`
+
+输出（摘要）：
+
+    tests/cli_check.rs: 1 passed
+    tests/degraded.rs: 1 passed
+    tests/deterministic_tank.rs: 3 passed
+
+结论：pass
+
+### 2026-12-14 / M1-M2 / just gate
+
+命令：`just gate`
+
+输出（摘要）：
+
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test -j 2 --workspace
+    python3 tools/check_schema.py
+    schema-check: ok (1 example(s))
+
+结论：pass
+
+代码提交：`4e42bb7` feat: implement M1-M2 core model and Lua runtime。
+
 ## 6. 已知不可达 / 待验证
 
-- Rust workspace 尚不存在：M1 之前所有 `cargo` 门禁为“不可达”，不是通过。
+- M1–M2 已实现；M3–M5 协议驱动与网络 e2e 尚未实现，不能把协议门禁视为通过。
 - 物理 RTU/101 串口环回不存在：协议串口 e2e 用 `socat` pty；Windows COM 测试为可选/SKIP。
 - `PmuSim` 未在本工作区：`SIM_PMUSIM_DIR` 未设置时 PMU 互操作 e2e SKIP。
-- 尚未实现 M1–M5 协议；协议 e2e 未运行。
+- `simulator` 目前只有 `check` 子命令，没有 `run`/REST 服务；REST/SSE 属于 M3。

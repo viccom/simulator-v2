@@ -1,6 +1,6 @@
 # simulator-v2 实施计划
 
-> 状态：M0 完成，M1 待开始。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
+> 状态：M1–M2 完成，M3 待开始。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
 > 执行方式：逐任务 TDD；每任务更新 `status.md` 与 `verification.md`；每 milestone 跑完整门禁。
 > 未决项按 `decisions.md` 默认值裁决，不请求人工确认。
 

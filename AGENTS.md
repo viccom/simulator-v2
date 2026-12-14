@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M0 完成，M1 待开始。当前只有文档、schema 与示例，没有 Rust 代码。
+> 状态：M1–M2 完成，M3 待开始。当前已有 core 模型/调度、每设备 Lua、储罐示例与测试。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量
@@ -123,4 +123,4 @@ Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全�
 
 ## 10. 当前下一步
 
-从 `docs/implementation-plan.md` 的 **T1.0** 开始：workspace/toolchain/justfile/check_schema/CI 骨架，然后 T1.1 值模型。
+M3 从 `docs/implementation-plan.md` 的 **T3.0** 开始：Driver trait/registry，然后 Modbus 多 unit、OPC UA、REST/SSE。M3 之前不提前接协议。
