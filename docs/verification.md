@@ -100,7 +100,7 @@
 
 输出（摘要）：
 
-    running 10 tests ... test result: ok. 10 passed
+    running 11 tests ... test result: ok. 11 passed
     Running tests/m1.rs ... running 12 tests ... test result: ok. 12 passed
 
 结论：pass

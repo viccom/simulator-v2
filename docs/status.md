@@ -63,7 +63,7 @@
 
 - 建立三 crate workspace：`sim-core` / `sim-lua` / `simulator`。
 - 实现 Value/Quality/DataValue、model/overrides、bindings 深合并、Modbus 多 unit 地址分配、scheduler/sources/clock/seed、snapshot/write queue、`simulator check`。
-- `cargo test -p sim-core`：22 个测试通过（10 单元 + 12 集成）。
+- `cargo test -p sim-core`：23 个测试通过（11 单元 + 12 集成）。
 - `just gate` 通过。
 
 ### 2026-12-14 / M2
