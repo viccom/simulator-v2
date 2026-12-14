@@ -1,0 +1,82 @@
+# simulator-v2 决策记录
+
+> 状态：M0 完成。本文是自治执行的默认裁决表；实现前先读。
+> 新歧义的处理：选“最简单、可逆、可测试、保持不变量”的方案，先追加一条决策，再实现。
+
+## 1. 领域与运行时
+
+| ID | 决策 | 说明 |
+|---|---|---|
+| D1 | 模型层级 `Plant → Device → Variable`，`group` 只是 Variable 的可选分组 | 不引入 IEC 61850 的 LD/LN/DO/DA 强制层级 |
+| D2 | 每台设备一份 Lua、一个独立 VM、一份独立 `ctx.state` | 共享脚本文件可以，状态不共享 |
+| D3 | 只做设备内因果，`ctx:get/set` 不跨设备 | Plant 级脚本留到未来版本 |
+| D4 | IEC 61850 只作为设计参考 | schema 不出现 ld/ln/do/da/fc/cdc，不实现 MMS/GOOSE/SV |
+| D5 | `DataValue { value, quality, source_ts, server_ts }`；时间戳是 Unix epoch 毫秒（i64） | 虚拟时钟用 `simulation.epoch_ms` 锚定 |
+| D6 | 协议驱动 = 编译期 feature + 运行期命名实例 | “编进二进制”和“这次启动”是两件事 |
+| D7 | 协议驱动是模型投影，不拥有独立 image/truth | 缓存按 `model_version` 失效 |
+| D8 | 仿真默认单线程、两阶段 tick、设备 ID 稳定排序 | 并行不是默认；跨设备语义未定义 |
+
+## 2. 所有权、节拍与值
+
+| ID | 决策 | 说明 |
+|---|---|---|
+| D9 | owner/access 矩阵：`client → RW`，`source/script → R`；`script_override` 仅 source；`script_writable` 仅 client | 在 `device_type + overrides` 合并后校验；`W` 由 D10 移除 |
+| D10 | v2.0 `access` 只允许 `R` 和 `RW` | `W` 在 Modbus 等协议上没有一致语义；M1 更新 schema，旧配置 `W` 拒绝 |
+| D11 | 设备节拍 `device.tick_ms` 覆盖全局 `simulation.tick_ms`；`variable.interval_ms` 只用于 `owner: source` | 实际源间隔向上取整到设备 tick；缺省每个设备 tick |
+| D12 | tick 顺序固定：源更新 → 冻结读快照 → `on_tick` → 原子提交 | `script_override` 覆盖同拍 source；source 默认 Good；脚本未设 quality 时继承上一拍 |
+| D13 | `on_init` 的 `ctx:set` 首拍前提交；`on_start/on_stop` 不写模型 | `on_write` 只更新 `ctx.state`，不得调用 `ctx:set` |
+| D14 | `on_write` 返回 `true` 接受；`false` 或 `nil` 拒绝 | 拒绝映射由协议驱动决定（Modbus 异常/OPC UA Bad/104 负确认等） |
+| D15 | quality 字符串小写：`good/uncertain/bad`，可选 reason | 脚本主动越限用 `uncertain`，脚本异常用 `bad` |
+| D16 | Lua 值映射：bool→boolean；整数类型→Lua 5.4 integer；f32/f64→number；string→string；bytes→binary string；timestamp→integer；null→nil | 类型不匹配 `ctx:set` 报 Lua error，可被 `pcall` 捕获 |
+| D17 | `ctx:get` 未知 tag 返回 `nil`；`ctx:set` 未知 tag/错误 owner/类型不匹配报 Lua error | 同拍多次 `ctx:set` 同一 tag：last-write-wins |
+| D18 | `simulation.seed` 是根种子；FNV-1a 64 派生设备/变量流；`source.random.seed` 覆盖变量 | 设备 seed = hash(seed, device.id)；变量 = hash(seed, device.id, variable.id) |
+| D19 | real：`dt = min(actual_elapsed, 2*tick_ms/1000) * time_scale`；virtual：`dt = tick_ms/1000 * time_scale` 且不等待墙钟 | `ctx:now()` 返回仿真开始后的秒数；epoch 换算用 `epoch_ms/1000 + now` |
+
+## 3. 配置与 schema
+
+| ID | 决策 | 说明 |
+|---|---|---|
+| D20 | bindings 按协议块深合并：`device_type → device → variable`；对象递归，标量/数组替换，`null` 删除继承键 | 合并后再做协议校验 |
+| D21 | Modbus 地址：设备/类型级 `unit_id + blocks`；变量 `address` 相对 `blocks[kind].base`，无 block 时绝对 | 未写 address 按声明顺序和类型宽度自动分配；`(driver, unit, kind, address)` 冲突拒绝 |
+| D22 | `unit_id` 只允许在设备级 `bindings.modbus` | 设备类型级 `unit_id` 由语义校验拒绝；类型只保留相对布局 |
+| D23 | 同一设备在同一 `protocol` 下最多被一个驱动实例选中 | 各实例有效设备集合按 protocol 两两求交，非空即错误 |
+| D24 | `enum` 用数组 `[{ value, label }]`，不用 map | 避免 YAML int/bool 键在 JSON 中丢类型；M1 更新 schema/示例 |
+| D25 | `access` 只保留 `R/RW`（见 D10） | M1 更新 schema；`W` 迁移提示改 `RW` 或 `R` |
+| D26 | 不使用 `bind: "off"` 魔法；统一 `enabled: false` | M1 增加 `rest.enabled`、`device.enabled`；配置里出现字符串 `off` 报错并提示 |
+| D27 | `filter.groups` 选设备：设备任一变量属于所列 group 即命中，投影包含该设备全部变量 | 不做变量级过滤；v2.0 保持简单 |
+| D28 | 不在 REST 做模型 CRUD；模型变更走配置 reload | 值写入仍走 `PUT /values`/协议写；模型变更用 `POST /api/v1/config/reload` |
+| D29 | `types/` 是模板库，不是运行时加载源 | 约定 `types/<type>/type.yaml` + `types/<type>/default.lua`；`device_types` 内联为权威；`new-device` 复制 |
+| D30 | 配置引用未编译协议：enabled 时启动错误；disabled 时 warning | `GET /api/v1/features` 返回实际编入集合 |
+| D31 | `/healthz` 只看进程；`/readyz` 要求模型已加载且所有 enabled driver Running | degraded device 不影响 ready；degraded driver 影响 ready |
+| D32 | schema version 1 仍是 pre-release；M1 允许按 D24/D25/D26 调整，不 bump 到 2 | 首个正式发布后再冻结版本 |
+
+## 4. Lua 与质量
+
+| ID | 决策 | 说明 |
+|---|---|---|
+| D33 | 每设备一个 VM；sandbox `TABLE|STRING|MATH|COROUTINE`；禁 io/os/debug/package | `mlua 0.12`，lua54 + vendored |
+| D34 | 沙箱参数：`mem_limit_mb=32`、`hook_instr_limit=1000000`、`callback_timeout_ms=1000`、`fail_threshold=3`、`watch=true` | 顶层 `lua` 默认，`device.lua` 覆盖 |
+| D35 | 连续失败达到 `fail_threshold`：degraded，停止 `on_tick`，保持最后值 Bad，拒绝写；reload/restart 恢复 | 其他设备不受影响 |
+| D36 | `depends_on` 只作诊断/文档，不参与执行；`simulator check` 校验引用存在 | 实际依赖由 Lua `ctx:get` 决定 |
+| D37 | 质量投影：OPC UA → StatusCode + Source/ServerTimestamp；IEC104 → QDS/CP56Time2a；无质量协议（Modbus/S7/EIP/MELSEC/FINS/PMU）→ 有通用失败响应则用失败响应，否则返回最后值 + 一次性 warn | 不在无质量协议上伪造 quality 字段 |
+
+## 5. 依赖、许可与测试
+
+| ID | 决策 | 说明 |
+|---|---|---|
+| D38 | 仓库许可 `MIT OR Apache-2.0` | 与 v1 一致；第三方依赖保留各自许可声明 |
+| D39 | `mlua = 0.12`（lua54 + vendored）；`evalexpr = "=11.3.1"`（MIT）如继续支持 expr | 不使用 AGPL 版本 |
+| D40 | S7 继续 vendor `snap7-server 0.1.7` 的 v1 补丁，保留 LICENSE + PATCH.md | 不直接依赖上游未修版本 |
+| D41 | EIP 用 `ethernetip-logix`/`ethernetip-connections 0.1.1`（Apache-2.0）；DLMS 用 `dlms-cosem-kit 0.4.0`（MIT/Apache-2.0） | 版本固定 |
+| D42 | 禁止 AGPL/不明许可依赖；新增依赖必须记录理由/许可/版本 | `Cargo.lock` 入库 |
+| D43 | Linux 是主测试环境；串口用 `socat` pty；Windows COM 测试可选/SKIP | e2e 动态端口，不新增固定端口表 |
+| D44 | `iec104sim-core` 可用 sibling path dev-dep；`PmuSim` 用 `SIM_PMUSIM_DIR`，缺失 SKIP | 第三方对测优先于手写 mock |
+| D45 | 允许 `simulator-v2` 内 `git init` 和本地原子 commit；禁止 push/force/改写历史 | 提交信息英文；`Cargo.lock` 入库 |
+
+## 6. 新歧义的默认裁决顺序
+
+1. 保持 D1–D8 不变量。
+2. 选最小、可逆、可测试的实现。
+3. 不新增依赖；必须新增时先满足 D42。
+4. 不引入历史/跨设备/61850/完整 OPC UA companion。
+5. 记录到本文，再实现。

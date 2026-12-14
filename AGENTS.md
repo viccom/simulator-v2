@@ -1,0 +1,126 @@
+# simulator-v2 — 项目规则（Codex）
+
+> 状态：M0 完成，M1 待开始。当前只有文档、schema 与示例，没有 Rust 代码。
+> 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
+
+## 1. 项目定位与不变量
+
+simulator-v2 是工业协议仿真器：用 Device/Variable 表达物理设备，用每台设备一份 Lua 脚本表达设备内因果，实时数据 only，协议驱动是模型投影。
+
+以下是不变量，任何任务都不得绕过：
+
+- 领域模型是 `Plant → Device → Variable`；`group` 只是 Variable 的可选分组，不引入 IEC 61850 的 LD/LN/DO/DA 强制层级。
+- 每台设备一份 Lua、一个独立 VM、一份独立 `ctx.state`；脚本只能访问本设备变量，禁止跨设备 get/set。
+- 只做实时数据：不实现历史库、回填、趋势、保留策略、TSDB。
+- 不实现完整 IEC 61850（MMS/GOOSE/SV），不把 61850 字段写进 schema。
+- 不实现完整 OPC UA companion spec、History、Events、Methods、PubSub。
+- 协议驱动只做模型投影，不拥有独立 truth/image；缓存按 `model_version` 失效。
+- 仿真默认单线程、确定性排序、两阶段 tick；并行不是默认。
+- 不修改 `../simulator/`、`../rs-iot/` 或上级 `AGENTS.md`；它们只读参考。
+- 不提交密钥、token、密码、私钥、`.env`；不把 secret 写进日志/错误信息/提交信息。
+
+## 2. 必读顺序
+
+每个新会话/每个 goal 开始，按顺序读：
+
+1. `simulator-v2/AGENTS.md`（本文件）
+2. `docs/implementation-plan.md`
+3. `docs/architecture.md`
+4. `docs/decisions.md`
+5. `docs/status.md`
+6. `docs/verification.md`
+7. `schema/plant.schema.yaml`
+8. `../simulator/AGENTS.md`、`../rs-iot/AGENTS.md`（只读参考，不照搬 IO/MQTT/北向能力）
+
+## 3. 目录
+
+```text
+simulator-v2/
+  AGENTS.md
+  README.md
+  docs/architecture.md
+  docs/implementation-plan.md
+  docs/decisions.md
+  docs/status.md
+  docs/verification.md
+  schema/plant.schema.yaml
+  examples/
+  types/                 # 设备类型模板（不是运行时加载源）
+  scripts/               # 用户脚本
+  crates/sim-core/       # M1：模型/值/质量/校验/调度
+  crates/sim-lua/        # M2：mlua 沙箱/ctx/physics
+  crates/simulator/      # M3+：bin/DriverManager/REST/协议 feature
+```
+
+## 4. 环境与资源
+
+本机事实（2026-12-14 实测）：
+
+- Linux x86_64，16 核，31 GiB RAM，根盘约 195 GiB 可用。
+- `rustc`/`cargo` 1.100.1，`git` 2.43，`socat` 1.8，`python3` + `pyyaml` + `jsonschema` 可用。
+- 没有物理 RTU/101 环回串口；优先用 `socat` pty 对做自动化，物理 COM 测试可 SKIP。
+- `../simulator`、`../rs-iot`、`../IEC60870-5-104-Simulator` 均存在。
+
+资源规则：
+
+- 所有 cargo 命令带 `-j 2`（上级工作区内存约束）。
+- 清理 `target/` 前先确认没有编译在跑：`pgrep -x cargo; pgrep -x rustc; pgrep -x rust-lld`。
+- 优先 `cargo clean -p <crate>`，不要删 `~/.cargo/registry`、`~/.cargo/git`、`data/`、测试结果目录。
+- 长跑后汇报 target 占用与磁盘变化。
+
+## 5. 命令与门禁
+
+T1.0 会创建 `justfile` 与 `tools/check_schema.py`；之后统一走：
+
+```bash
+just fmt          # cargo fmt --check
+just clippy       # cargo clippy --workspace --all-targets -- -D warnings
+just test         # cargo test -j 2 --workspace
+just schema-check # schema + examples validation
+just gate         # fmt + clippy + test + schema-check
+just gate-full    # default/minimal/full feature matrix + protocol e2e
+```
+
+M0 阶段临时用 `README.md` 里的 schema 校验片段。任何任务完成前必须跑与改动范围匹配的最窄门禁；milestone 结束必须跑完整门禁。
+
+Feature 档：
+
+- `minimal`：`--no-default-features --features rest`
+- `default`：`opcua + modbus + rest + lua`
+- `full`：全部协议 + `rest + lua`
+
+M3 只做 Modbus TCP + OPC UA + REST/SSE；M4 加 DriverManager + IEC104；M5 再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS。
+
+## 6. 测试策略
+
+- 任务级 TDD：先写能失败的测试，再实现；测试断言行为，不写永远为真的测试。
+- 协议 e2e 使用动态端口：`127.0.0.1:0` 绑定后读实际端口；不引入新的全局固定端口表。
+- 串口测试用 `socat` pty 对；没有 pty/物理串口时 SKIP，并在 `docs/verification.md` 记录原因。
+- 第三方客户端沿用 v1 dev-deps：`tokio-modbus`、`async-opcua-client`、`snap7-client`、`plc-comm-slmp`、`omron-fins`、`dlms-cosem-kit`、`iec104sim-core`；`PmuSim` 用 `SIM_PMUSIM_DIR`，缺失则 SKIP。
+- flaky 测试必须报告并隔离，不靠重跑掩盖；连续两次同场景失败按阻塞处理。
+- 每个 milestone 至少有一次“同一 seed/dt 两次运行输出一致”的确定性检查（M2 起）。
+
+## 7. 自治执行规则
+
+- 不请求人工确认；遇到未决项按 `docs/decisions.md` 的默认值自行裁决。
+- 若出现 decisions 未覆盖的新歧义：选“最简单、可逆、可测试、保持不变量”的方案，先写入 `docs/decisions.md`，再实现。
+- 同一问题连续 3 轮修复失败：停止改代码，写 `BLOCKED.md`（现象、复现命令、已尝试、缺什么、影响哪些任务），继续不依赖它的任务。
+- 不得报告未验证的完成；跳过/不可达必须显式说明。
+- 不扩大范围：不顺手加历史、跨设备、61850、Web 大屏、云、认证、性能优化；发现范围外问题只记录。
+
+## 8. Git 与提交
+
+- 允许在 `simulator-v2/` 内本地提交；禁止 push、force-push、改写历史。
+- 不创建长期分支；在 `main` 上按任务/里程碑做原子提交。
+- 提交信息用英文，说明“改了什么、为什么”；不提交 `target/`、日志、密钥、生成物（`Cargo.lock` 除外）。
+- 每个里程碑至少一个提交；任务级提交可选，但必须保证工作区可回滚。
+
+## 9. 完成定义
+
+任务完成 = 代码 + 测试 + 相关文档/schema/示例 + `docs/status.md` 更新 + `docs/verification.md` 证据。
+
+Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全绿 + 无无主 TODO + 无密钥 + 文档链接/示例可解析。
+
+## 10. 当前下一步
+
+从 `docs/implementation-plan.md` 的 **T1.0** 开始：workspace/toolchain/justfile/check_schema/CI 骨架，然后 T1.1 值模型。

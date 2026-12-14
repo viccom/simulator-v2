@@ -1,0 +1,334 @@
+# simulator-v2 实施计划
+
+> 状态：M0 完成，M1 待开始。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
+> 执行方式：逐任务 TDD；每任务更新 `status.md` 与 `verification.md`；每 milestone 跑完整门禁。
+> 未决项按 `decisions.md` 默认值裁决，不请求人工确认。
+
+## 0. 范围锁定
+
+v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + 动态驱动 + 实时 only”。明确不做：
+
+- 历史数据、回填、趋势、TSDB。
+- 跨设备因果、Plant 级脚本。
+- IEC 61850 MMS/GOOSE/SV 或完整 61850 建模。
+- 完整 OPC UA companion spec / History / Events / Methods / PubSub。
+- Web 大屏、云、多租户、认证体系。
+
+协议阶段：
+
+- **M3**：Modbus TCP（多 unit）+ OPC UA（基础地址空间）+ REST/SSE。
+- **M4**：DriverManager + 动态启停/重配 + IEC 104。
+- **M5**：IEC 101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS + v1 迁移/差分。
+
+## 1. 环境与测试矩阵
+
+| 项 | 约定 |
+|---|---|
+| 主环境 | Linux x86_64，rustc/cargo 1.100.1，16 核 / 31 GiB |
+| 资源 | 所有 cargo 命令 `-j 2`；target 清理按 `AGENTS.md` |
+| 端口 | e2e 用 `127.0.0.1:0` 动态端口，不新增固定端口表 |
+| 串口 | 用 `socat` pty 对做 RTU/101 自动化；无 pty/物理串口则 SKIP |
+| Windows | 只要求编译兼容；COM 口测试可选/SKIP，不阻塞 Linux 门禁 |
+| 第三方客户端 | v1 dev-deps 可复用；`PmuSim` 用 `SIM_PMUSIM_DIR`，缺失 SKIP |
+| 协议参考 | `../simulator` 只读；`../rs-iot` 只读；`../IEC60870-5-104-Simulator` 可作 dev-dep |
+
+## 2. 里程碑总览
+
+| 里程碑 | 目标 | 验收 |
+|---|---|---|
+| M1 | sim-core：模型、schema 校验、bindings、调度、快照 | 单元/场景测试；`just gate`；无协议 |
+| M2 | sim-lua：每设备 VM、ctx、热加载、physics、储罐示例 | 确定性测试；沙箱限额/degraded |
+| M3 | Modbus 多 unit + OPC UA + REST/SSE | 协议 e2e；跨协议同值 |
+| M4 | feature 裁剪 + DriverManager + IEC104 | feature 矩阵；驱动生命周期 |
+| M5 | 其余七协议 + v1 迁移/差分 + 类型库 | 十协议 parity；差分通过 |
+
+## 3. M1 — sim-core
+
+### T1.0 Workspace / toolchain / gates
+
+- 依赖：无
+- 文件：`Cargo.toml`、`rust-toolchain.toml`、`.gitignore`、`justfile`、`tools/check_schema.py`、`crates/sim-core/`、`crates/sim-lua/`、`crates/simulator/`
+- 实现：workspace 三 crate；`sim-core` 不依赖协议库/mlua；`simulator` 预留 feature；`justfile` 提供 `fmt/clippy/test/schema-check/gate/gate-full`；`check_schema.py` 校验 schema + examples + 负例。
+- 测试：空 workspace 能 build/test；schema 脚本对当前示例通过。
+- 验收：`cargo build -j 2 --workspace`、`cargo test -j 2 --workspace`、`cargo fmt --check`、`just schema-check`。
+
+### T1.1 Value / Quality / DataValue
+
+- 依赖：T1.0
+- 文件：`crates/sim-core/src/value.rs`、`quality.rs`、`data.rs`、`lib.rs`
+- 实现：`Value`（Bool/Int/UInt/Float/String/Bytes/Timestamp/Null）、`Quality`（Good/Uncertain/Bad + reason）、`DataValue { value, quality, source_ts, server_ts }`；类型宽度与范围转换；epoch 毫秒。
+- 测试：类型 round-trip；数值边界；quality 序列化；source/server ts。
+- 验收：`cargo test -j 2 -p sim-core value quality data`。
+
+### T1.2 Schema v1 收口（P1 默认值）
+
+- 依赖：T1.0
+- 文件：`schema/plant.schema.yaml`、`examples/plant.example.yaml`、`tools/check_schema.py`
+- 实现：按 `decisions.md` 落实：`enum` 改数组 `[{value,label}]`；`access` 只允许 `R/RW`；加 `device.enabled`、`rest.enabled`、`types_root`；禁止 `bind: "off"`（用 `enabled: false`）；`unit_id` 只允许设备级；`types_root` 默认 `types`；同步更新示例。
+- 测试：schema Draft 2020-12；示例通过；负例覆盖 owner/access、enum、off、unit_id、Modbus block。
+- 验收：`just schema-check`；负例全部 reject。
+
+### T1.3 Model loader + merge + semantic validation
+
+- 依赖：T1.1、T1.2
+- 文件：`crates/sim-core/src/model.rs`、`config.rs`、`validate.rs`、`error.rs`
+- 实现：解析 `Plant`；`device_type → device.overrides` 合并；校验 ID/引用/owner/access/source/script_override/script_writable/default 类型/range 类型/interval_ms 仅 source/脚本存在/types/驱动设备；错误带 JSON Pointer。
+- 测试：表驱动 valid/invalid；override 合并；重复 ID；未知引用；owner/access 矩阵；脚本缺失。
+- 验收：`cargo test -j 2 -p sim-core model validate`。
+
+### T1.4 Bindings merge + Modbus block allocator
+
+- 依赖：T1.3
+- 文件：`crates/sim-core/src/bindings.rs`、`modbus_map.rs`、`tests/`
+- 实现：按协议块深合并（type→device→variable，对象递归、标量/数组替换、null 删除）；Modbus `unit_id`+`blocks`；变量 address 相对 base/绝对；按声明顺序和类型宽度自动分配；32 位跨寄存器；`(driver, unit, kind, address)` 冲突检测；不支持类型拒绝。
+- 测试：三级合并；null 删除；自动分配；显式优先；跨寄存器；block 容量不足；同协议驱动设备重叠。
+- 验收：`cargo test -j 2 -p sim-core bindings modbus`。
+
+### T1.5 Scheduler + sources + clock/seed
+
+- 依赖：T1.1、T1.3
+- 文件：`crates/sim-core/src/scheduler.rs`、`source.rs`、`clock.rs`、`seed.rs`
+- 实现：device tick / variable interval；source 顺序；real/virtual dt；`epoch_ms`；FNV-1a seed 派生；constant/sine/random/ramp/step/expr；确定性设备排序。
+- 测试：各 source 输出；interval 向上取整；real clamp；virtual 固定 dt；同 seed 两次一致；expr 错误保持旧值。
+- 验收：`cargo test -j 2 -p sim-core scheduler source clock seed`。
+
+### T1.6 Snapshot + write queue + device state
+
+- 依赖：T1.5
+- 文件：`crates/sim-core/src/snapshot.rs`、`runtime.rs`、`write.rs`
+- 实现：每设备快照；两阶段 tick；客户端写立即生效、脚本下一拍可见；owner/access 校验；写 ack；`on_init/on_tick` 写集合与 source 合并；quality 继承规则。
+- 测试：read-your-write；tick 可见性；非法 owner/access 拒绝；并发写串行化；原子提交。
+- 验收：`cargo test -j 2 -p sim-core snapshot runtime write`。
+
+### T1.7 `simulator check` CLI
+
+- 依赖：T1.3、T1.4
+- 文件：`crates/simulator/src/main.rs`、`cli.rs`、`tests/cli_check.rs`
+- 实现：`simulator check <plant.yaml>`；`--print-model`；退出码 0/1；错误 JSON Pointer；脚本 dry-run 占位（M2 接入）。
+- 测试：合法配置 0；非法配置 1；错误定位。
+- 验收：`cargo run -j 2 -p simulator -- check examples/plant.example.yaml`。
+
+### T1.8 M1 gate
+
+- 依赖：T1.0–T1.7
+- 动作：跑 `just gate`；更新 `status.md`、`verification.md`；提交 milestone。
+- 验收：M1 全部任务关闭；无协议场景确定性测试通过。
+
+## 4. M2 — sim-lua
+
+### T2.0 VM / sandbox
+
+- 依赖：T1.0
+- 文件：`crates/sim-lua/src/engine.rs`、`Cargo.toml`
+- 实现：`mlua 0.12`（lua54 + vendored）；`TABLE|STRING|MATH|COROUTINE`；禁 `io/os/debug/package`；指令 hook；内存限额；回调超时；panic 转错误。
+- 测试：io/os 被禁；死循环中断；内存超限；coroutine 可用。
+- 验收：`cargo test -j 2 -p sim-lua engine`。
+
+### T2.1 ctx API
+
+- 依赖：T2.0、T1.1、T1.6
+- 文件：`crates/sim-lua/src/ctx.rs`、`api.rs`、`tests/`
+- 实现：`get/get_full/set/set_quality/state/param/now/random/log`；值映射（bool/integer/number/string/bytes/timestamp/null）；未知 tag/错误 owner/类型不匹配报 Lua error；同拍 last-write-wins；`on_write` 不得 `ctx:set`。
+- 测试：类型映射；未知 tag；错误 owner；last-write-wins；quality 大小写；on_write 禁止 set。
+- 验收：`cargo test -j 2 -p sim-lua ctx`。
+
+### T2.2 Script load / dry-run / manifest
+
+- 依赖：T2.0、T1.3
+- 文件：`crates/sim-lua/src/loader.rs`、`manifest.rs`、`script.rs`
+- 实现：`scripts_root` 解析；脚本名限制；`on_init/on_tick/on_write/on_start/on_stop` 发现；dry-run；至少一个回调；语法/运行时错误定位。
+- 测试：缺失文件；语法错误；空脚本；合法回调；路径穿越拒绝。
+- 验收：`cargo test -j 2 -p sim-lua loader manifest`。
+
+### T2.3 Per-device VM / state / degraded
+
+- 依赖：T2.1、T2.2
+- 文件：`crates/sim-lua/src/runtime.rs`、`device.rs`
+- 实现：每设备 VM/state；`fail_threshold`；连续失败进入 degraded，停止 on_tick、保持最后值 Bad、拒绝写；reload/restart 恢复。
+- 测试：一台失败不影响其他；degraded 行为；reload 恢复；state 隔离。
+- 验收：`cargo test -j 2 -p sim-lua degraded`。
+
+### T2.4 Hot reload
+
+- 依赖：T2.3
+- 文件：`crates/sim-lua/src/hotload.rs`
+- 实现：文件 watcher + REST reload（M3 接 API）；默认保留 state；`reset_state` 重跑 on_init；失败回退旧 VM；共享脚本逐设备独立回退。
+- 测试：合法/非法 reload；reset_state；共享脚本；状态保留。
+- 验收：`cargo test -j 2 -p sim-lua hotload`。
+
+### T2.5 Physics stdlib
+
+- 依赖：T2.0
+- 文件：`stdlib/physics.lua`、`stdlib/alarm.lua`、`stdlib/util.lua`、`tests/stdlib/`
+- 实现：一阶滞后、积分、斜率限制、PID、噪声、回差；`require` 只允许 `stdlib/` 与 `scripts/lib/`。
+- 测试：各函数 golden；非法 require 拒绝。
+- 验收：`cargo test -j 2 -p sim-lua stdlib`。
+
+### T2.6 Tank example + deterministic test
+
+- 依赖：T2.1–T2.5
+- 文件：`examples/plant.example.yaml`、`examples/scripts/tank.lua`、`tests/deterministic_tank.rs`
+- 实现：同一 seed/dt 跑两次，比较全量快照；阀门写入→下一拍可见；液位积分；quality 越限。
+- 测试：两次输出逐点一致；写命令生效；越限 quality。
+- 验收：`cargo test -j 2 -p simulator --test deterministic_tank`。
+
+### T2.7 M2 gate
+
+- 动作：`just gate`；确定性测试；更新 status/verification；提交 milestone。
+
+## 5. M3 — Modbus + OPC UA + REST
+
+### T3.0 Driver trait + minimal registry
+
+- 依赖：T1.6
+- 文件：`crates/simulator/src/driver/mod.rs`、`registry.rs`
+- 实现：`ProtocolDriver` trait（validate/start/stop/reconfigure/status）；最小 registry；M3 只注册 Modbus/OPC UA。
+- 测试：trait object 生命周期；validate 失败不启动。
+- 验收：`cargo test -j 2 -p simulator driver`。
+
+### T3.1 Modbus TCP multi-unit
+
+- 依赖：T3.0、T1.4
+- 文件：`crates/simulator/src/driver/modbus/`
+- 实现：TCP slave；多 unit；多设备 block；FC 1/2/3/4/5/6/15/16；32 位字节序；写回模型；连接上限；动态端口。
+- 测试：多 unit 读写；跨寄存器；写回跨协议；异常码；并发连接。
+- 验收：`cargo test -j 2 -p simulator --test modbus_e2e`。
+
+### T3.2 OPC UA address space
+
+- 依赖：T3.0、T1.6
+- 文件：`crates/simulator/src/driver/opcua/`
+- 实现：Device→Object、Variable→Variable；DataType/AccessLevel/EngineeringUnits/EURange；quality/timestamp；稳定 NodeId；写回模型；model_version 重建；会话 cancel。
+- 测试：browse/read/write；多设备；类型映射；quality；重建无旧表。
+- 验收：`cargo test -j 2 -p simulator --test opcua_e2e`。
+
+### T3.3 REST / SSE
+
+- 依赖：T1.6、T3.0
+- 文件：`crates/simulator/src/rest/`
+- 实现：`/api/v1/features/model/devices/values`；`PUT` 写值；SSE values；健康/指标；错误 JSON；动态端口。
+- 测试：CRUD 读；写值跨协议；SSE 帧；错误码；模型版本。
+- 验收：`cargo test -j 2 -p simulator --test rest_e2e`。
+
+### T3.4 Cross-protocol consistency
+
+- 依赖：T3.1–T3.3
+- 文件：`tests/cross_protocol.rs`
+- 实现：同一变量经 Modbus/OPC UA/REST 读同一 DataValue；写一侧，另一侧下一拍/下一刷新可见。
+- 测试：值/quality/timestamp；写回；设备隔离。
+- 验收：`cargo test -j 2 -p simulator --test cross_protocol`。
+
+### T3.5 M3 gate
+
+- 动作：`just gate`；协议 e2e；更新 status/verification；提交 milestone。
+
+## 6. M4 — DriverManager + IEC104
+
+### T4.0 Feature matrix
+
+- 依赖：T3.0
+- 文件：`crates/simulator/Cargo.toml`、`justfile`、`.github/workflows/ci.yml`（可选）
+- 实现：`opcua/modbus/iec104/iec101/pmu/s7/eip/melsec/fins/dlms/rest/lua/full` feature；`minimal` 档；未编译协议错误。
+- 测试：minimal/default/full 构建；`GET /features`。
+- 验收：`cargo build -j 2 -p simulator --no-default-features --features rest`、默认、`full`。
+
+### T4.1 DriverManager lifecycle
+
+- 依赖：T3.0、T1.3
+- 文件：`crates/simulator/src/driver/manager.rs`
+- 实现：命名实例；start/stop/reload；配置校验；device 集合；同协议重叠拒绝；状态/错误；live vs restart。
+- 测试：启停；非法配置；重叠；restart 隔离；状态上报。
+- 验收：`cargo test -j 2 -p simulator driver_manager`。
+
+### T4.2 Dynamic config API
+
+- 依赖：T4.1、T3.3
+- 文件：`crates/simulator/src/rest/config.rs`
+- 实现：`PUT /api/v1/drivers/{id}`；`POST /api/v1/config/reload`；`GET /api/v1/config/status`；`GET /api/v1/events/stream`；model_version。
+- 测试：live apply；restart required；reload 失败保留旧模型；事件流。
+- 验收：`cargo test -j 2 -p simulator --test config_api`。
+
+### T4.3 IEC104 driver
+
+- 依赖：T4.1
+- 文件：`crates/simulator/src/driver/iec104/`
+- 实现：复用 v1 `iec104` codec/server 结构；映射 CA/IOA/TI；总召/变化/时钟；45–51 控制；quality/qds；动态口。
+- 测试：GI；COT3；控制矩阵；重连；quality。
+- 验收：`cargo test -j 2 -p simulator --test iec104_e2e`。
+
+### T4.4 M4 gate
+
+- 动作：feature 矩阵 + lifecycle + IEC104；更新 status/verification；提交 milestone。
+
+## 7. M5 — 其余协议 + 迁移
+
+每个协议任务都遵循同一模板：复用 v1 codec/server 结构；只重写模型投影/写回/生命周期；用 v1 的第三方客户端做 e2e；动态端口；无固定端口表。
+
+### T5.1 IEC101
+
+- 文件：`crates/simulator/src/driver/iec101/`
+- 测试：FT1.2、总召、FCB、控制；`socat` pty。
+- 验收：`cargo test -j 2 -p simulator --test iec101_e2e`（无 pty 则 SKIP + 记录）。
+
+### T5.2 PMU
+
+- 文件：`crates/simulator/src/driver/pmu/`
+- 测试：CFG-1/CFG-2/DATA；fps；双管道；单位。
+- 验收：`cargo test -j 2 -p simulator --test pmu_e2e`；`PmuSim` 缺失则 SKIP。
+
+### T5.3 S7
+
+- 文件：`crates/simulator/src/driver/s7/`、`vendor/snap7-server/`
+- 测试：DB/MK/PE/PA、bit/word/dword、写回、SZL/clock。
+- 验收：`cargo test -j 2 -p simulator --test s7_e2e`。
+
+### T5.4 EtherNet/IP
+
+- 文件：`crates/simulator/src/driver/eip/`
+- 测试：显式 tag、Class 1 assembly、写回、双端口。
+- 验收：`cargo test -j 2 -p simulator --test eip_e2e`。
+
+### T5.5 MELSEC
+
+- 文件：`crates/simulator/src/driver/melsec/`
+- 测试：3E/4E、D/W/M/X/Y/B/F、字序、错误码。
+- 验收：`cargo test -j 2 -p simulator --test melsec_e2e`。
+
+### T5.6 FINS
+
+- 文件：`crates/simulator/src/driver/fins/`
+- 测试：UDP/TCP、0101/0102/0104、区域、bit、错误码。
+- 验收：`cargo test -j 2 -p simulator --test fins_e2e`。
+
+### T5.7 DLMS
+
+- 文件：`crates/simulator/src/driver/dlms/`
+- 测试：TCP wrapper、GET/SET、with-list、HLS-GMAC、suite0。
+- 验收：`cargo test -j 2 -p simulator --test dlms_e2e`。
+
+### T5.8 v1 migration + differential
+
+- 依赖：M3–M5 协议
+- 文件：`crates/simulator/src/migrate.rs`、`tests/migration.rs`、`tests/differential.rs`
+- 实现：v1 `config.yaml` + `points.yaml` → v2 `plant.yaml`；`source.script.expr` → `source.expr`；`unit_id`/address 映射；同场景 v1/v2 双跑，重叠协议响应差分。
+- 测试：迁移示例；v1/v2 值/地址/读写一致；差异白名单。
+- 验收：`cargo test -j 2 -p simulator --test migration differential`。
+
+### T5.9 Device type library + examples + docs
+
+- 文件：`types/water_meter/`、`types/gas_meter/`、`types/power_meter/`、`types/env_sensor/`、`types/pressure/`、`types/pump/`、`types/valve/`、`types/tank/`；`docs/config-reference.md`
+- 实现：每类 `type.yaml` + `default.lua`；`simulator new-device` 复制；示例可跑；README 更新。
+- 测试：`simulator check` 所有示例；`new-device` 生成文件可加载。
+- 验收：`just schema-check` + `cargo test -j 2 -p simulator --test examples`。
+
+### T5.10 Final gate
+
+- 动作：`just gate-full`；十协议 e2e；差分；更新 status/verification；最终提交。
+- 验收：M5 全部任务关闭；无无主 TODO；无密钥；文档/schema/示例同步。
+
+## 8. 阻塞与降级
+
+- 同一问题 3 轮未解决：写 `BLOCKED.md`，停止该分支，继续不依赖它的任务。
+- 缺第三方客户端/串口/网络：SKIP 并记录“不可达原因 + 影响”；不得伪造成通过。
+- 协议规范细节冲突：优先按 v1 已验证行为 + 第三方客户端实测；在 `decisions.md` 记录取舍。
+- 性能不达标但功能正确：先记录基准，不在 M1–M5 内做非必要优化；除非阻塞测试稳定性。
