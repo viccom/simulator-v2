@@ -9,7 +9,7 @@
 |---|---|
 | 当前 milestone | **M1–M4 done**；M5 pending（本轮不进入） |
 | 当前 task | M4 / T4.4 gate 已完成，停在 M4 gate |
-| 下一个动作 | M5 / T5.1 IEC101（需新 goal） |
+| 下一个动作 | M5 / T5.1 IEC101（需新 goal）；T5.8 Modbus RTU 为协议 parity 补齐项 |
 | 阻塞 | 无 |
 | 最近代码提交 | `2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104、`58b9446` test: cover IEC104 projection rebuild、`f0157a4` fix: report every rejected config change on the event stream、`afee556` test: freeze the sample before comparing cross-protocol timestamps |
 | 门禁 | `just gate` / `just gate-full` 通过（2026-12-15） |
@@ -123,7 +123,7 @@
 
 ## 6. 已知未覆盖 / 下一步
 
-- M5 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS、迁移与差分未开始。
+- M5 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS、Modbus RTU（计划 T5.8）、迁移与差分未开始。
 - M4 动态 driver PUT 是进程内重建；磁盘配置仍以 `POST /config/reload` 为准，不回写 PUT 到源文件。
 - 物理 RTU/101 串口环回不可达；M3+ 串口测试用 `socat` pty，Windows COM 可选/SKIP。
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。

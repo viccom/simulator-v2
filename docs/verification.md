@@ -30,7 +30,7 @@
 | M2 | `just gate`、`cargo test -j 2 -p sim-lua`、确定性测试 | 同 seed/dt 两次一致；沙箱限额/degraded 生效 |
 | M3 | `cargo test -j 2 -p simulator --test modbus_e2e/opcua_e2e/rest_e2e/cross_protocol` | 多 unit、地址空间、写回、跨协议同值 |
 | M4 | `cargo build -j 2 -p simulator --no-default-features --features rest`、默认、`full`；lifecycle/IEC104 e2e | 三档构建；启停/重配/重叠拒绝；104 GI/COT3/控制 |
-| M5 | `just gate-full`；十协议 e2e；migration/differential | 全部通过；v1/v2 重叠场景一致或差异有白名单 |
+| M5 | `just gate-full`；协议面 e2e（含 Modbus TCP + RTU）；migration/differential | 全部通过；v1/v2 重叠场景一致或差异有白名单 |
 
 ## 4. 记录格式
 

@@ -87,12 +87,12 @@ Feature 档：
 
 - `minimal`：`--no-default-features --features rest`
 - `default`：`opcua + modbus + iec104 + rest + lua`
-- `full`：全部协议 + `rest + lua`（M5 协议只声明 feature 名，不注册驱动）
+- `full`：全部协议 + `rest + lua`（M5 协议只声明 feature 名，不注册驱动；`modbus-rtu` 同样只进 full）
 
 新增集成测试时必须同步在 `crates/simulator/Cargo.toml` 写 `[[test]] required-features`，
 否则 minimal 档会出现「三档 build 全绿但测试目标编不过」的假绿（见 `decisions.md` D53）。
 
-M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS。
+M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS + Modbus RTU（`modbus-rtu` feature，不进 default）。Modbus 在 v2 是协议族：TCP 与 RTU 是两个 transport 面，设备重叠按 `(protocol, transport)` 判定（D56）。
 
 ## 6. 测试策略
 
@@ -126,4 +126,6 @@ Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全�
 
 ## 10. 当前下一步
 
-M4 已在 gate 停止；下一步是 **M5 / T5.1 IEC101**，不要在本轮提前改 M5 范围。M4 的协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
+M4 已在 gate 停止（HEAD `8c380be`）；下一步是 **M5 / T5.1 IEC101**。M4 的协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
+
+2026-12-15 按用户要求做过一次 M5 范围的**文档级**变更：新增 `docs/implementation-plan.md` T5.8 Modbus RTU（原 T5.8–T5.10 顺延为 T5.9–T5.11），并记录 D56/D57。只改文档，未动代码、schema、示例或 `justfile`。实现时的两个硬前提写在 T5.8 里：重叠判定要改成按 `(protocol, transport)` 分组（`architecture.md` §6.2 的重叠规则已同步改写），以及 `transport: rtu` 时 `bind` 是串口路径不是 `host:port`。

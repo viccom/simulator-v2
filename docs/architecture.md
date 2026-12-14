@@ -145,7 +145,7 @@ devices:
 | `bindings` | 否 | 按协议类型的变量级投影，优先级最高 |
 | `description` | 否 | 人类可读说明 |
 
-`bindings` 的合并规则：按协议块深合并，顺序是 **device_type → device → variable**。对象递归合并，标量/数组替换，`null` 删除继承键；合并完成后再做协议校验。v2.0 一个设备在一个协议类型下只有一个投影；同一设备在同一协议下最多被一个驱动实例选中，重叠由语义校验拒绝。需要同协议多网关时，让不同设备分配到不同驱动实例；按驱动实例覆盖留到后续版本。
+`bindings` 的合并规则：按协议块深合并，顺序是 **device_type → device → variable**。对象递归合并，标量/数组替换，`null` 删除继承键；合并完成后再做协议校验。v2.0 一个设备在一个**协议面**（`protocol` + `transport`，见 §6.2）下只有一个投影；同一设备在同一协议面内最多被一个驱动实例选中，重叠由语义校验拒绝。需要同协议面多网关时，让不同设备分配到不同驱动实例；按驱动实例覆盖留到后续版本。
 
 ### 4.5 所有权规则
 
@@ -186,7 +186,7 @@ DataValue {
 - `Plant.id`、`Device.id`、`DeviceType.id`、`Variable.id`：`[A-Za-z][A-Za-z0-9_-]{0,63}`。
 - 变量全路径：`<device>.<variable>`；v2.0 不引入多点路径分隔符。
 - 加载期做三层校验：YAML 语法 → JSON Schema → 语义校验。
-- 语义校验至少包括：重复 ID、未知类型引用、变量覆盖引用、owner/source/access 矩阵（含 `overrides` 合并后）、`script_override`/`script_writable` 适用 owner、`default` 与变量类型一致、`range` 只用于数值类型、`interval_ms` 只用于 `owner: source`、`depends_on` 只指向本设备、脚本文件存在、同协议驱动设备集合不重叠、Modbus block/地址冲突、驱动引用的设备/类型存在。
+- 语义校验至少包括：重复 ID、未知类型引用、变量覆盖引用、owner/source/access 矩阵（含 `overrides` 合并后）、`script_override`/`script_writable` 适用 owner、`default` 与变量类型一致、`range` 只用于数值类型、`interval_ms` 只用于 `owner: source`、`depends_on` 只指向本设备、脚本文件存在、同一协议面（`protocol` + `transport`）的驱动设备集合不重叠、Modbus block/地址冲突、驱动引用的设备/类型存在。
 
 ## 5. 仿真与因果
 
@@ -332,7 +332,8 @@ end
 [features]
 default = ["opcua", "modbus", "iec104", "rest", "lua"]
 opcua = ["dep:async-opcua"]
-modbus = []                         # 自研 TCP 帧；RTU 留在 M5
+modbus = []                         # 自研 TCP 帧（PDU 层）
+modbus-rtu = ["modbus", "dep:serialport"]   # 复用同一 PDU 层 + RTU 成帧/CRC16；不进 default
 iec104 = []
 iec101 = []
 pmu = []
@@ -343,10 +344,10 @@ fins = []
 dlms = []
 rest = ["dep:axum", "dep:tokio-stream"]
 lua = ["dep:sim-lua"]
-full = ["opcua", "modbus", "iec104", "iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms", "rest", "lua"]
+full = ["opcua", "modbus", "modbus-rtu", "iec104", "iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms", "rest", "lua"]
 ```
 
-`GET /api/v1/features` 返回当前二进制实际编入且可用的驱动集合。未实现协议的 feature 名称可预留，但启用配置时必须返回明确 Unsupported；不得伪实现。CI/门禁至少跑 minimal、default、full 三档。
+`GET /api/v1/features` 返回当前二进制实际编入且可用的驱动集合（编入 `modbus-rtu` 时额外报告 `modbus-rtu`）。未实现协议的 feature 名称可预留，但启用配置时必须返回明确 Unsupported；不得伪实现。CI/门禁至少跑 minimal、default、full 三档。
 
 ### 6.2 运行期：DriverManager
 
@@ -376,8 +377,9 @@ trait ProtocolDriver {
 ```
 
 - `devices` 是显式允许列表，可含 `"*"`；`filter.types/groups` 是额外谓词。有效集合 = `devices`（缺省为全部）∩ `filter`（存在时）。
-- 同一设备在同一 `protocol` 下最多被一个驱动实例选中；各实例的有效设备集合按 `protocol` 两两求交，非空即语义错误。
+- 同一设备在同一**协议面**（`protocol` + `transport`）下最多被一个驱动实例选中；各实例的有效设备集合按 `(protocol, transport)` 分组两两求交，同组非空即语义错误。缺 `transport` 的协议只有一个组，等价于按 `protocol` 判定。
 - 配置变更分级：设备过滤、地址映射、协议选项可 live apply；bind/串口/协议栈参数变更要求单驱动 restart。
+- 目前只有 Modbus 区分 transport（`options.transport: tcp | rtu`，D56）：两个面各是一个命名实例、各自一套 `ModbusMap`，可以同时服务同一设备——这与 v1「一份点表、两个面」的语义一致，也正是上一条要按 `(protocol, transport)` 分组的原因。
 - 模型变更递增 `model_version`；驱动重建投影。OPC UA 先 `cancel` 旧会话再重建，Modbus 重建 `(unit, kind, address)` 索引。
 - 协议驱动不拥有独立 image；读走模型快照，写走统一写队列；缓存按 `model_version` 失效。
 
@@ -414,7 +416,8 @@ REST/SSE tokio task ── read Snapshot / write queue ──┘
 | 协议 | Device 投影 | Variable 投影 | 备注 |
 |---|---|---|---|
 | OPC UA | Device → Object（TypeDefinition 来自 DeviceType） | Variable，带 DataType/AccessLevel/EngineeringUnits/EURange | NodeId 稳定；可选 NodeSet2 导出 |
-| Modbus | Device → unit_id 或地址块 | kind/address/type/byte_order/scale | 多 unit 是一等能力 |
+| Modbus TCP | Device → unit_id 或地址块 | kind/address/type/byte_order/scale | 多 unit 是一等能力 |
+| Modbus RTU | 同上（按 driver instance 各自一套 map） | 同 TCP，共用 PDU 层 | 串口；`transport: rtu`；与 TCP 面可服务同一设备（D56） |
 | IEC 104 | Device → CA 或 IOA 块 | IOA/TI/quality；控制方向 45–51 | 每设备独立站 |
 | IEC 101 | Device → 链路地址/CA/IOA 块 | 同 104 | 串口 |
 | S7 | Device → DB/area 块 | DB/byte/bit/type | 模板生成 |
@@ -503,7 +506,7 @@ bindings:
 
 1. YAML 解析。
 2. JSON Schema 校验。
-3. 语义校验：ID、引用、owner/access、bindings 合并、同协议驱动不重叠、Modbus block/地址、脚本存在、驱动设备集合。
+3. 语义校验：ID、引用、owner/access、bindings 合并、同协议面驱动不重叠、Modbus block/地址、脚本存在、驱动设备集合。
 4. 构建模型与投影；失败则拒绝启动/重载，保留旧模型。
 
 ## 8. 配置与 schema
@@ -527,7 +530,7 @@ schema/plant.schema.yaml   # 配置 schema
 |---|---|---|
 | 语法 | YAML 可解析 | 拒绝启动 |
 | Schema | 字段、类型、枚举、必填、范围 | 拒绝启动，指出 JSON Pointer |
-| 语义 | 引用完整性、owner/source/access 矩阵、bindings 合并、同协议驱动不重叠、Modbus block/地址冲突、脚本存在、驱动设备集合 | 拒绝启动/重载 |
+| 语义 | 引用完整性、owner/source/access 矩阵、bindings 合并、同协议面驱动不重叠、Modbus block/地址冲突、脚本存在、驱动设备集合 | 拒绝启动/重载 |
 | 运行期 | 脚本 dry-run、协议 bind、端口/串口占用 | 单设备/单驱动 degraded，不影响其他单元 |
 
 ## 9. 仓库结构

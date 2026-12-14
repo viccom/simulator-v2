@@ -18,7 +18,7 @@
 - 进度账本：[docs/status.md](docs/status.md)
 - 验收账本：[docs/verification.md](docs/verification.md)
 
-明确不做：历史数据仿真、完整 IEC 61850/OPC UA companion 栈、跨设备因果；M5 才接 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS。
+明确不做：历史数据仿真、完整 IEC 61850/OPC UA companion 栈、跨设备因果；M5 才接 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS 与 Modbus RTU（串口从站）。
 
 ## 快速校验
 

@@ -18,7 +18,7 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 
 - **M3**：Modbus TCP（多 unit）+ OPC UA（基础地址空间）+ REST/SSE。
 - **M4**：DriverManager + 动态启停/重配 + IEC 104。
-- **M5**：IEC 101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS + v1 迁移/差分。
+- **M5**：IEC 101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、Modbus RTU（serial 从站）+ v1 迁移/差分。
 
 ## 1. 环境与测试矩阵
 
@@ -40,7 +40,7 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 | M2 | sim-lua：每设备 VM、ctx、热加载、physics、储罐示例 | 确定性测试；沙箱限额/degraded |
 | M3 | Modbus 多 unit + OPC UA + REST/SSE | 协议 e2e；跨协议同值 |
 | M4 | feature 裁剪 + DriverManager + IEC104 | feature 矩阵；驱动生命周期 |
-| M5 | 其余七协议 + v1 迁移/差分 + 类型库 | 十协议 parity；差分通过 |
+| M5 | 其余七协议 + Modbus RTU + v1 迁移/差分 + 类型库 | v1 协议面 parity（含 Modbus TCP 与 RTU 双面）；差分通过 |
 
 ## 3. M1 — sim-core
 
@@ -227,7 +227,7 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 2026-12-15 完成 T3.0–T3.5，停在 M3 gate，未进入 M4。实现路径与计划的差异：
 
 - Driver 实现落在 `crates/simulator/src/driver.rs` + `registry.rs`，协议实现为 `driver_modbus.rs` / `driver_opcua.rs`。
-- Modbus M3 使用自研 TCP 帧解析（FC 1/2/3/4/5/6/15/16），不引入 RTU 依赖；RTU 留到 M4/M5。
+- Modbus M3 使用自研 TCP 帧解析（FC 1/2/3/4/5/6/15/16），不引入 RTU 依赖；RTU 由 **T5.8** 承接（M4 未做）。
 - REST/SSE 与 `simulator run` 已落地，运行时共享一个 `SimulationState`：快照只读，写统一经 `WriteSource` + ack 回执。
 - 协议 e2e 使用 `127.0.0.1:0` 动态端口；示例配置使用非特权端口 `1502/4840/28080`。
 - M3 不提供 REST 动态配置 reload；单驱动 `rebuild` 已实现并由 OPC UA 重建测试覆盖，完整 DriverManager 动态生命周期在 M4。
@@ -284,6 +284,8 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 
 每个协议任务都遵循同一模板：复用 v1 codec/server 结构；只重写模型投影/写回/生命周期；用 v1 的第三方客户端做 e2e；动态端口；无固定端口表。
 
+两处例外：串口类任务（T5.1 IEC101、T5.8 Modbus RTU）没有端口可动态分配，改用 `socat` pty 对建虚拟串口，并在 `simulator check` 阶段校验串口参数；T5.8 复用 v2 自己的 Modbus PDU 处理器而非 v1 的 `rmodbus` 栈（理由见该节与 D57）。
+
 ### T5.1 IEC101
 
 - 文件：`crates/simulator/src/driver/iec101/`
@@ -326,7 +328,24 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - 测试：TCP wrapper、GET/SET、with-list、HLS-GMAC、suite0。
 - 验收：`cargo test -j 2 -p simulator --test dlms_e2e`。
 
-### T5.8 v1 migration + differential
+### T5.8 Modbus RTU（serial 从站）
+
+- 依赖：T3.1（PDU 处理器）、T4.1（DriverManager 生命周期）
+- 文件：`crates/simulator/src/driver_rtu.rs`、`crates/sim-core/src/config.rs`、`crates/sim-core/src/validate.rs`、`schema/plant.schema.yaml`、`crates/simulator/Cargo.toml`
+- 背景：v1 把 Modbus 当成**协议族**（TCP 与 RTU 两个面共用一份点表，可同时运行，见 `../simulator/README.md` 协议表的 Modbus TCP / Modbus RTU 两行）。v2 M3 只落了 TCP，本次改动前的 `docs/architecture.md` §6.1 与本文「M3 完成记录」都只写着「RTU 留到 M4/M5」，而 M5 原先没有对应条目——本节补上，否则两头不落地。
+- 实现：
+  - 配置：`drivers.{id}.options.transport: tcp | rtu`（缺省 `tcp`）。`rtu` 时 `bind` 是**串口路径**（`/dev/ttyUSB0`、`COM4`）而不是 `host:port`；串口参数走 `options`：`baud`（默认 9600）、`data_bits`（5..=8，默认 8）、`stop_bits`（1|2，默认 1）、`parity`（`none|even|odd`，默认 `none`）。这些必须在 `simulator check` 阶段逐项校验并拒绝非法值（v1 是在 load 期校验），schema 同步描述（见 D56）。
+  - feature：新增 `modbus-rtu = ["modbus", "dep:serialport"]`，`serialport = "4.9"`（MPL-2.0，v1 已用于同一用途）。**不进 `default`**，只进 `full`，因此 minimal/default 构建不引入串口依赖；未编入该 feature 时配置 `transport: rtu` 必须返回明确 `Unsupported`，不得假可用（同 D49）。`GET /api/v1/features` 在编入时增加 `modbus-rtu`（见 D57）。
+  - 帧层：复用 `driver_modbus.rs` 现有处理器——FC 1/2/3/4/5/6/15/16 的入参已是 `&pdu`、返回 `Ok(response_pdu)`，只需把 TCP 的 `respond()` 拆成「成帧 + PDU 派发」两层。RTU 成帧 = 从站地址(1) + PDU + **CRC16**（Modbus 多项式 0xA001，初值 0xFFFF，小端追加），MBAP 的 transaction/protocol-id/length 字段全部不参与；帧边界按 3.5 字符时间做间隔容忍（v1 用短轮询读，可沿用），CRC 或长度错误的帧**静默丢弃**（不回异常，RTU 惯例）。
+  - 地址映射：仍按 driver instance 的 `ModbusMap`——RTU 实例有自己的 map 与 unit 空间，与 TCP 实例互不影响；投影只读 Snapshot，写走统一 `WriteSource` + ack（不变量，不得持有独立 image）。
+  - **重叠规则修正（硬前提）**：`validate::validate_drivers` 现在只按 `Protocol` 分组，会把「同一设备的 Modbus TCP + Modbus RTU」判成重叠而拒绝，而 v1 语义恰恰是两个面共用同一份点表。改为按 `(protocol, transport)` 分组：**同 transport 内仍拒绝重叠**，不同 transport 允许共存（见 D56，`architecture.md` §6.2 的重叠规则已同步改写）。不修这一条，本节功能无法配置出来。
+  - 生命周期：rtu 实例纳入 DriverManager 的 validate/start/stop/reload/status；`GET /api/v1/config/status` 的 `bind` 显示串口路径；`readyz` 计入 enabled 的 rtu 实例；打开串口失败只让该实例 `Failed` 并写 `last_error`，不影响其他驱动（T4.1 隔离语义）。`transport`、`bind`、串口参数变化一律 `restart-required`（`architecture.md` §6.2 已把 bind/串口/协议栈参数列为不可 live apply 项）。
+  - 可观测性：启动日志打印实际串口路径与串口参数（不打印任何凭据）；实例停止后必须释放串口句柄，否则第二次 restart 会打不开端口。
+- 测试：`tests/modbus_rtu_e2e.rs`（`required-features = ["modbus-rtu"]`）。本机无物理环回口，用 `socat` pty 对建虚拟串口对（AGENTS §6）；自构 RTU 帧覆盖 FC3/FC4 读、FC6/FC16 写回模型、坏 CRC 被丢弃且连接可用、未映射地址→异常码、写拒绝→异常码、CRC 前的地址不匹配不回包。TCP + RTU 双面同设备再加一例：一侧写、另一侧下一拍可见（跨协议同值不变量）。无 `socat`/pty 时按 AGENTS §6 SKIP，并在 `docs/verification.md` 记原因与影响，**不得记成 pass**。
+- 验收：`cargo test -j 2 -p simulator --test modbus_rtu_e2e`；`cargo build -j 2 -p simulator --no-default-features --features rest` 成功且 `Cargo.lock` 不因 default 档引入 serialport；`cargo build -j 2 -p simulator --features full` 成功；`gate-full` 增加 rtu 档（`--features modbus-rtu`）与上面这条 e2e。
+- 明确不做：RTU **主站**（只做从站）、Modbus ASCII、串口热插拔自动重连策略（首版打不开就 `Failed`，由 restart 恢复）、为 RTU 引入第三方协议栈。
+
+### T5.9 v1 migration + differential
 
 - 依赖：M3–M5 协议
 - 文件：`crates/simulator/src/migrate.rs`、`tests/migration.rs`、`tests/differential.rs`
@@ -334,16 +353,16 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - 测试：迁移示例；v1/v2 值/地址/读写一致；差异白名单。
 - 验收：`cargo test -j 2 -p simulator --test migration differential`。
 
-### T5.9 Device type library + examples + docs
+### T5.10 Device type library + examples + docs
 
 - 文件：`types/water_meter/`、`types/gas_meter/`、`types/power_meter/`、`types/env_sensor/`、`types/pressure/`、`types/pump/`、`types/valve/`、`types/tank/`；`docs/config-reference.md`
 - 实现：每类 `type.yaml` + `default.lua`；`simulator new-device` 复制；示例可跑；README 更新。
 - 测试：`simulator check` 所有示例；`new-device` 生成文件可加载。
 - 验收：`just schema-check` + `cargo test -j 2 -p simulator --test examples`。
 
-### T5.10 Final gate
+### T5.11 Final gate
 
-- 动作：`just gate-full`；十协议 e2e；差分；更新 status/verification；最终提交。
+- 动作：`just gate-full`；协议面 e2e（含 Modbus TCP + RTU）；差分；更新 status/verification；最终提交。
 - 验收：M5 全部任务关闭；无无主 TODO；无密钥；文档/schema/示例同步。
 
 ## 8. 阻塞与降级

@@ -82,6 +82,8 @@
 | D53 | M4 起每个集成测试在 `crates/simulator/Cargo.toml` 用显式 `[[test]] required-features` 声明依赖的 feature，`feature-matrix` 门禁增加 minimal 档 `clippy --all-targets` 与 `cargo test` | `cargo build` 三档不编译测试目标，因此未裁剪的测试会让 minimal 档留下"构建绿、测试编不过"的假绿。代价是新增测试必须同步声明 required-features。 |
 | D54 | 两个配置入口（`reload_config` / `apply_driver_cfg`）的**所有**失败路径统一经 `DriverManager::reject` 发布 `config_rejected` 事件；回滚也失败时把 enabled 驱动标为 Failed 并写入 last_error | 先前只在 `apply_model` 失败时发布，候选模型连解析都失败（如 YAML 截断）时 REST 返回 400 但事件流静默，不满足 T4.2「SSE 报告 config applied/rejected」。状态上报不能残留旧的 Running。 |
 | D55 | 断言跨协议 `source_ts/server_ts` 严格相等的用例，必须把被测点用 `interval_ms` 冻结成一次采样 | `constant` 源默认每个 `tick_ms` 重新产生值并刷新两个时标（架构定义 server_ts=快照提交时间，非缺陷）；两次网络读跨一拍就必然不等，严格相等断言会变成竞态。修法是冻结采样，**不是**放宽断言或加容差。 |
+| D56 | Modbus 是**协议族**：`drivers.{id}.options.transport: tcp \| rtu`（缺省 `tcp`）；`rtu` 时 `bind` 是串口路径而非 `host:port`，串口参数（`baud`/`data_bits`/`stop_bits`/`parity`）放 `options` 并在 `simulator check` 阶段校验；驱动重叠判定改为按 `(protocol, transport)` 分组 | v1 允许 TCP 与 RTU 同时服务同一份点表，而 `validate_drivers` 原先只按 `Protocol` 分组，会把这种共存误判为重叠拒绝。同 transport 内仍拒绝重叠，保持「一个协议面只有一个 owner」不变量。 |
+| D57 | RTU 复用 v2 自研的 Modbus **PDU 处理器**（FC 1/2/3/4/5/6/15/16 已按 `&pdu` 入参 / 返回 response PDU 实现），只在外面加 RTU 成帧与 CRC16；串口用 `serialport 4.9`（MPL-2.0，v1 同源同用途），置于 `modbus-rtu` feature，**不进 default**，只进 `full` | v47 已经为了「写回语义 + 异常码可控」自研 TCP 帧层而不引 `rmodbus`；若 RTU 改走 rmodbus，同一套写回/异常映射要维护两份真值。TCP 与 RTU 共用 PDU 层正是「一份点表、两个面」的最小实现。`GET /api/v1/features` 编入时增加 `modbus-rtu`，未编入时 `transport: rtu` 明确 `Unsupported`（延续 D49）。 |
 
 ## 6. 新歧义的默认裁决顺序
 
