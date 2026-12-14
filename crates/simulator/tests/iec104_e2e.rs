@@ -441,3 +441,113 @@ async fn iec104_gi_cot3_quality_control_clock_and_reconnect() {
     });
     assert!(gi_data.body.len() >= 8);
 }
+
+/// Writes a second project into the same directory (so `scripts_root` still
+/// resolves) with a different IOA layout, then reloads it as the candidate model.
+fn write_replacement(dir: &Path) -> PathBuf {
+    let path = dir.join("plant-v2.yaml");
+    fs::write(
+        &path,
+        r#"
+version: 1
+plant: { id: iec104-bench }
+simulation: { tick_ms: 20, clock: real, epoch_ms: 0 }
+scripts_root: "."
+rest: { enabled: false }
+device_types:
+  bench:
+    default_script: bench.lua
+    variables:
+      - { id: toggle, type: bool, kind: measurement, access: R, owner: source, default: false,
+          source: { step: { values: [true, false], hold_s: 0.04 } },
+          bindings: { iec104: { ioa: 501, asdu_type: m_sp_na_1 } } }
+      - { id: locked, type: f32, kind: measurement, access: R, owner: source, default: 1234.0,
+          source: { constant: { value: 1234.0 } },
+          bindings: { iec104: { ioa: 777, asdu_type: m_me_nc_1 } } }
+devices:
+  - { id: dev1, type: bench, bindings: { iec104: { ca: 1, ioa_base: 500 } } }
+drivers:
+  iec1:
+    protocol: iec104
+    bind: "127.0.0.1:0"
+    devices: [dev1]
+    options: { push_ms: 40, max_connections: 4 }
+"#,
+    )
+    .unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iec104_rebuild_replaces_projection_and_reports_new_model_version() {
+    let mut harness = Harness::new("rebuild").await;
+    let old_addr = harness.addr.clone();
+
+    let mut candidate = Model::load(write_replacement(&harness.dir)).unwrap();
+    candidate.model_version = 2;
+    harness
+        .server
+        .rebuild(&candidate, harness.sim.state())
+        .expect("rebuild iec104 projection");
+
+    let status = harness.server.status();
+    assert_eq!(status.model_version, 2);
+    assert_eq!(status.state, simulator::driver::DriverState::Running);
+    assert_eq!(status.points, 2, "replaced projection exposes 2 points");
+    assert_ne!(
+        harness.server.bind_addr(),
+        old_addr,
+        "rebuild re-binds, so the listener address must be refreshed"
+    );
+
+    // GI on the new listener must serve the replacement layout: IOA 777 present
+    // with the constant value, IOA 100 gone because no point maps to it anymore.
+    let mut stream = connect(harness.server.bind_addr());
+    start_dt(&mut stream);
+    let mut seq = link::SeqState::default();
+    send(&mut stream, &gi_frame(&mut seq, 1));
+
+    let mut seen_new = None;
+    let mut seen_old = false;
+    for _ in 0..40 {
+        let Some(peeled) = peel_i(&recv(&mut stream)) else {
+            continue;
+        };
+        if peeled.cot != asdu::COT_INTERROGATED || peeled.ti != asdu::TI_M_ME_NC {
+            continue;
+        }
+        let ioa = u32::from(peeled.body[0])
+            | u32::from(peeled.body[1]) << 8
+            | u32::from(peeled.body[2]) << 16;
+        if ioa == 777 {
+            let value = f32::from_le_bytes([
+                peeled.body[3],
+                peeled.body[4],
+                peeled.body[5],
+                peeled.body[6],
+            ]);
+            seen_new = Some(value);
+        }
+        if ioa == 100 {
+            seen_old = true;
+        }
+        if seen_new.is_some() {
+            break;
+        }
+    }
+    let value = seen_new.expect("rebuilt projection must serve IOA 777");
+    assert!((value - 1234.0).abs() < 0.01, "IOA 777 value {value}");
+    assert!(!seen_old, "stale IOA 100 must not survive the rebuild");
+
+    // The replacement model no longer marks any point writable, so a control that
+    // worked before is now negatively confirmed.
+    send(&mut stream, &control_setpoint(&mut seq, 777, 5.0));
+    let denied = wait_for_echo(
+        &mut stream,
+        "rebuilt-readonly-denied",
+        asdu::TI_C_SE_NC,
+        asdu::COT_ACTCON,
+        true,
+    );
+    assert!(denied.neg, "rebuilt projection must drop write access");
+}
