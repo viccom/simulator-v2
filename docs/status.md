@@ -129,6 +129,12 @@
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。
 - `simulator` 已有 `check` 与 `run`；`run` 支持 Ctrl-C/SIGTERM 优雅停止，示例使用 `1502/4840/2404/28080`。
 - 热加载仍是 `reload_if_changed` 轮询式检测；`simulator run` 已每 tick 主动调用。
+- IEC104 链路监督参数只做了一半：收方向按 `w` 触发 S 帧确认、`k` 被解析并可由 `options.k`
+  配置，但**发送侧不限制在途 I 帧数**（`SeqState::in_flight` 存在却未被 server 使用）；
+  **没有 t1/t2/t3 超时**，空闲时不主动发 TESTFR，也不会在超时后断开。对测试类 master 够用，
+  对接严格监督窗口的生产 master 可能不够。M5 若要收紧，需要补发送窗口节流 + 三个计时器。
+- IEC104 变化上送去抖按 `(f64 值, QDS)` 比较，不做 SQ 打包（每帧一个信息对象）；
+  非数值类型（String/Bytes/Timestamp）未映射到 104，只有 bool 与数值可绑定。
 
 ## 7. 更新规则
 
