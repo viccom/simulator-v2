@@ -35,8 +35,12 @@ device_types:
     variables:
       - { id: value, type: f32, kind: control, access: RW, owner: client, default: 0, unit: "u",
           bindings: { modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }, opcua: {} } }
+      # interval_ms freezes the sample: a source on the default 20ms tick would
+      # re-stamp server_ts between the two network reads, making the strict
+      # timestamp equality below a race instead of a projection check.
       - { id: counter, type: u16, kind: measurement, access: R, owner: source, default: 7,
-          source: { constant: { value: 7 } }, bindings: { modbus: { kind: holding_register, address: 2 }, opcua: {} } }
+          source: { constant: { value: 7 } }, interval_ms: 60000,
+          bindings: { modbus: { kind: holding_register, address: 2 }, opcua: {} } }
 devices:
   - { id: dev1, type: bench, bindings: { modbus: { unit_id: 1 } } }
 drivers:

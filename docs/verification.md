@@ -330,7 +330,7 @@ Modbus 写 50、REST 写 25、OPC UA 写 75、IEC104 写 60，另外三协议读
 四协议同时运行、`config/status` 的 state 全部 running、features 只报实际编入的 5 项，
 均与 `just gate-full` 结果一致。
 
-### 2026-12-15 / M4 / rejected-reload 事件缺失
+### 2026-12-15 / M4 / rejected-reload event 与 timestamp 竞态修复
 
 `config_api` 增补断言后暴露真实缺陷：`reload_config` 在 `Model::load`
 失败时提前 `return Err`，`config_rejected` 事件从未发布——REST 返回 400 但
@@ -340,6 +340,16 @@ SSE 静默，不满足 T4.2「SSE 报告 config applied/rejected」。两个配�
 
     cargo test -j 2 -p simulator --test config_api
     test result: ok. 1 passed
+
+第二个缺陷：`cross_protocol_quality_and_timestamps_are_the_same_datavalue`
+在完整门禁里偶发失败（`left: 6980, right: 6940`）。根因是 `constant` 源默认每个
+`tick_ms`（20ms）重新产生值并刷新 `source_ts/server_ts`，REST 与 OPC UA 是两次
+独立网络读，跨一拍就必然不等——断言本身是竞态，不是投影错误。修法是给被测点
+`interval_ms: 60000` 冻结采样（D55），保持严格相等而不放宽：
+
+    修复前（同一 loop 连续 6 次）：1 次 FAILED（/tmp/m4-gate-reject.log）
+    修复后：run1..run6 全部 test result: ok
+    just gate-full → EXIT=0
 
 ### 2026-12-15 / M4 / feature 裁剪错误路径
 
