@@ -72,6 +72,9 @@
 | D43 | Linux 是主测试环境；串口用 `socat` pty；Windows COM 测试可选/SKIP | e2e 动态端口，不新增固定端口表 |
 | D44 | `iec104sim-core` 可用 sibling path dev-dep；`PmuSim` 用 `SIM_PMUSIM_DIR`，缺失 SKIP | 第三方对测优先于手写 mock |
 | D45 | 允许 `simulator-v2` 内 `git init` 和本地原子 commit；禁止 push/force/改写历史 | 提交信息英文；`Cargo.lock` 入库 |
+| D46 | M3 新增运行时依赖：`async-opcua 0.19`（MPL-2.0，server feature）、`axum 0.8`（MIT）、`tokio 1`（MIT）、`tokio-stream 0.1`（MIT）；测试端 `async-opcua-client 0.19` / `async-opcua-types 0.19` 同版本、MPL-2.0 | 协议服务、REST/SSE 与异步生命周期必需；版本用 `Cargo.lock` 固定。v1 已使用同版本 async-opcua，许可与 API 路径已验证。 |
+| D47 | M3 Modbus TCP 使用自研帧解析，不引入 `rmodbus` 运行时依赖 | 需要同时覆盖多 unit、FC 1/2/3/4/5/6/15/16、32 位字序与写回 ack；自研帧层减少 rmodbus 地址/异常语义差异。RTU 再在 M4/M5 评估复用 v1。 |
+| D48 | 单驱动 `rebuild(model, state)`：先取消旧 OPC UA 会话/线程，重新 bind 并重建投影；Modbus 重新 bind 并替换 `(unit,kind,address)` 映射 | M3 不暴露配置 reload API；先提供可测试的投影重建原语。OPC UA 旧会话必须在重建时失效，NodeId 字符串保持稳定。 |
 
 ## 6. 新歧义的默认裁决顺序
 

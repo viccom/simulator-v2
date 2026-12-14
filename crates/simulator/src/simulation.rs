@@ -1,0 +1,240 @@
+//! Shared simulation state and the single-threaded Lua/source loop.
+//!
+//! Protocol drivers never own values. They read the latest snapshot and
+//! submit writes through `SimulationState`; the simulation thread applies
+//! every write through `LuaRuntime`, publishes a fresh snapshot, and only
+//! then acknowledges the request. This keeps the Lua VM single-threaded
+//! and makes read-your-write deterministic across protocols.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use sim_core::data::DataValue;
+use sim_core::model::Model;
+use sim_core::snapshot::Snapshot;
+use sim_core::value::Value;
+use sim_core::write::{WriteError, WriteRequest, WriteSource};
+use sim_lua::runtime::LuaRuntime;
+
+pub struct SimulationState {
+    pub model: Arc<Model>,
+    snapshot: Arc<RwLock<Snapshot>>,
+    write_tx: Sender<WriteRequest>,
+    stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    started: Instant,
+}
+
+impl SimulationState {
+    pub fn snapshot(&self) -> Snapshot {
+        self.snapshot
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub fn value(&self, device: &str, variable: &str) -> Option<DataValue> {
+        self.snapshot()
+            .device(device)
+            .and_then(|device| device.get(variable))
+            .cloned()
+    }
+
+    pub fn write(
+        &self,
+        device: &str,
+        variable: &str,
+        value: Value,
+        source: WriteSource,
+    ) -> Result<(), WriteError> {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        self.write_tx
+            .send(WriteRequest {
+                device: device.to_string(),
+                variable: variable.to_string(),
+                value,
+                source,
+                ack: Some(ack_tx),
+            })
+            .map_err(|_| WriteError::Disconnected)?;
+        match ack_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(WriteError::Rejected("simulation write timeout".to_string()))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(WriteError::Disconnected),
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    pub fn set_ready(&self, ready: bool) {
+        self.ready.store(ready, Ordering::SeqCst);
+    }
+
+    pub fn stop_requested(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    pub fn uptime_s(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    pub fn model_version(&self) -> u64 {
+        self.model.model_version
+    }
+
+    fn publish(&self, snapshot: Snapshot) {
+        *self
+            .snapshot
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = snapshot;
+    }
+}
+
+pub struct SimulationHandle {
+    state: Arc<SimulationState>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl SimulationHandle {
+    pub fn new(model: Arc<Model>) -> anyhow::Result<Self> {
+        let (write_tx, write_rx) = mpsc::channel();
+        let (start_tx, start_rx) = mpsc::channel();
+        let state = Arc::new(SimulationState {
+            model: model.clone(),
+            snapshot: Arc::new(RwLock::new(Snapshot {
+                sim_time_s: 0.0,
+                epoch_ms: model.simulation.epoch_ms.unwrap_or(0),
+                devices: Default::default(),
+            })),
+            write_tx,
+            stop: Arc::new(AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(false)),
+            started: Instant::now(),
+        });
+        let thread_state = state.clone();
+        let join = thread::Builder::new()
+            .name("simulant-tick".to_string())
+            .spawn(move || simulation_loop(thread_state, write_rx, start_tx))
+            .map_err(|error| anyhow::anyhow!("spawn simulation thread: {error}"))?;
+        match start_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                state,
+                join: Some(join),
+            }),
+            Ok(Err(error)) => {
+                let _ = join.join();
+                Err(anyhow::anyhow!(error))
+            }
+            Err(error) => {
+                let _ = join.join();
+                Err(anyhow::anyhow!("simulation startup failed: {error}"))
+            }
+        }
+    }
+
+    pub fn state(&self) -> Arc<SimulationState> {
+        self.state.clone()
+    }
+
+    pub fn stop(&mut self) {
+        self.state.stop.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for SimulationHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn simulation_loop(
+    state: Arc<SimulationState>,
+    write_rx: Receiver<WriteRequest>,
+    start_tx: Sender<Result<(), String>>,
+) {
+    let mut runtime = match LuaRuntime::new(state.model.clone()) {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = start_tx.send(Err(error.to_string()));
+            return;
+        }
+    };
+    state.publish(runtime.snapshot());
+    if start_tx.send(Ok(())).is_err() {
+        return;
+    }
+
+    let tick = Duration::from_millis(runtime.base_tick_ms().max(1));
+    let mut next_tick = Instant::now() + tick;
+    let mut last_tick = Instant::now();
+    while !state.stop.load(Ordering::SeqCst) {
+        let wait = next_tick.saturating_duration_since(Instant::now());
+        match write_rx.recv_timeout(wait) {
+            Ok(request) => {
+                apply_request(&mut runtime, &state, request);
+                while let Ok(request) = write_rx.try_recv() {
+                    apply_request(&mut runtime, &state, request);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        let now = Instant::now();
+        if now >= next_tick {
+            let elapsed = now.duration_since(last_tick).as_secs_f64();
+            if let Err(error) = runtime.step_real(elapsed) {
+                eprintln!("[simulator] simulation step failed: {error}");
+            }
+            last_tick = now;
+            next_tick += tick;
+            if next_tick <= now {
+                next_tick = now + tick;
+            }
+            for (device, error) in runtime.reload_if_changed() {
+                eprintln!("[simulator] reload {device} failed: {error}");
+            }
+            state.publish(runtime.snapshot());
+        }
+    }
+
+    state.set_ready(false);
+    while let Ok(request) = write_rx.try_recv() {
+        if let Some(ack) = request.ack {
+            let _ = ack.send(Err(WriteError::Rejected("simulator stopped".to_string())));
+        }
+    }
+}
+
+fn apply_request(runtime: &mut LuaRuntime, state: &SimulationState, request: WriteRequest) {
+    let (inner_tx, inner_rx) = mpsc::channel();
+    let result = runtime.write_with_ack(
+        &request.device,
+        &request.variable,
+        request.value,
+        request.source,
+        Some(inner_tx),
+    );
+    let outcome = match result {
+        Ok(_) => inner_rx.recv().unwrap_or_else(|_| {
+            Err(WriteError::Rejected(
+                "simulation did not acknowledge write".to_string(),
+            ))
+        }),
+        Err(error) => Err(WriteError::Rejected(error.to_string())),
+    };
+    state.publish(runtime.snapshot());
+    if let Some(ack) = request.ack {
+        let _ = ack.send(outcome);
+    }
+}

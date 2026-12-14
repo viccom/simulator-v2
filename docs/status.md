@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M2 done**；M3 pending |
-| 当前 task | M3 / T3.0 Driver trait + minimal registry（未开始） |
-| 下一个动作 | 开 M3 前先读 `docs/implementation-plan.md` 与 `docs/decisions.md` |
+| 当前 milestone | **M1–M3 done**；M4 pending（本轮不进入） |
+| 当前 task | M3 / T3.5 gate 已完成，停在 M3 gate |
+| 下一个动作 | M4 / T4.0 feature matrix（需新 goal） |
 | 阻塞 | 无 |
-| 最近代码提交 | `b9426e6` fix: harden M1-M2 preflight for M3 |
-| 门禁 | `just gate` 通过（2026-12-14） |
+| 最近代码提交 | M3 milestone commit（见最终报告） |
+| 门禁 | `just gate` / `just gate-full` 通过（2026-12-14） |
 
 ## 2. 里程碑
 
@@ -21,7 +21,7 @@
 | M0 文档/schema/示例 | done | 架构、schema、示例、执行文档 |
 | M1 sim-core | done | 模型/校验/bindings/调度/快照/CLI |
 | M2 sim-lua | done | VM/沙箱/ctx/热加载/physics/储罐 |
-| M3 Modbus + OPC UA + REST | pending | 依赖 M2 |
+| M3 Modbus + OPC UA + REST | done | Modbus 多 unit、OPC UA 地址空间、REST/SSE、跨协议 e2e |
 | M4 DriverManager + IEC104 | pending | 依赖 M3 |
 | M5 其余协议 + 迁移 | pending | 依赖 M4 |
 
@@ -51,6 +51,17 @@
 | T2.5 Physics / alarm stdlib | done | `stdlib/` + require 测试 |
 | T2.6 Tank example + deterministic test | done | `deterministic_tank.rs` 3 例 |
 | T2.7 M2 gate | done | `just gate` |
+
+## 4.1 M3 任务
+
+| Task | 状态 | 证据 |
+|---|---|---|
+| T3.0 Driver trait + registry | done | `crates/simulator/src/driver.rs` / `registry.rs`；单测 `registry_validates_and_lifecycle` |
+| T3.1 Modbus TCP multi-unit | done | `tests/modbus_e2e.rs` 4 例：多 unit、FC 矩阵、32 位字序、异常、连接上限 |
+| T3.2 OPC UA address space | done | `tests/opcua_e2e.rs` 3 例：browse/read/write、quality、重建取消旧会话 |
+| T3.3 REST/SSE + run | done | `tests/rest_e2e.rs` 2 例；`simulator run` smoke |
+| T3.4 Cross-protocol consistency | done | `tests/cross_protocol.rs` 2 例 |
+| T3.5 M3 gate | done | `just gate` + 四协议 e2e + smoke |
 
 ## 5. 进度日志
 
@@ -82,13 +93,23 @@
 - `LuaRuntime::write_with_ack` 接收 `WriteSource` + ack；REST/Protocol 来源可区分，接受/拒绝回执测试通过。
 - `just gate` 再次通过；测试总数 45（sim-core 24、sim-lua 13、simulator 8）。
 
+### 2026-12-15 / M3
+
+- T3.0：`ProtocolDriver` + `Registry` + 命名实例状态；`rebuild` 原语支持按新 model version 重建投影。
+- T3.1：Modbus TCP 多 unit，FC 1/2/3/4/5/6/15/16，32 位字序，连接上限，动态端口；写经统一 ack 路径，拒绝映射异常码。
+- T3.2：OPC UA Device→Object / Variable→Variable，DataType/AccessLevel/EngineeringUnits/EURange，quality/双时标，稳定字符串 NodeId；默认 none + anonymous；重建取消旧会话。
+- T3.3：REST `/healthz`、`/readyz`、`/api/v1/features|model|devices|values`、`PUT /api/v1/values/{device}/{variable}`、SSE `/api/v1/values/stream`；`simulator run` 启动并优雅停止全部 enabled 驱动。
+- T3.4：同一变量经 Modbus/OPC UA/REST 读同一 Snapshot；一侧写后另一侧下一拍可见；REST/OPC UA quality/timestamp 一致。
+- T3.5：workspace + 四个协议 e2e + `simulator run` smoke 通过；测试总数 58（sim-core 24、sim-lua 13、simulator 21）。
+
 ## 6. 已知未覆盖 / 下一步
 
-- M3–M5 协议驱动未实现；没有任何 Modbus/OPC UA/REST 网络 e2e。
+- M4 DriverManager 动态启停/重配、feature matrix、IEC104 未开始；M5 其余协议未开始。
+- M3 没有 REST 动态配置 reload；`rebuild` 是投影重建原语，不是完整配置管理 API。
 - 物理 RTU/101 串口环回不可达；M3+ 串口测试用 `socat` pty，Windows COM 可选/SKIP。
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。
-- `simulator` 目前只有 `check` 子命令；没有 `run`/REST 服务。
-- 热加载仍是 `reload_if_changed` 轮询式检测，M3 run loop 需要主动调用。
+- `simulator` 已有 `check` 与 `run`；`run` 支持 Ctrl-C/SIGTERM 优雅停止，示例使用 `1502/4840/28080`。
+- 热加载仍是 `reload_if_changed` 轮询式检测；`simulator run` 已每 tick 主动调用。
 
 ## 7. 更新规则
 

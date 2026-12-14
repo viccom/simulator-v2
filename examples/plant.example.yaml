@@ -15,7 +15,7 @@ types_root: types
 
 rest:
   enabled: true
-  bind: "127.0.0.1:8080"
+  bind: "127.0.0.1:28080"
   enable_web: true
 
 log:
@@ -98,7 +98,7 @@ devices:
 drivers:
   modbus_gw1:
     protocol: modbus
-    bind: "0.0.0.0:502"
+    bind: "0.0.0.0:1502"
     devices: [tank1, tank2]
     options:
       max_connections: 50

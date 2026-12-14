@@ -178,9 +178,62 @@
 
 代码提交：`b9426e6` fix: harden M1-M2 preflight for M3。
 
+### 2026-12-15 / M3 / full gate
+
+命令（在 `simulator-v2/` 下执行）：
+
+    just gate-full
+
+真实输出摘要：
+
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test -j 2 --workspace
+    schema-check: ok (1 example(s))
+    cargo test -j 2 -p simulator --test modbus_e2e     # 4 passed
+    cargo test -j 2 -p simulator --test opcua_e2e      # 3 passed
+    cargo test -j 2 -p simulator --test rest_e2e       # 2 passed
+    cargo test -j 2 -p simulator --test cross_protocol # 2 passed
+
+结论：pass。workspace 测试总数 58：sim-core 24、sim-lua 13、simulator 21。
+
+### 2026-12-15 / M3 / 协议 e2e 明细
+
+    modbus_reads_all_function_codes_and_multiple_units ... ok
+    modbus_writes_flow_through_the_model_and_32bit_word_order_roundtrips ... ok
+    modbus_maps_unknown_address_and_rejected_write_to_exceptions ... ok
+    modbus_connection_limit_closes_extra_connections ... ok
+    opcua_browses_reads_writes_and_projects_quality ... ok
+    opcua_rejects_write_to_read_only_node ... ok
+    opcua_rebuild_uses_new_model_version_and_invalidates_old_session ... ok
+    rest_exposes_features_model_devices_values_and_health ... ok
+    rest_write_uses_model_validation_and_sse_is_live ... ok
+    same_variable_is_consistent_across_three_protocols ... ok
+    cross_protocol_quality_and_timestamps_are_the_same_datavalue ... ok
+
+结论：pass。所有协议 e2e 使用 `127.0.0.1:0`；没有新增固定端口表。
+
+### 2026-12-15 / M3 / `simulator run` smoke
+
+命令：
+
+    target/debug/simulator run examples/plant.example.yaml
+    # 等启动日志出现 ready 后发送 SIGTERM
+
+真实输出：
+
+    [simulator] modbus modbus_gw1 listening on 0.0.0.0:1502 (2 devices, 8 points)
+    [simulator] opcua opcua_main listening on 0.0.0.0:4840 (2 devices, 8 points)
+    [simulator] rest listening on 127.0.0.1:28080
+    [simulator] ready: plant=demo model_version=1 drivers=2
+    [simulator] shutdown requested
+    [simulator] stopped
+
+退出码：0（优雅停止）。结论：pass。
+
 ## 6. 已知不可达 / 待验证
 
-- M1–M2 已实现；M3–M5 协议驱动与网络 e2e 尚未实现，不能把协议门禁视为通过。
+- M1–M3 已实现；M4/M5 尚未开始，不能把 DriverManager/IEC104/其余协议门禁视为通过。
 - 物理 RTU/101 串口环回不存在：协议串口 e2e 用 `socat` pty；Windows COM 测试为可选/SKIP。
 - `PmuSim` 未在本工作区：`SIM_PMUSIM_DIR` 未设置时 PMU 互操作 e2e SKIP。
-- `simulator` 目前只有 `check` 子命令，没有 `run`/REST 服务；REST/SSE 属于 M3。
+- M3 的示例使用非特权端口 `1502/4840/28080`；协议 e2e 仍全部动态端口。

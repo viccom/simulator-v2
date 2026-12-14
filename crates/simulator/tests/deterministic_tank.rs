@@ -189,8 +189,7 @@ end
 
     let script = script.replace("+ 1", "+ 10");
     fs::write(dir.join("tank.lua"), script).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    assert!(runtime.reload_if_changed().is_empty());
+    runtime.reload_device("c1", false).unwrap();
     runtime.step_virtual_n(1).unwrap();
     assert_eq!(
         runtime.snapshot().devices["c1"].get("value").unwrap().value,

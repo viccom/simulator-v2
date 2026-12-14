@@ -9,4 +9,18 @@ rust-version.workspace = true
 sim-core.workspace = true
 sim-lua.workspace = true
 anyhow.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
+async-opcua.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+async-opcua-client = "0.19"
+async-opcua-types = "0.19"

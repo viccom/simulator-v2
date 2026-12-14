@@ -14,4 +14,10 @@ schema-check:
 
 gate: fmt clippy test schema-check
 
-gate-full: gate
+m3-e2e:
+    cargo test -j 2 -p simulator --test modbus_e2e
+    cargo test -j 2 -p simulator --test opcua_e2e
+    cargo test -j 2 -p simulator --test rest_e2e
+    cargo test -j 2 -p simulator --test cross_protocol
+
+gate-full: gate m3-e2e

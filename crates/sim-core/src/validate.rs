@@ -319,7 +319,7 @@ fn validate_drivers(model: &Model) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn driver_device_set(
+pub fn driver_device_set(
     model: &Model,
     driver_id: &str,
     driver: &DriverCfg,

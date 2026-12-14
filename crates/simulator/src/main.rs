@@ -14,33 +14,38 @@ fn main() -> ExitCode {
 
 fn run(args: Vec<String>) -> anyhow::Result<()> {
     let Some(command) = args.first().map(String::as_str) else {
-        anyhow::bail!("usage: simulator check <plant.yaml> [--print-model]");
+        anyhow::bail!("usage: simulator <check|run> <plant.yaml> [--print-model]");
     };
-    if command != "check" {
-        anyhow::bail!("usage: simulator check <plant.yaml> [--print-model]");
-    }
     let Some(path) = args.get(1) else {
-        anyhow::bail!("usage: simulator check <plant.yaml> [--print-model]");
+        anyhow::bail!("usage: simulator <check|run> <plant.yaml> [--print-model]");
     };
-    let print_model = args.iter().any(|arg| arg == "--print-model");
     let model = Model::load(path)?;
     sim_lua::runtime::validate_model(&model).map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    if print_model {
-        println!("{}", render_model(&model));
-    } else {
-        println!(
-            "ok: plant={} types={} devices={} drivers={} modbus_points={}",
-            model.plant.id,
-            model.device_types.len(),
-            model.devices.len(),
-            model.drivers.len(),
-            model.modbus_points()
-        );
+    simulator::registry::Registry::new(model.drivers.clone())
+        .validate_all()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    match command {
+        "check" => {
+            if args.iter().any(|arg| arg == "--print-model") {
+                println!("{}", render_model(&model)?);
+            } else {
+                println!(
+                    "ok: plant={} types={} devices={} drivers={} modbus_points={}",
+                    model.plant.id,
+                    model.device_types.len(),
+                    model.devices.len(),
+                    model.drivers.len(),
+                    model.modbus_points()
+                );
+            }
+        }
+        "run" => simulator::runner::run_plant(path)?,
+        other => anyhow::bail!("unknown command {other:?}; expected check or run"),
     }
     Ok(())
 }
 
-fn render_model(model: &Model) -> serde_json::Value {
+fn render_model(model: &Model) -> anyhow::Result<serde_json::Value> {
     let devices = model
         .devices
         .values()
@@ -62,10 +67,10 @@ fn render_model(model: &Model) -> serde_json::Value {
             })
         })
         .collect::<Vec<_>>();
-    serde_json::json!({
+    Ok(serde_json::json!({
         "plant": model.plant.id,
         "model_version": model.model_version,
         "devices": devices,
         "modbus_points": model.modbus_points(),
-    })
+    }))
 }

@@ -1,6 +1,6 @@
 # simulator-v2 实施计划
 
-> 状态：M1–M2 完成，M3 待开始。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
+> 状态：M1–M3 完成，M4 待开始。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
 > 执行方式：逐任务 TDD；每任务更新 `status.md` 与 `verification.md`；每 milestone 跑完整门禁。
 > 未决项按 `decisions.md` 默认值裁决，不请求人工确认。
 
@@ -221,6 +221,16 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 ### T3.5 M3 gate
 
 - 动作：`just gate`；协议 e2e；更新 status/verification；提交 milestone。
+
+### M3 完成记录
+
+2026-12-14 完成 T3.0–T3.5，停在 M3 gate，未进入 M4。实现路径与计划的差异：
+
+- Driver 实现落在 `crates/simulator/src/driver.rs` + `registry.rs`，协议实现为 `driver_modbus.rs` / `driver_opcua.rs`。
+- Modbus M3 使用自研 TCP 帧解析（FC 1/2/3/4/5/6/15/16），不引入 RTU 依赖；RTU 留到 M4/M5。
+- REST/SSE 与 `simulator run` 已落地，运行时共享一个 `SimulationState`：快照只读，写统一经 `WriteSource` + ack 回执。
+- 协议 e2e 使用 `127.0.0.1:0` 动态端口；示例配置使用非特权端口 `1502/4840/28080`。
+- M3 不提供 REST 动态配置 reload；单驱动 `rebuild` 已实现并由 OPC UA 重建测试覆盖，完整 DriverManager 动态生命周期在 M4。
 
 ## 6. M4 — DriverManager + IEC104
 

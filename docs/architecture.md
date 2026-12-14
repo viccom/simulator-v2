@@ -1,6 +1,6 @@
 # simulator-v2 架构设计
 
-> 状态：M0 设计稿（2026-12-14）。只有文档、schema 与示例，没有可执行代码。
+> 状态：M1–M3 已实现（2026-12-14）；M4/M5 仍按本文设计推进。M3 可执行能力为 Modbus TCP、OPC UA、REST/SSE 与 `simulator run`。
 > 定位：工业协议仿真器。不是协议一致性测试仪，也不是历史数据库；它是物理工业设备在数字世界里的轻量替身。
 
 ## 1. 背景
@@ -332,7 +332,7 @@ end
 [features]
 default = ["opcua", "modbus", "rest", "lua"]
 opcua = ["dep:async-opcua"]
-modbus = ["dep:rmodbus", "dep:serialport"]
+modbus = []                         # M3 自研 TCP 帧；RTU 复用依赖留到 M4/M5
 iec104 = []
 iec101 = ["dep:serialport"]
 pmu = []
@@ -370,8 +370,8 @@ trait ProtocolDriver {
     fn validate(&self, model: &Model, cfg: &DriverCfg) -> Result<()>;
     fn start(&mut self, ctx: DriverCtx) -> Result<()>;
     fn stop(&mut self) -> Result<()>;
-    fn reconfigure(&mut self, cfg: DriverCfg) -> Result<ApplyMode>; // Live | Restart
     fn status(&self) -> DriverStatus;
+    fn rebuild(&mut self, model: &Model, state: Arc<SimulationState>) -> Result<()>;
 }
 ```
 
@@ -380,6 +380,23 @@ trait ProtocolDriver {
 - 配置变更分级：设备过滤、地址映射、协议选项可 live apply；bind/串口/协议栈参数变更要求单驱动 restart。
 - 模型变更递增 `model_version`；驱动重建投影。OPC UA 先 `cancel` 旧会话再重建，Modbus 重建 `(unit, kind, address)` 索引。
 - 协议驱动不拥有独立 image；读走模型快照，写走统一写队列；缓存按 `model_version` 失效。
+
+### 6.2.1 M3 实际运行路径
+
+```text
+std simulation thread (LuaRuntime)
+  ├─ 每 tick 推进内置源 + Lua，发布 Snapshot（RwLock）
+  └─ 接收 WriteRequest（device/tag/value/source/ack）
+       ├─ LuaRuntime::write_with_ack（on_write + owner/access）
+       ├─ 原子写模型并发布新 Snapshot
+       └─ ack 回执
+
+Modbus TCP thread ── read Snapshot / write queue ──┐
+OPC UA tokio task  ── read snapshot / write queue ──┼─> same Snapshot + ack
+REST/SSE tokio task ── read Snapshot / write queue ──┘
+```
+
+`simulator run` 负责启动/停止 enabled 驱动与 REST；e2e 全部用动态端口。M3 不提供 REST 配置 reload，单驱动 `rebuild` 是可测试的投影重建原语。
 
 ### 6.3 协议投影
 

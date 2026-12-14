@@ -20,5 +20,9 @@ thiserror = "2"
 anyhow = "1"
 evalexpr = "=11.3.1"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
+async-opcua = { version = "0.19", default-features = false, features = ["server"] }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
 sim-core = { path = "crates/sim-core" }
 sim-lua = { path = "crates/sim-lua" }

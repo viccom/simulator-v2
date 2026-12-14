@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M1–M2 完成，M3 待开始。当前已有 core 模型/调度、每设备 Lua、储罐示例与测试。
+> 状态：M1–M3 完成，M4 待开始。当前已有 core 模型/调度、每设备 Lua、Modbus TCP/OPC UA/REST、跨协议一致性测试与 `simulator run`。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量
@@ -89,7 +89,7 @@ Feature 档：
 - `default`：`opcua + modbus + rest + lua`
 - `full`：全部协议 + `rest + lua`
 
-M3 只做 Modbus TCP + OPC UA + REST/SSE；M4 加 DriverManager + IEC104；M5 再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS。
+M3 已做 Modbus TCP + OPC UA + REST/SSE；M4 加 DriverManager + IEC104；M5 再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS。
 
 ## 6. 测试策略
 
@@ -123,4 +123,4 @@ Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全�
 
 ## 10. 当前下一步
 
-M3 从 `docs/implementation-plan.md` 的 **T3.0** 开始：Driver trait/registry，然后 Modbus 多 unit、OPC UA、REST/SSE。M3 之前不提前接协议。
+M3 已在 gate 停止；下一步是 **M4 / T4.0 feature matrix**，不要在本轮提前改 M4 范围。M3 的协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
