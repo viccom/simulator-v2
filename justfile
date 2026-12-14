@@ -4,7 +4,7 @@ fmt:
     cargo fmt --all -- --check
 
 clippy:
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -j 2 --workspace --all-targets -- -D warnings
 
 test:
     cargo test -j 2 --workspace
