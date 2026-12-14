@@ -1,0 +1,110 @@
+version: 1
+
+plant:
+  id: demo
+  name: Demo plant
+  description: 两台储罐 + 一个 Modbus 网关 + 一个 OPC UA 服务端
+
+simulation:
+  tick_ms: 100
+  clock: real
+  seed: 1
+
+scripts_root: scripts
+
+rest:
+  bind: "127.0.0.1:8080"
+  enable_web: true
+
+log:
+  level: info
+  format: text
+
+device_types:
+  tank:
+    description: 储罐（进液、出液、液位、阀门命令）
+    default_script: tank.lua
+    variables:
+      - id: inflow
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "m3/h"
+        range: [0, 60]
+        source:
+          sine: { amplitude: 2, period_s: 60, offset: 30 }
+        bindings:
+          modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+          opcua: {}
+
+      - id: outflow
+        type: f32
+        kind: measurement
+        access: R
+        owner: script
+        unit: "m3/h"
+        range: [0, 60]
+        bindings:
+          modbus: { kind: holding_register, address: 2, type: f32, byte_order: ab_cd }
+          opcua: {}
+
+      - id: level
+        type: f32
+        kind: measurement
+        access: R
+        owner: script
+        unit: "m"
+        range: [0, 10]
+        bindings:
+          modbus: { kind: holding_register, address: 4, type: f32, byte_order: ab_cd }
+          opcua: {}
+
+      - id: valve_cmd
+        type: f32
+        kind: control
+        access: RW
+        owner: client
+        unit: "%"
+        range: [0, 100]
+        default: 0
+        bindings:
+          modbus: { kind: holding_register, address: 6, type: f32, byte_order: ab_cd }
+          opcua: {}
+
+    bindings:
+      modbus:
+        unit_id: 1
+
+devices:
+  - id: tank1
+    type: tank
+    script: tank.lua
+    params:
+      rated_flow: 20
+      area_m2: 1.0
+
+  - id: tank2
+    type: tank
+    script: tank.lua
+    params:
+      rated_flow: 25
+      area_m2: 1.0
+    bindings:
+      modbus:
+        unit_id: 2
+
+drivers:
+  modbus_gw1:
+    protocol: modbus
+    bind: "0.0.0.0:502"
+    devices: [tank1, tank2]
+    options:
+      max_connections: 50
+
+  opcua_main:
+    protocol: opcua
+    bind: "0.0.0.0:4840"
+    devices: ["*"]
+    options:
+      url: "opc.tcp://127.0.0.1:4840"

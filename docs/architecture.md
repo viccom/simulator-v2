@@ -1,0 +1,535 @@
+# simulator-v2 架构设计
+
+> 状态：M0 设计稿（2026-12-14）。只有文档、schema 与示例，没有可执行代码。
+> 定位：工业协议仿真器。不是协议一致性测试仪，也不是历史数据库；它是物理工业设备在数字世界里的轻量替身。
+
+## 1. 背景
+
+v1 的模型是一张扁平点表：所有设备、所有协议共享一个 `Vec<f64>`，点位靠名字前缀和地址分段区分。它把“协议能不能通”做对了，但无法表达“设备”这个第一实体：
+
+- 一台设备没有独立身份、独立状态、独立脚本、独立生命周期。
+- 点位之间没有因果关系，只能各自跑 sine/random/step。
+- 值只有 f64，没有质量、时标、单位、枚举、字符串。
+- 同一协议只有一个实例、一个 unit、一个地址空间。
+- 协议驱动各自维护 image/sync，模型变更时容易产生冻结、旧表应答、地址冲突。
+- 协议代码全部编进同一个二进制，不能按需裁剪；驱动不能运行时启停。
+
+v2 把模型从“信号表”改成“资产图”：**Device 是状态、脚本、协议投影和生命周期的共同单位；Variable 是 Device 的属性。**
+
+## 2. 目标与非目标
+
+### 2.1 目标
+
+1. **设备对象模型**：Device → Variable（可选 group），设备类型作为模板，设备实例带参数与脚本。
+2. **类型化数据模型**：值、质量、时标、单位、量程、语义类型、读写权限都是模型的一部分。
+3. **设备内因果**：每台设备一份 Lua 脚本，表达点位之间的状态机、积分、滞后、联锁、故障传播。
+4. **基础仿真能力保留**：constant/sine/random/ramp/step/expr 仍是一等能力；没有脚本的设备用内置源驱动，调度支持 `device.tick_ms` + `variable.interval_ms` 两级节拍。
+5. **实时数据 only**：不存历史，不做回填，不做趋势查询。
+6. **协议驱动可控**：编译期 feature 裁剪；运行期命名实例的启动、停止、重配。
+7. **协议是投影，不是状态所有者**：所有协议观察同一份 DataValue；驱动不再各持一套 truth。
+
+### 2.2 非目标（v2.0 明确不做）
+
+- 历史数据仿真、历史库、回填、趋势、保留策略。
+- 完整 IEC 61850 建模或 MMS/GOOSE/SV 协议栈；61850 只作为设计参考。
+- 完整 OPC UA companion spec、History、Events、Methods、PubSub。
+- 跨设备因果、Plant 级脚本、跨设备读写。
+- 分布式仿真、多租户、云端部署、安全认证。
+- 安全仪表/PLC 运行时认证；Lua 只用于仿真，不用于真实控制逻辑。
+
+## 3. 设计裁决
+
+| 编号 | 裁决 | 理由 |
+|---|---|---|
+| D1 | 领域层级是 `Plant → Device → Variable`，`group` 只是 Variable 上的可选字符串 | 轻量，能表达设备即可；不引入 61850 的 LD/LN/DO/DA 强制层级 |
+| D2 | 每台设备一份 Lua 脚本、一个独立 VM、一份独立 state | 设备是隔离单元；复制脚本即可定制，不改也能用 |
+| D3 | 只做设备内因果；`ctx:get/set` 不跨设备 | 先控制复杂度；未来需要时再加 Plant 层，不改现有 schema |
+| D4 | IEC 61850 只借“语义类型 + 质量 + 时标 + 单位 + 量程”的思想 | 不把 61850 字段写进 schema，避免为少数设备支付建模成本 |
+| D5 | 值模型是 `DataValue { value, quality, source_ts, server_ts }` | 质量/时标是工业数据的一等公民；协议投影需要它们 |
+| D6 | 协议驱动 = 编译期 feature + 运行期命名实例 | “二进制里有没有”与“这次跑不跑”是两件事 |
+| D7 | 驱动是模型的投影，不拥有独立 image；需要缓存时按 `model_version` 失效 | 从结构上消除跨协议 truth 漂移和同步 bug |
+| D8 | 仿真默认单线程、两阶段 tick、确定性排序 | 先保证可复现；性能不够再按设备分片，并行不是默认 |
+
+## 4. 领域模型
+
+### 4.1 层级
+
+```text
+Plant
+└─ Device（设备实例）
+   └─ Variable（点位；可选 group 分组）
+```
+
+- `Device` 是状态、脚本、协议投影和生命周期的单位。
+- `Variable` 是设备的属性，不是全局表里的一行。
+- `group` 只用于组织变量（例如 `measurements`、`status`、`control`），不是强制层级。
+
+### 4.2 DeviceType（设备类型）
+
+设备类型是模板，定义“这类设备有哪些变量、默认怎么仿真、默认怎么投影”：
+
+```yaml
+device_types:
+  tank:
+    description: 储罐
+    default_script: tank.lua
+    variables:
+      - { id: inflow, type: f32, kind: measurement, access: R, owner: source, unit: "m3/h",
+          source: { constant: { value: 0 } } }
+      - { id: level,  type: f32, kind: measurement, access: R, owner: script, unit: "m" }
+    bindings:
+      modbus: { unit_id: 1 }
+```
+
+字段：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `description` | 否 | 人类可读说明 |
+| `default_script` | 否 | 设备未指定 `script` 时使用的脚本名 |
+| `variables` | 是 | 变量定义数组，至少一个 |
+| `bindings` | 否 | 按协议类型分的默认投影配置 |
+
+### 4.3 Device（设备实例）
+
+```yaml
+devices:
+  - id: tank1
+    type: tank
+    script: tank.lua
+    params: { rated_flow: 20 }
+  - id: tank2
+    type: tank
+    bindings:
+      modbus: { unit_id: 2 }
+    params: { rated_flow: 25 }
+```
+
+字段：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `id` | 是 | 设备实例 ID，Plant 内唯一 |
+| `type` | 是 | 引用 `device_types` 的键 |
+| `name` / `description` / `location` | 否 | 资产元数据 |
+| `vendor` / `model` / `serial` / `firmware` | 否 | 资产元数据，供 OPC UA DI / rs-iot 注册使用 |
+| `script` | 否 | 相对 `scripts_root` 的脚本名；缺省用类型的 `default_script` |
+| `tick_ms` | 否 | 覆盖全局 `simulation.tick_ms`；也是该设备 Lua `on_tick` 的周期 |
+| `lua` | 否 | 覆盖顶层 Lua 沙箱参数（内存/指令/超时/失败阈值/文件监听） |
+| `params` | 否 | 脚本参数，标量键值；同一脚本靠参数复用 |
+| `overrides` | 否 | 按变量 ID 覆盖类型定义（默认值、源、量程、权限等） |
+| `bindings` | 否 | 按协议类型覆盖类型默认投影 |
+
+`overrides` 不允许改 `id`；允许改 `type`、`kind`、`access`、`owner`、`group`、`unit`、`range`、`precision`、`interval_ms`、`enum`、`default`、`source`、`script_override`、`script_writable`、`depends_on`、`bindings`、`description`。
+
+### 4.4 Variable（变量/点位）
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `id` | 是 | 设备内唯一；`[A-Za-z][A-Za-z0-9_-]*` |
+| `type` | 是 | `bool/i16/u16/i32/u32/i64/u64/f32/f64/string/bytes/timestamp` |
+| `kind` | 是 | `measurement/status/control/setpoint/configuration/diagnostic` |
+| `access` | 是 | `R/RW`，面向协议客户端；v2.0 不支持 `W`（M1 schema 收口） |
+| `owner` | 是 | `source/script/client`，谁是主写入者 |
+| `group` | 否 | 变量分组名，用于组织和 OPC UA 子对象 |
+| `unit` | 否 | 工程单位，如 `m3/h`、`MPa`、`°C` |
+| `range` | 否 | `[min, max]`，用于量程校验和 OPC UA EURange |
+| `precision` | 否 | 显示/序列化精度 |
+| `interval_ms` | 否 | 仅 `owner: source` 有意义：源更新节拍；实际间隔向上取整到设备 tick |
+| `enum` | 否 | 值到标签的映射，用于状态枚举 |
+| `default` | 否 | 初始值 |
+| `source` | 条件 | `owner: source` 时必填；内置仿真源 |
+| `script_override` | 否 | `owner: source` 时允许脚本覆盖，默认 false |
+| `script_writable` | 否 | `owner: client` 时允许脚本回写，默认 false |
+| `depends_on` | 否 | 同设备变量 ID 列表，仅用于文档/因果图，不参与执行 |
+| `bindings` | 否 | 按协议类型的变量级投影，优先级最高 |
+| `description` | 否 | 人类可读说明 |
+
+`bindings` 的合并规则：按协议块深合并，顺序是 **device_type → device → variable**。对象递归合并，标量/数组替换，`null` 删除继承键；合并完成后再做协议校验。v2.0 一个设备在一个协议类型下只有一个投影；同一设备在同一协议下最多被一个驱动实例选中，重叠由语义校验拒绝。需要同协议多网关时，让不同设备分配到不同驱动实例；按驱动实例覆盖留到后续版本。
+
+### 4.5 所有权规则
+
+| `owner` | 内置源写 | 脚本写 | 客户端写 | 典型用途 |
+|---|---|---|---|---|
+| `source` | 是 | 仅 `script_override: true` | 否 | 传感器原始值、正弦/随机/斜坡 |
+| `script` | 否 | 是 | 否 | 派生值、状态、积分结果 |
+| `client` | 否 | 仅 `script_writable: true` | 是（`access: RW`） | 控制命令、设定值 |
+
+规则在加载期和 `overrides` 合并后校验：
+
+- `owner: source` 必须有 `source`；`owner: script/client` 不允许带 `source`。
+- `owner: client` 的 `access` 必须是 `RW`；`owner: source/script` 的 `access` 必须是 `R`。
+- `script_override: true` 只允许 `owner: source`；`script_writable: true` 只允许 `owner: client`。
+- `access: R` 的客户端写请求必须在协议层被拒绝；v2.0 不支持只写 `W`，M1 schema 收口时旧配置 `W` 拒绝或迁移为 `RW`。
+
+如果将来需要“客户端临时覆盖 source 点”，增加显式的 `client_override` 概念，不要松动 owner/access 矩阵。
+
+### 4.6 DataValue
+
+```text
+DataValue {
+  value:      Bool | Int | UInt | Float | String | Bytes | Timestamp | Null
+  quality:    Good | Uncertain | Bad   (+ reason)
+  source_ts:  Unix epoch 毫秒（i64），值产生时间
+  server_ts:  Unix epoch 毫秒（i64），快照提交时间
+}
+```
+
+- 内置源默认 `Good`。
+- 脚本可以显式设置 `Uncertain/Bad`（例如传感器故障、超量程）。
+- 脚本异常时，该设备输出保持最后值并置 `Bad`（脚本主动标记越限用 `Uncertain`），不把 0 写进模型。
+- `source_ts` / `server_ts` 始终是 epoch 毫秒；虚拟时钟用 `simulation.epoch_ms` 锚定。
+- 协议投影负责把 `DataValue` 转成协议自己的值/质量/时标表示；模型不关心线级编码。
+
+### 4.7 命名与校验
+
+- `Plant.id`、`Device.id`、`DeviceType.id`、`Variable.id`：`[A-Za-z][A-Za-z0-9_-]{0,63}`。
+- 变量全路径：`<device>.<variable>`；v2.0 不引入多点路径分隔符。
+- 加载期做三层校验：YAML 语法 → JSON Schema → 语义校验。
+- 语义校验至少包括：重复 ID、未知类型引用、变量覆盖引用、owner/source/access 矩阵（含 `overrides` 合并后）、`script_override`/`script_writable` 适用 owner、`default` 与变量类型一致、`range` 只用于数值类型、`interval_ms` 只用于 `owner: source`、`depends_on` 只指向本设备、脚本文件存在、同协议驱动设备集合不重叠、Modbus block/地址冲突、驱动引用的设备/类型存在。
+
+## 5. 仿真与因果
+
+### 5.1 内置源
+
+保持 v1 的能力，作为“没有脚本也能跑”的基础：
+
+| 源 | 参数 | 说明 |
+|---|---|---|
+| `constant` | `value` | 常量 |
+| `sine` | `amplitude/period_s/offset/phase` | 正弦 |
+| `random` | `min/max/seed` | 均匀随机；每设备可复现 |
+| `ramp` | `step/min/max/initial` | 往返斜坡 |
+| `step` | `values/hold_s` | 档位序列，`hold_s` 保持 |
+| `expr` | `expr` | 兼容 v1 的表达式；新逻辑优先 Lua |
+
+`expr` 的形状是 `source: { expr: "sin(t) + 1" }`；v1 的 `source.script.expr` 在 v2 写作 `source.expr`，M5 的 `simulator migrate` 会转换。
+
+内置源只负责“这个变量自己怎么变”。点位之间的相关性由 Lua 负责。
+
+### 5.2 每台设备一份 Lua
+
+- 设备实例通过 `script` 指向 `scripts_root` 下的 `.lua` 文件；不写则用类型的 `default_script`。
+- 每台设备一个独立 Lua VM、独立 `ctx.state`；即使两台设备指向同一个脚本文件，状态也不共享。
+- 复制工作流（M1+ 计划命令）：`simulator new-device --type tank --id tank2 --copy-script` 会把类型脚本复制成 `scripts/tank2.lua`；改不改都能用。
+- 同一脚本不改也能复用的关键是参数化：`ctx:param("rated_flow")`；实例差异放 `params`，不放代码。
+- 共享脚本被修改时，引用它的所有设备重载；复制脚本被修改时，只影响该设备。
+
+### 5.3 执行模型
+
+每个设备按 `device.tick_ms`（缺省 `simulation.tick_ms`）周期执行，按设备 ID 稳定排序；`dt` 单位是秒。一个 device tick 的顺序固定：
+
+1. **源更新**：对本拍到期的 `owner: source` 变量运行内置源。变量 `interval_ms` 缺省为每个设备 tick；否则实际间隔向上取整到设备 tick。未到期的源保持上一值。
+2. **冻结读快照**：取本设备所有变量此刻的 `DataValue`；这包含上一拍提交的值和 tick 之间到达的客户端写。
+3. **执行脚本**：调用 `on_tick(ctx, dt)`；脚本只能读冻结快照，写集合先缓冲。
+4. **原子提交**：把脚本写集合与源结果合并后一次性提交。`script_override` 覆盖同拍的 source 值；脚本未显式设置 quality 时继承该变量上一拍的 quality，source 写入默认 `Good`；`script_writable` 允许脚本回写 `owner: client` 变量。
+
+客户端写在 tick 之间立即写入模型（读回立刻可见），脚本在下一个 tick 看到。`on_write` 在写路径上同步执行，返回 `true/false` 决定协议正/负确认；它更新 `ctx.state`，接受的值由宿主写入模型，不直接改变 tick 快照。`on_init` 的 `ctx:set` 在首拍前提交；`on_start/on_stop` 不写模型，只做生命周期副作用。
+
+默认单线程执行，保证确定性。未来若按设备分片并行，跨设备读取语义必须重新定义；v2.0 不做。
+
+### 5.4 回调与 ctx API
+
+回调：
+
+| 回调 | 时机 | 必需 | 用途 |
+|---|---|---|---|
+| `on_init(ctx)` | 设备启动一次 | 否 | 初始化 `ctx.state` |
+| `on_tick(ctx, dt)` | 每个设备周期 | 否 | 因果计算、状态机、写输出 |
+| `on_write(ctx, tag, value)` | 客户端写 | 否 | 接受/拒绝/换算/更新命令状态 |
+| `on_start(ctx)` / `on_stop(ctx)` | 生命周期 | 否 | 启动/停止钩子 |
+
+`ctx`：
+
+| API | 说明 |
+|---|---|
+| `ctx:get(tag)` | 读本设备变量当前值；不存在返回 `nil` |
+| `ctx:get_full(tag)` | 返回 `{ value, quality, source_ts, server_ts }` |
+| `ctx:set(tag, value)` | 写本设备变量；提交到 tick 写集合 |
+| `ctx:set_quality(tag, quality, reason?)` | 设置质量 |
+| `ctx.state` | 每设备独立状态表，跨 tick 保留 |
+| `ctx:param(name)` | 读设备 `params` |
+| `ctx:now()` | 仿真时间（秒） |
+| `ctx:random()` | 每设备 seed 的随机数 |
+| `ctx:log(level, fmt, ...)` | 结构化日志，带设备/脚本字段 |
+| `ctx:emit(event, data)` | 设备事件（供 SSE/测试观察，不跨设备） |
+
+**v2.0 不提供跨设备 get/set。** 脚本只能访问本设备变量；加载期和运行期都拒绝跨设备引用。
+
+### 5.5 沙箱与错误
+
+- `mlua` 0.12，Lua 5.4 vendored；库裁剪为 `TABLE | STRING | MATH | COROUTINE`，禁止 `io/os/debug/package`。
+- 指令 hook 防死循环；内存限额；单回调超时；Rust panic 转 Lua 错误。
+- 脚本错误：设备标记 `degraded`，输出保持最后值并置 `Bad`（脚本主动标记越限用 `Uncertain`），其他设备不受影响。
+- 脚本日志带 `device`、`script`、`line` 字段；错误计数进入设备状态。
+
+Lua 运行参数：顶层 `lua` 是默认值，`device.lua` 覆盖。
+
+| 字段 | 默认 | 说明 |
+|---|---:|---|
+| `mem_limit_mb` | 32 | 单设备 VM 内存上限 |
+| `hook_instr_limit` | 1000000 | 指令 hook 阈值，防死循环 |
+| `callback_timeout_ms` | 1000 | 单次 `on_init/on_tick/on_write` 预算 |
+| `fail_threshold` | 3 | 连续回调失败达到该次数后进入 degraded |
+| `watch` | true | 是否监听脚本文件变化并热加载 |
+
+进入 degraded 后停止调用 `on_tick`，保持最后值并置 `Bad`，写请求拒绝；`POST /api/v1/devices/{id}/reload` 或进程重启恢复。
+
+### 5.6 热加载
+
+- 文件 watcher + REST `POST /api/v1/devices/{id}/reload` 两条路径。
+- 默认只换代码，保留 `ctx.state`；reload body 的 `reset_state: true` 会重新执行 `on_init`（这是 API 字段，不是配置文件字段）。
+- 新脚本 dry-run 失败则回退旧 VM，记录错误，不中断设备。
+- 进程重启不保留状态；配置 reload 时未变化的设备保留状态，被重建或换脚本的设备重置；共享脚本重载按设备独立回退。
+
+### 5.7 示例
+
+`examples/scripts/tank.lua`：
+
+> 下面是精简版；完整文件含液位越限时的 quality 设置。
+
+```lua
+function on_init(ctx)
+  ctx.state.level = 5.0
+end
+
+function on_tick(ctx, dt)
+  local rated = ctx:param("rated_flow") or 20
+  local area = ctx:param("area_m2") or 1.0
+  local outflow = (ctx:get("valve_cmd") or 0) / 100 * rated
+  local inflow = ctx:get("inflow") or 0
+  ctx.state.level = ctx.state.level + (inflow - outflow) / 3600 * dt / area
+  ctx.state.level = math.max(0, math.min(10, ctx.state.level))
+  ctx:set("outflow", outflow)
+  ctx:set("level", ctx.state.level)
+end
+
+function on_write(ctx, tag, value)
+  if tag == "valve_cmd" then
+    return value >= 0 and value <= 100
+  end
+  return false
+end
+```
+
+### 5.8 时钟、随机与时间戳
+
+- `clock: real`：调度器按 `device.tick_ms` 睡眠；`dt = min(actual_elapsed, 2 * tick_ms / 1000) * time_scale`，`ctx:now()` 累加仿真秒。clamp 防止机器卡顿造成一次巨大积分跳变。
+- `clock: virtual`：不等待墙钟；`dt = device.tick_ms / 1000 * time_scale`，调度器尽快推进。协议服务器仍在实时线程上服务请求；虚拟模式主要用于测试/回放，协议 e2e 用 real 或暂停/步进。
+- `simulation.seed` 是根种子，用稳定的 FNV-1a 64 派生（避免 Rust 版本差异）：
+  - 设备 seed = `hash(plant.seed, device.id)`；
+  - 变量 random seed = `source.random.seed`，缺省 `hash(plant.seed, device.id, variable.id)`；
+  - `ctx:random()` 用设备 seed 的独立流，跨 tick 连续；热加载默认保留，进程重启重置。
+- `simulation.epoch_ms` 是仿真 0 点的 Unix epoch 毫秒；省略时 real 用启动墙钟，virtual 用 0。`source_ts` / `server_ts` = `epoch_ms + floor(sim_time * 1000)`。
+- `ctx:now()` 返回仿真开始以来的秒数（float），不是 epoch；epoch 换算用 `epoch_ms / 1000 + ctx:now()`。
+- `time_scale` 只影响仿真时间推进，不改变协议端的 wall-clock 连接、重连和超时语义。
+
+## 6. 协议驱动
+
+### 6.1 编译期：feature 裁剪
+
+```toml
+[features]
+default = ["opcua", "modbus", "rest", "lua"]
+opcua = ["dep:async-opcua"]
+modbus = ["dep:rmodbus", "dep:serialport"]
+iec104 = []
+iec101 = ["dep:serialport"]
+pmu = []
+s7 = ["dep:snap7-server"]
+eip = ["dep:ethernetip-logix", "dep:ethernetip-connections"]
+melsec = []
+fins = []
+dlms = ["dep:dlms-cosem-kit"]
+rest = ["dep:axum"]
+lua = ["dep:mlua"]
+full = ["opcua", "modbus", "iec104", "iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms", "rest", "lua"]
+```
+
+`GET /api/v1/features` 返回当前二进制实际编入的驱动集合。CI 至少跑 default、minimal、full 三档。
+
+### 6.2 运行期：DriverManager
+
+驱动实例在配置里命名，每种协议可以有多个实例：
+
+```yaml
+drivers:
+  modbus_gw1:
+    protocol: modbus
+    bind: "0.0.0.0:502"
+    devices: [tank1, tank2]
+    options: { max_connections: 50 }
+  opcua_main:
+    protocol: opcua
+    bind: "0.0.0.0:4840"
+    devices: ["*"]
+```
+
+```rust
+trait ProtocolDriver {
+    fn validate(&self, model: &Model, cfg: &DriverCfg) -> Result<()>;
+    fn start(&mut self, ctx: DriverCtx) -> Result<()>;
+    fn stop(&mut self) -> Result<()>;
+    fn reconfigure(&mut self, cfg: DriverCfg) -> Result<ApplyMode>; // Live | Restart
+    fn status(&self) -> DriverStatus;
+}
+```
+
+- `devices` 是显式允许列表，可含 `"*"`；`filter.types/groups` 是额外谓词。有效集合 = `devices`（缺省为全部）∩ `filter`（存在时）。
+- 同一设备在同一 `protocol` 下最多被一个驱动实例选中；各实例的有效设备集合按 `protocol` 两两求交，非空即语义错误。
+- 配置变更分级：设备过滤、地址映射、协议选项可 live apply；bind/串口/协议栈参数变更要求单驱动 restart。
+- 模型变更递增 `model_version`；驱动重建投影。OPC UA 先 `cancel` 旧会话再重建，Modbus 重建 `(unit, kind, address)` 索引。
+- 协议驱动不拥有独立 image；读走模型快照，写走统一写队列；缓存按 `model_version` 失效。
+
+### 6.3 协议投影
+
+| 协议 | Device 投影 | Variable 投影 | 备注 |
+|---|---|---|---|
+| OPC UA | Device → Object（TypeDefinition 来自 DeviceType） | Variable，带 DataType/AccessLevel/EngineeringUnits/EURange | NodeId 稳定；可选 NodeSet2 导出 |
+| Modbus | Device → unit_id 或地址块 | kind/address/type/byte_order/scale | 多 unit 是一等能力 |
+| IEC 104 | Device → CA 或 IOA 块 | IOA/TI/quality；控制方向 45–51 | 每设备独立站 |
+| IEC 101 | Device → 链路地址/CA/IOA 块 | 同 104 | 串口 |
+| S7 | Device → DB/area 块 | DB/byte/bit/type | 模板生成 |
+| EtherNet/IP | Device → tag namespace/assembly | tag/assembly | 显式 + Class 1 |
+| MELSEC | Device → D/W/M/X 块 | device/address/type | |
+| FINS | Device → DM/CIO 等区域 | area/address/bit | |
+| DLMS | Device → 逻辑设备/OBIS | OBIS 对象/类/属性 | |
+| PMU | Device → 一个 PMU 子站 | 相量/模拟量/开关量通道 | |
+
+### 6.4 Modbus 多 unit
+
+v1 的最大结构性缺口是“单进程单 unit”。v2 的规则：
+
+- 每台设备可以有自己的 `unit_id` 和独立地址块；一个 Modbus 驱动实例可以暴露多台设备。
+- 设备/类型级 `bindings.modbus` 可声明 `blocks`，按 kind 给出基址和容量；`size` 的单位是该 kind 的地址单元（寄存器或位）。
+
+```yaml
+bindings:
+  modbus:
+    unit_id: 1
+    blocks:
+      holding_register: { base: 0, size: 100 }
+      coil: { base: 0, size: 16 }
+```
+
+- 变量级 `bindings.modbus` 的 `address` 相对 `blocks[kind].base`；没有 block 时按绝对地址处理。
+- 变量未写 `address` 时，按声明顺序在对应 kind 的 block 内自动分配：bool/u16/i16 占 1 个寄存器，f32/u32/i32 占 2 个寄存器；coil/discrete_input 每变量占 1 位且类型必须是 bool；block 容量不足报语义错误。
+- 显式 `address` 优先于自动分配；没有 `kind` 的变量不能自动分配，必须显式声明或报错。
+- f64/i64/u64/string/bytes/timestamp 不支持 Modbus 绑定，语义校验拒绝。
+- 配置校验按 `(driver_instance, unit_id, kind, address)` 检测重叠，含 32 位跨寄存器。
+- 网关建模：一个 TCP 监听端 + N 个 unit；不再需要把多台设备挤进一个 unit 的地址空间。
+
+### 6.5 模型变更
+
+- 新增/删除设备、改变变量、改变绑定：递增 `model_version`。
+- 驱动先 `validate` 新投影；失败则拒绝变更，保持旧模型运行。
+- 成功则按驱动能力选择 live apply 或 restart；restart 只影响该驱动实例。
+
+## 7. 运行时架构
+
+### 7.1 线程模型
+
+```text
+┌───────────────────── 仿真线程（单线程） ─────────────────────┐
+│  write queue → 模型（每设备快照） → Lua VM（每设备一个）      │
+│       ↑                                      ↓               │
+│       │                                 新 DataValue 快照     │
+└───────┼──────────────────────────────────────┼───────────────┘
+        │                                      │
+  协议驱动任务（tokio/线程）               REST/SSE
+  读快照、发写请求                          读快照、推事件
+```
+
+- 仿真线程独占模型和 Lua VM，负责 tick、脚本、写队列。
+- 协议驱动只读 `ArcSwap` 快照，写通过 `mpsc` + oneshot ack 回仿真线程。
+- REST/SSE 读快照；写走同一队列，保证与协议客户端一致。
+
+### 7.2 快照与写队列
+
+- 每台设备一个 `ArcSwap<DeviceSnapshot>`；`DeviceSnapshot` 包含不可变 defs 和当前 `DataValue`。
+- tick 时冻结读快照，脚本只读冻结值；提交时原子替换设备快照。
+- 写请求带 `source`（protocol/rest）和可选 ack；仿真线程校验 owner/access 后应用。脚本写走 5.3 的 tick 写集合，不经过协议写队列。
+
+### 7.3 REST/SSE
+
+最小面：
+
+- `GET /api/v1/features`：编入的驱动。
+- `GET /api/v1/model`：设备、变量、绑定、驱动。
+- `GET /api/v1/devices` / `GET /api/v1/devices/{id}`。
+- `GET /api/v1/devices/{id}/values`；`PUT /api/v1/devices/{id}/values/{tag}`。
+- `GET /api/v1/values/stream`（SSE）。
+- `GET /api/v1/drivers`；`POST /api/v1/drivers/{id}/start|stop|reload`。
+- `POST /api/v1/devices/{id}/reload`。
+- `GET /healthz`、`GET /readyz`、`GET /metrics`。
+
+### 7.4 配置加载
+
+1. YAML 解析。
+2. JSON Schema 校验。
+3. 语义校验：ID、引用、owner/access、bindings 合并、同协议驱动不重叠、Modbus block/地址、脚本存在、驱动设备集合。
+4. 构建模型与投影；失败则拒绝启动/重载，保留旧模型。
+
+## 8. 配置与 schema
+
+### 8.1 文件布局
+
+```text
+plant.yaml                 # 主配置（schema version 1）
+scripts/                   # 每台设备一份 .lua
+types/                     # 设备类型模板（YAML + 默认 Lua）
+schema/plant.schema.yaml   # 配置 schema
+```
+
+- `scripts_root` 默认 `scripts`，相对配置文件目录。
+- 脚本名只允许 `[A-Za-z0-9_-]+.lua`；路径穿越在加载期拒绝。
+- 设备类型 v2.0 内联在 `plant.yaml`；`types/` 用于模板库和 `new-device` 复制来源，后续可支持拆分加载。
+
+### 8.2 校验层级
+
+| 层级 | 内容 | 失败行为 |
+|---|---|---|
+| 语法 | YAML 可解析 | 拒绝启动 |
+| Schema | 字段、类型、枚举、必填、范围 | 拒绝启动，指出 JSON Pointer |
+| 语义 | 引用完整性、owner/source/access 矩阵、bindings 合并、同协议驱动不重叠、Modbus block/地址冲突、脚本存在、驱动设备集合 | 拒绝启动/重载 |
+| 运行期 | 脚本 dry-run、协议 bind、端口/串口占用 | 单设备/单驱动 degraded，不影响其他单元 |
+
+## 9. 仓库结构
+
+M0 只有文档与配置；M1 起增加 Rust workspace：
+
+```text
+simulator-v2/
+  README.md
+  docs/architecture.md
+  schema/plant.schema.yaml
+  examples/plant.example.yaml
+  examples/scripts/tank.lua
+  types/                     # 设备类型模板
+  scripts/                   # 用户脚本
+  crates/sim-core/           # M1：模型、值、质量、调度、校验
+  crates/sim-lua/            # M2：mlua 沙箱、ctx、physics stdlib
+  crates/simulator/          # M3+：bin、DriverManager、REST、协议 feature
+```
+
+`sim-core` 不依赖协议库和 mlua，可被测试 harness 或 rs-iot 复用；协议实现不拆成 10 个 crate，避免 workspace 膨胀。
+
+## 10. 里程碑
+
+| 里程碑 | 内容 | 验收 |
+|---|---|---|
+| M0 | 架构文档、schema、示例配置/脚本 | schema 能校验示例；文档覆盖模型/因果/驱动/运行时 |
+| M1 | `sim-core`：模型、校验、内置源、确定性调度 | 单元测试覆盖 owner/access、bindings 合并、seed/clock、Modbus 分配 + 无协议场景测试 |
+| M2 | `sim-lua`：每设备 VM、沙箱、热加载、储罐示例 | 确定性测试：同一 seed/dt 输出一致；沙箱限额与 degraded 策略生效 |
+| M3 | Modbus 多 unit + OPC UA 对象树 + REST/SSE | 协议 e2e；跨协议读同一 DataValue |
+| M4 | feature 裁剪 + DriverManager 动态启停 + 第二个协议（建议 IEC 104） | feature 矩阵构建 + 驱动生命周期测试 |
+| M5 | v1 配置迁移 + 同场景差分 + 设备类型库 | v1/v2 重叠协议响应一致；迁移示例可跑 |
+
+## 11. 未来扩展（不属于 v2.0）
+
+- Plant 级脚本/跨设备因果：在 Device 之上加一层，现有 schema 不变。
+- IEC 61850 profile 与 ICD 导出：只导出模型语义，不实现 MMS/GOOSE/SV。
+- OPC UA NodeSet2 导入/导出。
+- 数组/结构体变量。
+- 多 Plant、快照/恢复、分布式仿真。
+- 历史仿真：明确不做，避免把实时仿真器变成 TSDB。

@@ -1,0 +1,663 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+$id: "urn:simulator-v2:plant"
+title: "simulator-v2 plant configuration"
+description: >-
+  simulator-v2 的 M0 配置 schema。一个 Plant 包含设备类型、设备实例和协议驱动实例；
+  设备是状态/脚本/协议投影的共同单位，点位是设备的属性。
+type: object
+additionalProperties: false
+required: [version, plant, device_types, devices]
+properties:
+  version:
+    const: 1
+    description: schema 版本；当前固定为 1。
+  plant:
+    $ref: "#/$defs/plant"
+  simulation:
+    $ref: "#/$defs/simulation"
+  lua:
+    $ref: "#/$defs/lua_runtime"
+  scripts_root:
+    type: string
+    minLength: 1
+    default: "scripts"
+    description: 脚本根目录，相对配置文件所在目录。
+  rest:
+    $ref: "#/$defs/rest"
+  log:
+    $ref: "#/$defs/log"
+  device_types:
+    type: object
+    minProperties: 1
+    propertyNames:
+      $ref: "#/$defs/identifier"
+    additionalProperties:
+      $ref: "#/$defs/device_type"
+  devices:
+    type: array
+    minItems: 1
+    items:
+      $ref: "#/$defs/device"
+  drivers:
+    type: object
+    description: >-
+      命名驱动实例。同一设备在同一 protocol 下最多被一个实例选中；
+      重叠由语义校验器拒绝。
+    propertyNames:
+      $ref: "#/$defs/identifier"
+    additionalProperties:
+      $ref: "#/$defs/driver"
+
+$defs:
+  identifier:
+    type: string
+    pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+    description: Plant/Device/DeviceType/Variable/Driver 实例的稳定 ID。
+
+  script_name:
+    type: string
+    pattern: "^[A-Za-z0-9_-]{1,120}\\.lua$"
+    description: 相对 scripts_root 的 Lua 文件名；不允许子目录和路径穿越。
+
+  scalar:
+    oneOf:
+      - type: boolean
+      - type: number
+      - type: string
+
+  range:
+    type: array
+    prefixItems:
+      - type: number
+      - type: number
+    minItems: 2
+    maxItems: 2
+    items: false
+    description: "[min, max]；min <= max 由语义校验检查。"
+
+  plant:
+    type: object
+    additionalProperties: false
+    required: [id]
+    properties:
+      id:
+        $ref: "#/$defs/identifier"
+      name:
+        type: string
+        minLength: 1
+      description:
+        type: string
+
+  simulation:
+    type: object
+    additionalProperties: false
+    properties:
+      tick_ms:
+        type: integer
+        minimum: 10
+        maximum: 60000
+        default: 100
+        description: 全局设备周期；device.tick_ms 可覆盖。
+      clock:
+        type: string
+        enum: [real, virtual]
+        default: real
+        description: >-
+          real = 按墙钟节奏推进，dt 取实际 elapsed；virtual = 不等待墙钟，
+          每拍按 tick_ms 固定推进，供测试/回放。
+      seed:
+        type: integer
+        minimum: 0
+        default: 0
+        description: >-
+          根随机种子。按 plant.seed + device.id + variable.id 稳定派生设备/变量流；
+          source.random.seed 可覆盖该变量。
+      time_scale:
+        type: number
+        exclusiveMinimum: 0
+        default: 1.0
+        description: >-
+          仿真时间相对真实时间的倍率。real 下缩放实际 elapsed；virtual 下直接
+          乘到每拍固定 dt 上。
+      epoch_ms:
+        type: integer
+        minimum: 0
+        description: >-
+          仿真时间 0 对应的 Unix epoch 毫秒。省略时 real 用启动墙钟，virtual 用 0。
+
+  lua_runtime:
+    type: object
+    additionalProperties: false
+    properties:
+      mem_limit_mb:
+        type: integer
+        minimum: 1
+        maximum: 1024
+        default: 32
+      hook_instr_limit:
+        type: integer
+        minimum: 1000
+        maximum: 100000000
+        default: 1000000
+      callback_timeout_ms:
+        type: integer
+        minimum: 1
+        maximum: 60000
+        default: 1000
+      fail_threshold:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 3
+        description: 连续回调失败达到该次数后设备进入 degraded，停止 on_tick。
+      watch:
+        type: boolean
+        default: true
+        description: 是否监听脚本文件变化并热加载。
+
+  rest:
+    type: object
+    additionalProperties: false
+    properties:
+      bind:
+        type: string
+        minLength: 1
+        default: "127.0.0.1:8080"
+        description: "host:port；写 \"off\" 关闭 REST。"
+      enable_web:
+        type: boolean
+        default: true
+
+  log:
+    type: object
+    additionalProperties: false
+    properties:
+      level:
+        type: string
+        enum: [trace, debug, info, warn, error]
+        default: info
+      format:
+        type: string
+        enum: [text, json]
+        default: text
+
+  bindings:
+    type: object
+    description: >-
+      按协议类型分的投影配置。variable > device > device_type 按协议块深合并：
+      对象递归合并，标量/数组替换，null 删除继承键。v2.0 一个设备在一个协议
+      类型下只有一个投影；同一设备在同一协议下最多被一个 driver 实例选中。
+      Modbus 的 device/type 级支持 unit_id 与 blocks（按 kind 的 base/size）；
+      variable 级支持 kind/address/type/byte_order。address 相对 block.base，
+      无 block 时为绝对地址；缺省 address 按声明顺序和类型宽度自动分配。
+      协议专属字段在 M3 的协议 schema 中收紧。
+    examples:
+      - modbus:
+          unit_id: 1
+          blocks:
+            holding_register: { base: 0, size: 100 }
+    propertyNames:
+      enum: [modbus, opcua, iec104, iec101, pmu, s7, eip, melsec, fins, dlms]
+    additionalProperties:
+      type: object
+      additionalProperties: true
+    allOf:
+      - if:
+          required: [modbus]
+        then:
+          properties:
+            modbus:
+              $ref: "#/$defs/modbus_binding"
+
+  modbus_binding:
+    type: object
+    additionalProperties: true
+    description: >-
+      Modbus 投影。device/type 级通常写 unit_id 与 blocks；variable 级通常写
+      kind/address/type/byte_order。address 相对 blocks[kind].base，无 block 时
+      为绝对地址；缺省 address 由声明顺序和类型宽度自动分配。
+    properties:
+      unit_id:
+        type: integer
+        minimum: 0
+        maximum: 255
+      blocks:
+        type: object
+        propertyNames:
+          enum: [coil, discrete_input, holding_register, input_register]
+        additionalProperties:
+          $ref: "#/$defs/modbus_block"
+      kind:
+        type: string
+        enum: [coil, discrete_input, holding_register, input_register]
+      address:
+        type: integer
+        minimum: 0
+        maximum: 65535
+      type:
+        type: string
+        enum: [bool, i16, u16, i32, u32, f32]
+      byte_order:
+        type: string
+        enum: [ab_cd, cd_ab, ba_dc, dc_ba]
+      scale:
+        type: number
+      offset:
+        type: number
+
+  modbus_block:
+    type: object
+    additionalProperties: false
+    required: [base, size]
+    properties:
+      base:
+        type: integer
+        minimum: 0
+        maximum: 65535
+      size:
+        type: integer
+        minimum: 1
+        maximum: 65536
+        description: 该 kind 的地址单元数（寄存器或位）。
+
+  source:
+    oneOf:
+      - $ref: "#/$defs/constant_source"
+      - $ref: "#/$defs/sine_source"
+      - $ref: "#/$defs/random_source"
+      - $ref: "#/$defs/ramp_source"
+      - $ref: "#/$defs/step_source"
+      - $ref: "#/$defs/expr_source"
+
+  constant_source:
+    type: object
+    additionalProperties: false
+    required: [constant]
+    properties:
+      constant:
+        type: object
+        additionalProperties: false
+        required: [value]
+        properties:
+          value:
+            $ref: "#/$defs/scalar"
+
+  sine_source:
+    type: object
+    additionalProperties: false
+    required: [sine]
+    properties:
+      sine:
+        type: object
+        additionalProperties: false
+        required: [amplitude, period_s]
+        properties:
+          amplitude:
+            type: number
+          period_s:
+            type: number
+            exclusiveMinimum: 0
+          offset:
+            type: number
+            default: 0
+          phase:
+            type: number
+            default: 0
+
+  random_source:
+    type: object
+    additionalProperties: false
+    required: [random]
+    properties:
+      random:
+        type: object
+        additionalProperties: false
+        required: [min, max]
+        properties:
+          min:
+            type: number
+          max:
+            type: number
+          seed:
+            type: integer
+            minimum: 0
+            description: 覆盖根 seed 派生；缺省按 plant.seed + device.id + variable.id 派生。
+
+  ramp_source:
+    type: object
+    additionalProperties: false
+    required: [ramp]
+    properties:
+      ramp:
+        type: object
+        additionalProperties: false
+        required: [step, min, max]
+        properties:
+          step:
+            type: number
+            description: 每 tick 增量；非零由语义校验检查。
+          min:
+            type: number
+          max:
+            type: number
+          initial:
+            type: number
+
+  step_source:
+    type: object
+    additionalProperties: false
+    required: [step]
+    properties:
+      step:
+        type: object
+        additionalProperties: false
+        required: [values]
+        properties:
+          values:
+            type: array
+            minItems: 1
+            items:
+              $ref: "#/$defs/scalar"
+          hold_s:
+            type: number
+            minimum: 0
+            default: 0
+            description: 每档保持秒数；0 = 每 tick 前进。
+
+  expr_source:
+    type: object
+    additionalProperties: false
+    required: [expr]
+    properties:
+      expr:
+        type: string
+        minLength: 1
+        description: 兼容 v1 的表达式；新逻辑优先 Lua。
+
+  variable:
+    type: object
+    additionalProperties: false
+    required: [id, type, kind, access, owner]
+    properties:
+      id:
+        $ref: "#/$defs/identifier"
+      type:
+        type: string
+        enum: [bool, i16, u16, i32, u32, i64, u64, f32, f64, string, bytes, timestamp]
+      kind:
+        type: string
+        enum: [measurement, status, control, setpoint, configuration, diagnostic]
+      access:
+        type: string
+        enum: [R, W, RW]
+        description: 面向协议客户端的读写权限。
+      owner:
+        type: string
+        enum: [source, script, client]
+        description: 主写入者；决定内置源/脚本/客户端谁能写。
+      group:
+        type: string
+        pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+      unit:
+        type: string
+        minLength: 1
+      range:
+        $ref: "#/$defs/range"
+      precision:
+        type: integer
+        minimum: 0
+        maximum: 18
+      interval_ms:
+        type: integer
+        minimum: 10
+        maximum: 60000
+        description: >-
+          仅 owner=source 有意义：源更新节拍。实际间隔向上取整到 device.tick_ms
+          （或全局 tick_ms）；缺省为每个设备 tick。
+      enum:
+        type: object
+        additionalProperties:
+          type: string
+        description: 值到显示标签的映射。
+      default:
+        $ref: "#/$defs/scalar"
+      source:
+        $ref: "#/$defs/source"
+      script_override:
+        type: boolean
+        default: false
+        description: owner=source 时是否允许脚本覆盖。
+      script_writable:
+        type: boolean
+        default: false
+        description: owner=client 时是否允许脚本回写。
+      depends_on:
+        type: array
+        items:
+          $ref: "#/$defs/identifier"
+        uniqueItems: true
+        description: 同设备变量 ID，仅用于文档/因果图，不参与执行。
+      bindings:
+        $ref: "#/$defs/bindings"
+      description:
+        type: string
+    allOf:
+      - if:
+          properties:
+            owner:
+              const: source
+          required: [owner]
+        then:
+          required: [source]
+      - if:
+          properties:
+            owner:
+              enum: [script, client]
+          required: [owner]
+        then:
+          not:
+            required: [source]
+      - if:
+          properties:
+            owner:
+              const: client
+          required: [owner]
+        then:
+          properties:
+            access:
+              enum: [W, RW]
+      - if:
+          properties:
+            owner:
+              enum: [source, script]
+          required: [owner]
+        then:
+          properties:
+            access:
+              const: R
+      - if:
+          properties:
+            script_override:
+              const: true
+          required: [script_override]
+        then:
+          properties:
+            owner:
+              const: source
+          required: [owner]
+      - if:
+          properties:
+            script_writable:
+              const: true
+          required: [script_writable]
+        then:
+          properties:
+            owner:
+              const: client
+          required: [owner]
+
+  variable_override:
+    type: object
+    additionalProperties: false
+    description: >-
+      变量级部分覆盖。owner/access/source/script_* 的最终一致性在
+      device_type + device.overrides 合并后由语义校验器检查。
+    properties:
+      type:
+        type: string
+        enum: [bool, i16, u16, i32, u32, i64, u64, f32, f64, string, bytes, timestamp]
+      kind:
+        type: string
+        enum: [measurement, status, control, setpoint, configuration, diagnostic]
+      access:
+        type: string
+        enum: [R, W, RW]
+      owner:
+        type: string
+        enum: [source, script, client]
+      group:
+        type: string
+        pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+      unit:
+        type: string
+        minLength: 1
+      range:
+        $ref: "#/$defs/range"
+      precision:
+        type: integer
+        minimum: 0
+        maximum: 18
+      interval_ms:
+        type: integer
+        minimum: 10
+        maximum: 60000
+      enum:
+        type: object
+        additionalProperties:
+          type: string
+      default:
+        $ref: "#/$defs/scalar"
+      source:
+        $ref: "#/$defs/source"
+      script_override:
+        type: boolean
+      script_writable:
+        type: boolean
+      depends_on:
+        type: array
+        items:
+          $ref: "#/$defs/identifier"
+        uniqueItems: true
+      bindings:
+        $ref: "#/$defs/bindings"
+      description:
+        type: string
+
+  device_type:
+    type: object
+    additionalProperties: false
+    required: [variables]
+    properties:
+      description:
+        type: string
+      default_script:
+        $ref: "#/$defs/script_name"
+      variables:
+        type: array
+        minItems: 1
+        items:
+          $ref: "#/$defs/variable"
+      bindings:
+        $ref: "#/$defs/bindings"
+
+  device:
+    type: object
+    additionalProperties: false
+    required: [id, type]
+    properties:
+      id:
+        $ref: "#/$defs/identifier"
+      type:
+        $ref: "#/$defs/identifier"
+      name:
+        type: string
+      description:
+        type: string
+      location:
+        type: string
+      vendor:
+        type: string
+      model:
+        type: string
+      serial:
+        type: string
+      firmware:
+        type: string
+      script:
+        $ref: "#/$defs/script_name"
+      tick_ms:
+        type: integer
+        minimum: 10
+        maximum: 60000
+        description: 覆盖全局 simulation.tick_ms；也是 Lua on_tick 周期。
+      lua:
+        $ref: "#/$defs/lua_runtime"
+      params:
+        type: object
+        additionalProperties:
+          $ref: "#/$defs/scalar"
+      overrides:
+        type: object
+        description: >-
+          按变量 ID 覆盖类型定义。覆盖合并后再校验 owner/access/source、
+          类型、range 与协议绑定一致性。
+        propertyNames:
+          $ref: "#/$defs/identifier"
+        additionalProperties:
+          $ref: "#/$defs/variable_override"
+      bindings:
+        $ref: "#/$defs/bindings"
+
+  driver:
+    type: object
+    additionalProperties: false
+    required: [protocol]
+    properties:
+      protocol:
+        type: string
+        enum: [opcua, modbus, iec104, iec101, pmu, s7, eip, melsec, fins, dlms]
+      enabled:
+        type: boolean
+        default: true
+      bind:
+        type: string
+        minLength: 1
+        description: "host:port；写 \"off\" 关闭该实例。"
+      devices:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        uniqueItems: true
+        description: 显式允许列表；可含 \"*\"。
+      filter:
+        type: object
+        additionalProperties: false
+        properties:
+          types:
+            type: array
+            items:
+              $ref: "#/$defs/identifier"
+            uniqueItems: true
+          groups:
+            type: array
+            items:
+              type: string
+              minLength: 1
+            uniqueItems: true
+      options:
+        type: object
+        additionalProperties: true
+        description: 协议专属选项；M3 起按协议 schema 收紧。
+      description:
+        type: string
