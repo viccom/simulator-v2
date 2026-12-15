@@ -109,6 +109,44 @@ devices:
 - **未识别 TI 回 `COT 44|P/N`，非本实例映射的 CA 回 `COT 46|P/N`**（与 101 面同形态，D72）。
   其余负确认（只读点、未映射 IOA、类型不匹配、未定义 DCS|RCS）仍是 `COT 7|P/N`。
 
+### 2.3b OPC UA 端点安全（T6.11/D73）
+
+`drivers.<id>.options` 的 OPC UA 安全键（改动一律 `restart-required`）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `security_policies` | `[none]` | `none` / `basic128rsa15` / `basic256` / `basic256sha256`，可多条、按声明顺序展开成端点；禁止空列表与重复项 |
+| `anonymous` | `true` | 是否提供 anonymous 身份 token |
+| `users` | 无 | `[{username, password}]`，用户名不可重复 |
+| `certificate` / `private_key` | 无 | 必须成对给出且文件必须存在；缺省时服务端自动生成自签样例密钥对 |
+| `trust_client_certs` | `false` | 自动信任任意客户端证书，**仅测试/开发用** |
+
+规则（`simulator check` 阶段拒绝，不是启动后降级）：
+
+- `users` 与「只有 `none`」互斥——口令会在 NoSecurity 通道上明文过线（继承 v1 的 H4 门禁）。
+- `anonymous: false` 且 `users` 为空 → 没有任何可用身份，拒绝。
+- secured 策略一律 `SignAndEncrypt`（不提供「只签名」这种容易误配的模式）。
+
+```yaml
+drivers:
+  ua_secure:
+    protocol: opcua
+    bind: "0.0.0.0:4840"
+    devices: [tank2]
+    options:
+      security_policies: [basic256sha256]
+      anonymous: false
+      users:
+        - { username: simuser, password: change-me }   # 测试/开发占位，勿用于生产
+      trust_client_certs: true
+```
+
+同一协议可以开多个实例（各自的地址空间与身份），但**同一设备只能属于其中一个**
+（M4 的重叠规则按 protocol 面判定）。每个实例使用独立的 pki 目录（D74）。
+
+订阅：每个变量都注册了 read callback，async-opcua 会把它装成 monitored item 的
+采样源，因此 subscription/monitored item 直接读到活的模型，无需额外配置（D75）。
+
 ### 2.4 其他协议
 
 OPC UA 暴露所选设备的全部变量；PMU/S7/EIP/MELSEC/FINS/DLMS 的通道/映射表在

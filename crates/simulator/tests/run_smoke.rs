@@ -22,6 +22,27 @@ fn temp_dir() -> PathBuf {
     dir
 }
 
+/// A second OPC UA instance on its own dynamic port, exercising the secured
+/// endpoint matrix end to end under `simulator run` (T6.11 gate requirement):
+/// SignAndEncrypt + Basic256Sha256, anonymous off, one account. The plain
+/// `opcua_main` from the example keeps serving unsecured clients, which is what
+/// the rest of this smoke relies on.
+fn append_secured_opcua(config: &mut String) {
+    config.push_str(
+        r#"  opcua_secured:
+    protocol: opcua
+    bind: "127.0.0.1:0"
+    devices: [tank2]
+    options:
+      security_policies: [basic256sha256]
+      anonymous: false
+      users:
+        - { username: simuser, password: simd3v }
+      trust_client_certs: true
+"#,
+    );
+}
+
 fn write_project(dir: &Path) -> PathBuf {
     let example =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/plant.example.yaml");
@@ -30,6 +51,18 @@ fn write_project(dir: &Path) -> PathBuf {
     config = config.replace("bind: \"0.0.0.0:4840\"", "bind: \"127.0.0.1:0\"");
     config = config.replace("bind: \"127.0.0.1:28080\"", "bind: \"127.0.0.1:0\"");
     config = config.replace("bind: \"0.0.0.0:2404\"", "bind: \"127.0.0.1:0\"");
+    // The example lets opcua_main select every device; the smoke gives it
+    // tank1 only so the secured instance can own tank2 without overlapping
+    // the same device on the same protocol face (M4 rule).
+    let catch_all = "    devices: [\"*\"]";
+    let narrowed = "    devices: [tank1]";
+    let before = config.clone();
+    config = config.replace(catch_all, narrowed);
+    assert_ne!(
+        before, config,
+        "the example lost the catch-all opcua selection the smoke adjusts"
+    );
+    append_secured_opcua(&mut config);
     let path = dir.join("plant.yaml");
     fs::write(&path, config).unwrap();
     fs::copy(
@@ -394,6 +427,9 @@ struct Endpoints {
     #[cfg(feature = "modbus-rtu")]
     modbus_rtu: String,
     opcua: String,
+    /// A second OPC UA instance, configured with a secured endpoint, so the
+    /// smoke proves `simulator run` starts one, serves it and stops it.
+    opcua_secured: String,
     rest: String,
     iec104: String,
     #[cfg(feature = "pmu")]
@@ -421,6 +457,7 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
         #[cfg(feature = "modbus-rtu")]
         modbus_rtu: String::new(),
         opcua: String::new(),
+        opcua_secured: String::new(),
         rest: String::new(),
         iec104: String::new(),
         #[cfg(feature = "pmu")]
@@ -445,7 +482,16 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
             let protocol = line.split_whitespace().nth(1).unwrap_or_default();
             match protocol {
                 "modbus" => endpoints.modbus = endpoint.to_string(),
-                "opcua" => endpoints.opcua = endpoint.to_string(),
+                // The config carries two opcua instances (plain + secured) and
+                // the driver id in the third word tells them apart.
+                "opcua" => {
+                    let id = line.split_whitespace().nth(2).unwrap_or_default();
+                    if id == "opcua_secured" {
+                        endpoints.opcua_secured = endpoint.to_string();
+                    } else {
+                        endpoints.opcua = endpoint.to_string();
+                    }
+                }
                 "rest" => endpoints.rest = endpoint.to_string(),
                 "iec104" => endpoints.iec104 = endpoint.to_string(),
                 #[cfg(feature = "pmu")]
@@ -462,6 +508,9 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
             #[cfg(feature = "modbus-rtu")]
             if endpoints.modbus_rtu.is_empty() {
                 anyhow::bail!("ready without the rtu endpoint: {lines:?}");
+            }
+            if endpoints.opcua_secured.is_empty() {
+                anyhow::bail!("ready without the secured opcua endpoint: {lines:?}");
             }
             if endpoints.modbus.is_empty()
                 || endpoints.opcua.is_empty()
@@ -738,6 +787,77 @@ impl Iec104Master {
     }
 }
 
+/// Connect to the *secured* OPC UA instance: SignAndEncrypt on
+/// Basic256Sha256 with a username/password, which is the shape a production
+/// client negotiates. Its own pki directory keeps it from colliding with the
+/// unsecured client in the same process.
+async fn secured_opcua_connect(url: &str) -> (std::sync::Arc<opcua_client::Session>, u16) {
+    let mut client = ClientBuilder::new()
+        .application_name("simulator-v2-run-smoke-secured")
+        .application_uri("urn:simulator-v2:run-smoke-secured")
+        .product_uri("urn:simulator-v2:run-smoke-secured")
+        .create_sample_keypair(true)
+        .trust_server_certs(true)
+        .verify_server_certs(false)
+        .pki_dir(std::env::temp_dir().join(format!(
+            "simulator-v2-run-smoke-secured-pki-{}",
+            std::process::id()
+        )))
+        .client()
+        .expect("build secured OPC UA client");
+    let endpoint: EndpointDescription = (
+        url,
+        "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256",
+        MessageSecurityMode::SignAndEncrypt,
+        UserTokenPolicy::anonymous(),
+    )
+        .into();
+    let (session, event_loop) = client
+        .connect_to_matching_endpoint(endpoint, IdentityToken::new_user_name("simuser", "simd3v"))
+        .await
+        .expect("connect secured OPC UA");
+    let _handle = event_loop.spawn();
+    session.wait_for_connection().await;
+    let namespaces = session.read_namespace_array().await.expect("namespaces");
+    let ns = namespaces
+        .get_index("urn:simulator-v2:model")
+        .expect("simulator namespace");
+    (session, ns)
+}
+
+fn secured_read_id(ns: u16) -> ReadValueId {
+    ReadValueId {
+        node_id: NodeId::new(ns, "Devices/tank2/valve_cmd"),
+        attribute_id: AttributeId::Value as u32,
+        index_range: Default::default(),
+        data_encoding: Default::default(),
+    }
+}
+
+async fn read_secured_value(session: &opcua_client::Session, ns: u16) -> f32 {
+    let values = session
+        .read(&[secured_read_id(ns)], TimestampsToReturn::Both, 0.0)
+        .await
+        .expect("read tank2 value over the encrypted channel");
+    match values[0].value {
+        Some(Variant::Float(value)) => value,
+        ref other => panic!("unexpected secured OPC UA value: {other:?}"),
+    }
+}
+
+async fn write_secured_value(session: &opcua_client::Session, ns: u16, value: f32) {
+    let statuses = session
+        .write(&[WriteValue {
+            node_id: NodeId::new(ns, "Devices/tank2/valve_cmd"),
+            attribute_id: AttributeId::Value as u32,
+            index_range: Default::default(),
+            value: DataValue::new_now(Variant::Float(value)),
+        }])
+        .await
+        .expect("write tank2 value over the encrypted channel");
+    assert_eq!(statuses, vec![StatusCode::Good]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn simulator_run_smoke_covers_every_protocol_face() {
     let dir = temp_dir();
@@ -855,6 +975,7 @@ async fn simulator_run_smoke_covers_every_protocol_face() {
         ("modbus_gw1", cfg!(feature = "modbus")),
         ("modbus_rtu1", cfg!(feature = "modbus-rtu")),
         ("opcua_main", cfg!(feature = "opcua")),
+        ("opcua_secured", cfg!(feature = "opcua")),
         ("iec104_main", cfg!(feature = "iec104")),
         ("iec101_main", cfg!(feature = "iec101")),
         ("pmu_main", cfg!(feature = "pmu")),
@@ -914,6 +1035,30 @@ async fn simulator_run_smoke_covers_every_protocol_face() {
             "a REST write must read back over RTU"
         );
     }
+
+    // The secured instance has to do more than start: an encrypted session with
+    // credentials must read and write the same shared truth. Two OPC UA
+    // instances in one process also proves their certificate stores stay apart.
+    let (secured, secured_ns) =
+        secured_opcua_connect(&format!("opc.tcp://{}", endpoints.opcua_secured)).await;
+    write_secured_value(&secured, secured_ns, 61.5).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        (read_secured_value(&secured, secured_ns).await - 61.5).abs() < 0.01,
+        "an encrypted write must read back over the same session"
+    );
+    let (sec_status, sec_body) = http(
+        &endpoints.rest,
+        "GET",
+        "/api/v1/values/tank2/valve_cmd",
+        None,
+    );
+    assert_eq!(sec_status, 200, "{sec_body}");
+    let cross: serde_json::Value = serde_json::from_str(&sec_body).unwrap();
+    assert!(
+        (cross["value"].as_f64().unwrap() as f32 - 61.5).abs() < 0.01,
+        "a secured OPC UA write must be visible on REST: {sec_body}"
+    );
 
     let status = guard.stop();
     assert!(status.success(), "simulator shutdown status: {status:?}");

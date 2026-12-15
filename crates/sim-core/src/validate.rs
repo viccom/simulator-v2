@@ -4,6 +4,7 @@ use crate::config::*;
 use crate::error::{Error, Result, ValidationError};
 use crate::iec104_flow::Iec104Flow;
 use crate::model::{Model, VariableDef};
+use crate::opcua_security::OpcuaSecurity;
 use crate::transport::{parse_transport, validate_serial_bind, Transport};
 
 pub fn validate_plant_file(file: &PlantFile) -> Result<()> {
@@ -333,6 +334,12 @@ fn validate_drivers(model: &Model) -> Result<()> {
         // a legitimate 101 face.
         if driver.protocol == Protocol::Iec104 {
             Iec104Flow::from_options(&driver.options, &format!("{pointer}/options"))?;
+        }
+        // OPC UA endpoint security is validated the same way: username/password
+        // tokens over an unsecured endpoint would cross the wire in clear text,
+        // which must fail at check rather than become the server's behaviour.
+        if driver.protocol == Protocol::Opcua {
+            OpcuaSecurity::from_options(&driver.options, &format!("{pointer}/options"))?;
         }
         let devices = driver_device_set(model, driver_id, driver)?;
         let slot = by_face.entry((driver.protocol, transport)).or_default();

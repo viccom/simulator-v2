@@ -7,6 +7,8 @@
 
 use std::collections::BTreeSet;
 use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use opcua::crypto::SecurityPolicy;
@@ -17,7 +19,7 @@ use opcua::server::node_manager::memory::{
     SimpleNodeManagerImpl,
 };
 use opcua::server::node_manager::{NodeManagerBuilder, ServerContext};
-use opcua::server::{ServerBuilder, ServerHandle, ANONYMOUS_USER_TOKEN_ID};
+use opcua::server::{ServerBuilder, ServerHandle, ServerUserToken, ANONYMOUS_USER_TOKEN_ID};
 use opcua::types::{
     DataTypeId, DataValue as UaDataValue, DateTime, EUInformation, ExtensionObject, LocalizedText,
     MessageSecurityMode, NodeId, ObjectId, QualifiedName, Range, StatusCode, TimestampsToReturn,
@@ -27,6 +29,7 @@ use opcua::types::{
 use sim_core::config::{Access, Protocol};
 use sim_core::data::DataValue;
 use sim_core::model::{Model, VariableDef};
+use sim_core::opcua_security::{OpcuaSecurity, SecurityPolicyKind};
 use sim_core::quality::Quality;
 use sim_core::value::{DataType, Value};
 use sim_core::write::{WriteError, WriteSource};
@@ -51,9 +54,34 @@ pub struct OpcuaServer {
     selected: BTreeSet<String>,
     point_count: usize,
     model_version: u64,
+    /// Endpoint security for this instance: which policies to advertise and
+    /// which identities they accept.
+    security: OpcuaSecurity,
+    /// Distinguishes this instance's pki directory from other instances of the
+    /// same driver id in the same process (see [`Self::pki_dir`]).
+    instance: u64,
 }
 
+/// Sequence assigned to each bound OPC UA instance.
+static INSTANCE: AtomicU64 = AtomicU64::new(0);
+
 impl OpcuaServer {
+    /// The pki directory this instance keeps its own certificate in.
+    ///
+    /// Unique per bound instance, not just per driver id: two servers sharing a
+    /// directory race on `own/cert.der`, and a half-written certificate makes
+    /// async-opcua start the server with no keypair at all, which hangs every
+    /// encrypted handshake. One process legitimately holds several instances
+    /// (two `opcua` drivers, or a test suite), so the instance sequence is part
+    /// of the name.
+    fn pki_dir(&self) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "simulator-v2-pki-{}-{}-{instance}",
+            std::process::id(),
+            safe_name(&self.driver_id),
+            instance = self.instance
+        ))
+    }
     pub fn bind(model: &Model, driver_id: &str) -> anyhow::Result<Self> {
         let cfg = model
             .drivers
@@ -77,6 +105,12 @@ impl OpcuaServer {
             .filter_map(|id| model.devices.get(id))
             .map(|device| device.variables.len())
             .sum();
+        // `simulator check` already rejects a bad matrix; parsing again here
+        // keeps the driver usable when it is bound straight from a Model built
+        // in code, which every e2e harness does.
+        let security =
+            OpcuaSecurity::from_options(&cfg.options, &format!("/drivers/{driver_id}/options"))
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         Ok(Self {
             driver_id: driver_id.to_string(),
             configured_bind,
@@ -90,6 +124,8 @@ impl OpcuaServer {
             selected,
             point_count,
             model_version: model.model_version,
+            security,
+            instance: INSTANCE.fetch_add(1, Ordering::SeqCst),
         })
     }
 
@@ -116,32 +152,74 @@ impl OpcuaServer {
         };
         let endpoint_path = "/";
         let advertised_url = format!("opc.tcp://{advertise_host}:{actual_port}");
-        let pki_dir = std::env::temp_dir().join(format!(
-            "simulator-v2-pki-{}-{}",
-            std::process::id(),
-            safe_name(&self.driver_id)
-        ));
-        std::fs::create_dir_all(&pki_dir)?;
         let application_uri = format!("urn:simulator-v2:{}", safe_name(&self.driver_id));
-        let (server, handle) = ServerBuilder::new()
+        let pki_dir = self.pki_dir();
+        std::fs::create_dir_all(&pki_dir)?;
+
+        let mut builder = ServerBuilder::new()
             .application_name(format!("simulator-v2 {}", self.driver_id))
             .application_uri(application_uri)
             .product_uri("urn:simulator-v2")
             .pki_dir(pki_dir)
             .host(advertise_host.clone())
             .port(actual_port)
-            .with_node_manager(sim_node_manager(state, model, self.selected.clone()))
-            .create_sample_keypair(true)
-            .add_endpoint(
-                "none",
+            .with_node_manager(sim_node_manager(state, model, self.selected.clone()));
+
+        // An explicit pair wins; otherwise keep generating a self-signed sample
+        // so a development config needs no certificate management at all.
+        builder = match (&self.security.certificate, &self.security.private_key) {
+            (Some(cert), Some(key)) => builder
+                .create_sample_keypair(false)
+                .certificate_path(cert)
+                .private_key_path(key),
+            _ => builder.create_sample_keypair(true),
+        };
+        builder = builder.trust_client_certs(self.security.trust_client_certs);
+
+        // Every endpoint shares one identity-token list: anonymous (unless
+        // disabled) plus one username/password token per configured account.
+        let mut token_ids: Vec<String> = Vec::new();
+        if self.security.anonymous {
+            token_ids.push(ANONYMOUS_USER_TOKEN_ID.to_string());
+        }
+        for user in &self.security.users {
+            let id = format!("user_{}", safe_name(&user.username));
+            builder = builder.add_user_token(
+                &id,
+                ServerUserToken::user_pass(&user.username, &user.password),
+            );
+            token_ids.push(id);
+        }
+        let token_refs: Vec<&str> = token_ids.iter().map(String::as_str).collect();
+
+        // One endpoint per configured policy, in the order written. A secured
+        // policy always means SignAndEncrypt: sign-without-encrypt is not a mode
+        // anyone should end up with by accident on a simulator.
+        let mut default_endpoint = String::new();
+        for policy in &self.security.policies {
+            let id = policy.as_str().to_string();
+            builder = builder.add_endpoint(
+                id.clone(),
                 (
                     endpoint_path,
-                    SecurityPolicy::None,
-                    MessageSecurityMode::None,
-                    &[ANONYMOUS_USER_TOKEN_ID] as &[&str],
+                    to_library_policy(*policy),
+                    if policy.is_secured() {
+                        MessageSecurityMode::SignAndEncrypt
+                    } else {
+                        MessageSecurityMode::None
+                    },
+                    &token_refs as &[&str],
                 ),
-            )
-            .default_endpoint("none")
+            );
+            // First entry wins so `[none, ...]` keeps legacy clients unsecured
+            // while still advertising the secured endpoints.
+            if default_endpoint.is_empty() {
+                default_endpoint = id;
+            }
+        }
+
+        let (server, handle) = builder
+            .default_endpoint(default_endpoint)
             .discovery_urls(vec![format!("{advertised_url}{endpoint_path}")])
             .build()
             .map_err(|error| anyhow::anyhow!("build OPC UA server: {error}"))?;
@@ -252,6 +330,16 @@ impl ProtocolDriver for OpcuaServer {
         self.listener = Some(listener);
         self.driver_state = DriverState::Stopped;
         self.start(DriverCtx { state })
+    }
+}
+
+/// Map the plant-file policy name onto the library's own enum.
+fn to_library_policy(policy: SecurityPolicyKind) -> SecurityPolicy {
+    match policy {
+        SecurityPolicyKind::None => SecurityPolicy::None,
+        SecurityPolicyKind::Basic128Rsa15 => SecurityPolicy::Basic128Rsa15,
+        SecurityPolicyKind::Basic256 => SecurityPolicy::Basic256,
+        SecurityPolicyKind::Basic256Sha256 => SecurityPolicy::Basic256Sha256,
     }
 }
 

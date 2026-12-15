@@ -362,9 +362,30 @@ pub fn migrate(config: &Mapping, points: &Mapping) -> Result<Mapping, String> {
                 let host_port = endpoint.trim_start_matches("opc.tcp://").to_string();
                 let devices =
                     (opcua_points.len() != points_list.len()).then_some(opcua_points.clone());
+                let mut options = Mapping::new();
+                // v1 spells these keys the same way v2 does, except the
+                // certificate pair, which drops the `_path` suffix. Dropping the
+                // whole block would silently migrate a secured server onto
+                // none + anonymous, i.e. remove authentication it had.
+                // v1's max_sessions / max_subscriptions / max_monitored_items are
+                // deliberately NOT carried: the v2 driver enforces no such caps,
+                // so copying them would create options nothing reads.
+                copy_options(
+                    opcua,
+                    &["security_policies", "anonymous", "users"],
+                    &mut options,
+                );
+                for (from, to) in [
+                    ("certificate_path", "certificate"),
+                    ("private_key_path", "private_key"),
+                ] {
+                    if let Some(value) = opcua.get(Value::from(from)) {
+                        options.insert(Value::from(to), value.clone());
+                    }
+                }
                 drivers.insert(
                     Value::from("opcua_main"),
-                    driver_value("opcua", Some(host_port), Mapping::new(), devices),
+                    driver_value("opcua", Some(host_port), options, devices),
                 );
             }
         }

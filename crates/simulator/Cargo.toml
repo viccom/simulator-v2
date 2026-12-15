@@ -68,6 +68,11 @@ path = "tests/iec104_e2e.rs"
 required-features = ["iec104", "lua"]
 
 [[test]]
+name = "opcua_security_e2e"
+path = "tests/opcua_security_e2e.rs"
+required-features = ["opcua", "lua"]
+
+[[test]]
 name = "iec104_flow"
 path = "tests/iec104_flow.rs"
 required-features = ["iec104"]

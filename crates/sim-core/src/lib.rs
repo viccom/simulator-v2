@@ -10,6 +10,7 @@ pub mod iec104_flow;
 pub mod iec104_map;
 pub mod modbus_map;
 pub mod model;
+pub mod opcua_security;
 pub mod quality;
 pub mod runtime;
 pub mod scheduler;

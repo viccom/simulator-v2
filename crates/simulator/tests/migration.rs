@@ -334,3 +334,79 @@ points:
     assert_eq!(flow.t1, std::time::Duration::from_secs(8));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A secured v1 OPC UA server must not migrate into an anonymous, unencrypted
+/// one: the policy list, the anonymous flag and the accounts carry over (with
+/// v1's `_path` suffixes renamed), while v1-only session caps are dropped rather
+/// than turned into options v2 never reads.
+#[test]
+fn opcua_security_carries_over_without_downgrading() {
+    let config = r#"
+modbus:
+  bind: "off"
+iec104:
+  bind: "off"
+update_ms: 100
+opcua:
+  endpoint: "opc.tcp://127.0.0.1:4840"
+  anonymous: false
+  users:
+    - { username: admin, password: secret }
+  security_policies: [none, basic256sha256]
+  max_sessions: 12
+"#;
+    let points = r#"
+points:
+  - name: temp
+    data_type: f32
+    source: { constant: { value: 21.5 } }
+"#;
+    let yaml = simulator::migrate::migrate_str(config, points).unwrap();
+    let plant: Value = serde_yaml::from_str(&yaml).unwrap();
+    let options = plant
+        .get("drivers")
+        .and_then(|d| d.get("opcua_main"))
+        .and_then(|d| d.get("options"))
+        .and_then(Value::as_mapping)
+        .expect("migrated opcua options");
+    assert_eq!(
+        options.get("security_policies").and_then(Value::as_str),
+        None,
+        "security_policies must survive as a list, not be flattened to a string"
+    );
+    let policies = options
+        .get("security_policies")
+        .and_then(Value::as_sequence)
+        .expect("security_policies list");
+    let names: Vec<&str> = policies.iter().filter_map(Value::as_str).collect();
+    assert_eq!(names, vec!["none", "basic256sha256"]);
+    assert_eq!(
+        options.get("anonymous").and_then(Value::as_bool),
+        Some(false)
+    );
+    let users = options
+        .get("users")
+        .and_then(Value::as_sequence)
+        .expect("users list");
+    assert_eq!(users.len(), 1);
+    assert_eq!(
+        users[0].get("username").and_then(Value::as_str),
+        Some("admin")
+    );
+    assert_eq!(
+        users[0].get("password").and_then(Value::as_str),
+        Some("secret")
+    );
+    assert!(
+        options.get("max_sessions").is_none(),
+        "v1-only caps must not become unread v2 options"
+    );
+
+    // The migrated file must load: v2 validates this matrix at check time, so a
+    // wrong spelling here would surface as a rejection rather than silence.
+    let dir = temp_dir("opcua-sec");
+    let path = dir.join("plant.yaml");
+    std::fs::write(&path, &yaml).unwrap();
+    sim_core::model::Model::load(&path).expect("migrated opcua security must load");
+    let _ = std::fs::remove_dir_all(dir);
+}

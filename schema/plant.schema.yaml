@@ -772,6 +772,9 @@ $defs:
         additionalProperties: true
         description: >-
           协议专属选项（开放对象，取值由 sim-core 语义校验强制）。
+          OPC UA 另有 security_policies / anonymous / users / certificate /
+          private_key / trust_client_certs（见 docs/config-reference.md §2.3b
+          与 decisions.md D73；users 与只有 none 的组合会被 check 拒绝）。
           IEC104/IEC101 另有链路监督键 t1_ms/t2_ms/t3_ms/k/w
           （默认 15000/10000/20000/12/8；校验 t2<t1<t3、k>=1、w<=floor(2k/3)，
           见 docs/config-reference.md §2.3 与 decisions.md D69）。

@@ -71,6 +71,6 @@ m6a-e2e:
     cargo test -j 2 -p simulator --test iec104_flow
     cargo test -j 2 -p simulator --test iec104_e2e
     cargo test -j 2 -p simulator --test iec104_third_party
-    # T6.11 adds: cargo test -j 2 -p simulator --features full --test opcua_security_e2e
+    cargo test -j 2 -p simulator --test opcua_security_e2e
 
 gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e feature-matrix
