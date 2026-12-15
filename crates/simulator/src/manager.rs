@@ -418,6 +418,8 @@ pub fn available_features() -> Vec<&'static str> {
         "iec101",
         #[cfg(feature = "pmu")]
         "pmu",
+        #[cfg(feature = "s7")]
+        "s7",
         #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
         "modbus-rtu",
         #[cfg(feature = "opcua")]

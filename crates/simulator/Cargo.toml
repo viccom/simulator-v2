@@ -18,6 +18,8 @@ axum = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-stream = { workspace = true, optional = true }
 serialport = { workspace = true, optional = true }
+snap7-server = { workspace = true, optional = true }
+snap7-client = { workspace = true, optional = true }
 
 [lib]
 path = "src/lib.rs"
@@ -89,6 +91,11 @@ path = "tests/pmu_e2e.rs"
 required-features = ["pmu"]
 
 [[test]]
+name = "s7_e2e"
+path = "tests/s7_e2e.rs"
+required-features = ["s7"]
+
+[[test]]
 name = "opcua_e2e"
 path = "tests/opcua_e2e.rs"
 required-features = ["opcua", "lua"]
@@ -111,7 +118,7 @@ modbus-rtu = ["modbus", "dep:serialport"]
 iec104 = []
 iec101 = ["dep:serialport"]
 pmu = []
-s7 = []
+s7 = ["dep:snap7-server", "dep:snap7-client"]
 eip = []
 melsec = []
 fins = []

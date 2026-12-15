@@ -12,12 +12,16 @@ pub mod iec101;
 #[cfg(feature = "iec104")]
 pub mod iec104;
 pub mod manager;
+#[cfg(feature = "s7")]
+pub mod plc_common;
 #[cfg(feature = "pmu")]
 pub mod pmu;
 pub mod registry;
 #[cfg(feature = "rest")]
 pub mod rest;
 pub mod runner;
+#[cfg(feature = "s7")]
+pub mod s7;
 #[cfg(any(feature = "iec101", all(feature = "modbus", feature = "modbus-rtu")))]
 pub mod serial;
 pub mod simulation;
