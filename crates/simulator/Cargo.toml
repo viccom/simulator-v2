@@ -174,3 +174,13 @@ dlms-cosem-kit = { workspace = true, features = ["client"] }
 async-opcua-client = "0.19"
 async-opcua-types = "0.19"
 iec104sim-core = { path = "../../../IEC60870-5-104-Simulator/crates/iec104sim-core" }
+
+[[test]]
+name = "migration"
+path = "tests/migration.rs"
+required-features = []
+
+[[test]]
+name = "differential"
+path = "tests/differential.rs"
+required-features = []

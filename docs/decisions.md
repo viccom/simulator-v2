@@ -85,6 +85,8 @@
 | D56 | Modbus 是**协议族**：`drivers.{id}.options.transport: tcp \| rtu`（缺省 `tcp`）；`rtu` 时 `bind` 是串口路径而非 `host:port`，串口参数（`baud`/`data_bits`/`stop_bits`/`parity`）放 `options` 并在 `simulator check` 阶段校验；驱动重叠判定改为按 `(protocol, transport)` 分组 | v1 允许 TCP 与 RTU 同时服务同一份点表，而 `validate_drivers` 原先只按 `Protocol` 分组，会把这种共存误判为重叠拒绝。同 transport 内仍拒绝重叠，保持「一个协议面只有一个 owner」不变量。 |
 | D57 | RTU 复用 v2 自研的 Modbus **PDU 处理器**（FC 1/2/3/4/5/6/15/16 已按 `&pdu` 入参 / 返回 response PDU 实现），只在外面加 RTU 成帧与 CRC16；串口用 `serialport 4.9`（MPL-2.0，v1 同源同用途），置于 `modbus-rtu` feature，**不进 default**，只进 `full` | v47 已经为了「写回语义 + 异常码可控」自研 TCP 帧层而不引 `rmodbus`；若 RTU 改走 rmodbus，同一套写回/异常映射要维护两份真值。TCP 与 RTU 共用 PDU 层正是「一份点表、两个面」的最小实现。`GET /api/v1/features` 编入时增加 `modbus-rtu`，未编入时 `transport: rtu` 明确 `Unsupported`（延续 D49）。 |
 | D58 | RTU 从站寻址：只对出现在该驱动实例 `ModbusMap` 里的 unit_id 应答，不支持广播地址 0；帧边界用「按功能码定长探测 + 50 ms 读超时」，不用严格 3.5 字符静默间隔 | v1 的 RTU 同样只有单 `default_unit_id` 且无广播；v2 的 map 是按驱动实例的多 unit 表，直接拿 map 的 unit 集合作为应答条件，保持「一个驱动实例一套地址空间」不变量。pty 环回上 3.5t 计时不可靠（虚拟串口不遵守波特率线速），长度探测 + 读超时与 v1 行为一致且可自动化测试。 |
+| D59 | 串口协议（IEC101、Modbus RTU）的 `transport` 由协议缺省决定：缺省/`serial` 即串口；在 IEC101 上写 `transport: tcp` 明确拒绝。TCP-only 协议（OPC UA/104/PMU/S7/EIP/MELSEC/FINS/DLMS）写 `transport: rtu` 同样拒绝 | 复用 `sim_core::transport::parse_transport` 作为唯一判定点，避免每个驱动各写一份「这个协议能不能走串口」的分支；101 的 FT1.2 只有串口语义，接受 `transport: tcp` 会造出一个不存在的面。 |
+| D60 | v1 迁移策略：每个 v1 point 变成一个 v2 device（类型同名），因为 v2 的 bindings 在类型级、共享类型会让所有设备投影同一组地址；无 source 的 point 一律 `owner: client`/`RW`（v1「无源点保留客户端最后写入值」）；v1 协议段缺省按 v1 自己的 default 补齐（Modbus 502、104 2404、REST 8080；OPC UA/101/PMU/PLC 面 opt-in） | 这是在不引入 v2 新语义的前提下能保持「地址/IOA/写权限/协议面」逐点对齐的最小映射。逐 point 建类型会产生较多类型，但迁移是一次性工具输出，可读性与可回滚性优先；后续若需要人工合并类型，可再编辑 `device_types`。 |
 
 ## 6. 新歧义的默认裁决顺序
 

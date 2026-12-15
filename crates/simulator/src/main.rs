@@ -14,10 +14,17 @@ fn main() -> ExitCode {
 
 fn run(args: Vec<String>) -> anyhow::Result<()> {
     let Some(command) = args.first().map(String::as_str) else {
-        anyhow::bail!("usage: simulator <check|run> <plant.yaml> [--print-model]");
+        anyhow::bail!(
+            "usage: simulator <check|run> <plant.yaml> [--print-model]\n       simulator migrate <v1-config.yaml> [v1-points.yaml] [--out plant.yaml]"
+        );
     };
+    if command == "migrate" {
+        return migrate_command(&args[1..]);
+    }
     let Some(path) = args.get(1) else {
-        anyhow::bail!("usage: simulator <check|run> <plant.yaml> [--print-model]");
+        anyhow::bail!(
+            "usage: simulator <check|run> <plant.yaml> [--print-model]\n       simulator migrate <v1-config.yaml> [v1-points.yaml] [--out plant.yaml]"
+        );
     };
     let model = Model::load(path)?;
     #[cfg(feature = "lua")]
@@ -48,7 +55,53 @@ fn run(args: Vec<String>) -> anyhow::Result<()> {
             }
         }
         "run" => simulator::runner::run_plant(path)?,
-        other => anyhow::bail!("unknown command {other:?}; expected check or run"),
+        other => anyhow::bail!("unknown command {other:?}; expected check, run or migrate"),
+    }
+    Ok(())
+}
+
+/// `simulator migrate`: rewrite a v1 config/points pair into one v2 plant.
+///
+/// The points path is optional: when omitted, the v1 config's `points_file`
+/// is resolved relative to the config file (the normal v1 layout).
+fn migrate_command(args: &[String]) -> anyhow::Result<()> {
+    let Some(config_path) = args.first() else {
+        anyhow::bail!(
+            "usage: simulator migrate <v1-config.yaml> [v1-points.yaml] [--out plant.yaml]"
+        );
+    };
+    let config_text = std::fs::read_to_string(config_path)
+        .map_err(|error| anyhow::anyhow!("read {config_path}: {error}"))?;
+    let config: serde_yaml::Value = serde_yaml::from_str(&config_text)
+        .map_err(|error| anyhow::anyhow!("parse {config_path}: {error}"))?;
+    let points_arg = args.get(1).filter(|arg| !arg.starts_with("--"));
+    let points_path = match points_arg {
+        Some(path) => std::path::PathBuf::from(path),
+        None => {
+            let points_file = config
+                .get("points_file")
+                .and_then(serde_yaml::Value::as_str)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("no points file given and {config_path} has no points_file")
+                })?;
+            std::path::Path::new(config_path)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join(points_file)
+        }
+    };
+    let points_text = std::fs::read_to_string(&points_path)
+        .map_err(|error| anyhow::anyhow!("read {}: {error}", points_path.display()))?;
+    let yaml = simulator::migrate::migrate_str(&config_text, &points_text)
+        .map_err(|error| anyhow::anyhow!("migrate: {error}"))?;
+    if let Some(index) = args.iter().position(|arg| arg == "--out") {
+        let Some(out) = args.get(index + 1) else {
+            anyhow::bail!("--out requires a path");
+        };
+        std::fs::write(out, &yaml).map_err(|error| anyhow::anyhow!("write {out}: {error}"))?;
+        eprintln!("wrote {out}");
+    } else {
+        print!("{yaml}");
     }
     Ok(())
 }

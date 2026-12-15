@@ -471,3 +471,46 @@ REST 写 44 → RTU 读回），并断言退出码 0：
 - RTU 的 3.5 字符静默间隔在 pty 上不可靠（虚拟串口不遵守波特率线速），因此帧边界用「按功能码定长探测 + 50 ms 读超时」（D58）。真机上若出现粘帧/半帧，需要换回间隔计时，这一条只在 pty 上验证过。
 - `PmuSim` 未在本工作区：`SIM_PMUSIM_DIR` 未设置时 PMU 互操作 e2e SKIP。
 - M4 的示例使用非特权端口 `1502/4840/2404/28080`；协议 e2e 仍全部动态端口。
+
+### 2026-12-15 / M5 / T5.9 v1 migration + differential
+
+真实 v1 100 点 fixture（只读引用 `../simulator/configs/config-100.yaml` + `points-100.yaml`）：
+
+    cargo test -j 2 -p simulator --test migration
+    -> real_v1_fixture_migrates_and_keeps_every_mapping ... ok
+    -> opt_in_sections_become_driver_options_with_rewritten_refs ... ok
+    -> test result: ok. 2 passed
+
+覆盖：100 个 point → 100 个 device；50 个 Modbus kind/address、20 个 IEC104 IOA、
+显式 `asdu_type`、16 个 PMU 通道引用（`device.variable`）、脚本源、`interval_ms`
+逐点保留；无源点成 `owner: client`/`RW`（v1 客户端最后写入语义，D60）；
+S7/MELSEC/FINS/EIP/DLMS/RTU opt-in 段的 `point:` 引用改写为 `device.variable`。
+
+差分（v1 无 lib target，首拍值按 v1 `src/model.rs` 源码语义钉死）：
+
+    cargo test -j 2 -p simulator --test differential
+    -> source_values_match_v1_first_tick ... ok
+    -> mapping_projection_matches_v1_point_table ... ok
+    -> whitelist_documents_every_known_difference ... ok
+    -> per_point_opcua_off_becomes_a_device_filter ... ok
+    -> test result: ok. 4 passed
+
+钉值样例：`freq_hz=50.02`、`mb_h06=123456`、`mb_h10=25.0`、`mb_i04=-123`、
+`mb_i08=-45678`、ramp 首拍 `-495000`/`-999`、step 首拍 `false`、sine 首拍 `220.0`、
+`script 311*cos(t*pi)` 首拍 `311.0`。差异白名单：`update_ms→tick_ms`、random
+（v1 thread_rng vs v2 种子流）、104 timing、OPC UA URL/auth、101 dormant。
+
+差分同时暴露并修复真实缺陷：v2 `source.expr` 原先缺 v1 的 `sin/cos/tan/sqrt/abs/ln/exp/
+floor/ceil/min/max/pow` 与 `pi/e`，而架构文档承诺兼容 v1；`sim-core` 现用 `ExprContext`
+补齐，新增 `expr_context_supports_v1_math_functions_and_constants` 单测。
+
+CLI：
+
+    cargo test -j 2 -p simulator --test cli_check
+    -> migrate_rewrites_a_v1_pair_into_a_loadable_plant ... ok
+    -> test result: ok. 3 passed
+
+`simulator migrate config.yaml [points.yaml] [--out plant.yaml]` 可从 v1 配置的
+`points_file` 自动定位点表；无 `--out` 时输出到 stdout。
+
+结论：pass。

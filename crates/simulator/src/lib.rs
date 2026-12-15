@@ -20,6 +20,7 @@ pub mod iec104;
 pub mod manager;
 #[cfg(feature = "melsec")]
 pub mod melsec;
+pub mod migrate;
 #[cfg(any(feature = "s7", feature = "eip"))]
 pub mod plc_common;
 #[cfg(feature = "pmu")]

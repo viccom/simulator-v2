@@ -367,6 +367,17 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - 测试：迁移示例；v1/v2 值/地址/读写一致；差异白名单。
 - 验收：`cargo test -j 2 -p simulator --test migration differential`。
 
+#### T5.9 完成记录（2026-12-15）
+
+- 落地：`crates/simulator/src/migrate.rs`（纯函数 `migrate`/`migrate_str`）、`simulator migrate` CLI、
+  `tests/migration.rs`、`tests/differential.rs`、`sim-core` 的 `expr` 上下文补齐 v1 数学函数/常量。
+- 覆盖：真实 v1 `config-100.yaml` + `points-100.yaml`（100 点）迁移后可加载；50 个 Modbus 映射、
+  20 个 104 IOA、显式 TI、16 个 PMU 通道引用、脚本源全部对齐；opt-in 段（S7/MELSEC/FINS/EIP/DLMS/RTU）
+  的 point 引用改写为 `device.variable`；无源点保留客户端可写。
+- 差分：常量/step/sine/ramp/expr 在首拍与 v1 源码语义逐值一致；差异白名单见 `tests/differential.rs`
+  （`update_ms→tick_ms`、random 的 v1 thread_rng vs v2 种子流、104 timing、OPC UA URL/auth、101 dormant）。
+- 门禁：`cargo test -j 2 -p simulator --test migration --test differential` 6 例通过。
+
 ### T5.10 Device type library + examples + docs
 
 - 文件：`types/water_meter/`、`types/gas_meter/`、`types/power_meter/`、`types/env_sensor/`、`types/pressure/`、`types/pump/`、`types/valve/`、`types/tank/`；`docs/config-reference.md`

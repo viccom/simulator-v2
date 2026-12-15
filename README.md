@@ -43,6 +43,23 @@ cargo run -j 2 -p simulator --features modbus-rtu -- run <your-plant.yaml>
 socat -d -d pty,raw,echo=0,link=/tmp/slave pty,raw,echo=0,link=/tmp/master
 ```
 
+## 从 v1 迁移
+
+v1 的 `config.yaml` + `points.yaml` 可以一次性转成 v2 的单一 `plant.yaml`：
+
+```bash
+cargo run -j 2 -p simulator -- migrate ../simulator/configs/config-100.yaml \
+    ../simulator/configs/points-100.yaml --out /tmp/plant.yaml
+# 省略 points 路径时，自动读取 config 里的 points_file（相对 config 所在目录）
+cargo run -j 2 -p simulator -- migrate ../simulator/configs/config-100.yaml
+```
+
+迁移规则（D60）：每个 v1 point 变成一个 device；Modbus kind/address/byte_order、
+IEC104/101 IOA、PMU 通道引用、`interval_ms`、`source.script.expr → source.expr`
+逐点保留；协议段的缺省端口按 v1 补齐（Modbus 502、104 2404、REST 8080）。
+无 source 的点按 v1 语义成为客户端可写（`owner: client`/`RW`）。
+随机源的值流不追求逐值一致（v1 用 thread_rng，v2 用种子流）。
+
 ## 快速校验
 
 ```bash

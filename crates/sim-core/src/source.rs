@@ -1,5 +1,3 @@
-use evalexpr::ContextWithMutableVariables;
-
 use crate::config::SourceCfg;
 use crate::error::{Error, Result, ValidationError};
 use crate::seed::Rng;
@@ -242,19 +240,7 @@ impl CompiledSource {
                 warned,
                 data_type,
             } => {
-                let mut context = evalexpr::HashMapContext::new();
-                if context
-                    .set_value("t".into(), evalexpr::Value::Float(t))
-                    .is_err()
-                {
-                    return None;
-                }
-                if context
-                    .set_value("iteration".into(), evalexpr::Value::Int(*iter as i64))
-                    .is_err()
-                {
-                    return None;
-                }
+                let context = ExprContext::new(t, *iter);
                 match node.eval_number_with_context(&context) {
                     Ok(value) if value.is_finite() => {
                         *iter += 1;
@@ -277,6 +263,82 @@ impl CompiledSource {
                 }
             }
         }
+    }
+}
+
+/// v1-compatible expression context: `t`, `iteration`, `pi`, `e` plus the
+/// math functions v1's `ScriptContext` exposed. Keeping this in sim-core
+/// (not Lua) is what makes the documented `source.expr: "sin(t) + 1"` shape
+/// work for migrated point tables.
+struct ExprContext {
+    t: evalexpr::Value,
+    iteration: evalexpr::Value,
+}
+
+impl ExprContext {
+    fn new(t: f64, iteration: u64) -> Self {
+        Self {
+            t: evalexpr::Value::Float(t),
+            iteration: evalexpr::Value::Float(iteration as f64),
+        }
+    }
+}
+
+const EXPR_PI: evalexpr::Value = evalexpr::Value::Float(std::f64::consts::PI);
+const EXPR_E: evalexpr::Value = evalexpr::Value::Float(std::f64::consts::E);
+
+impl evalexpr::Context for ExprContext {
+    fn get_value(&self, identifier: &str) -> Option<&evalexpr::Value> {
+        match identifier {
+            "t" => Some(&self.t),
+            "iteration" => Some(&self.iteration),
+            "pi" => Some(&EXPR_PI),
+            "e" => Some(&EXPR_E),
+            _ => None,
+        }
+    }
+
+    fn call_function(
+        &self,
+        identifier: &str,
+        args: &evalexpr::Value,
+    ) -> std::result::Result<evalexpr::Value, evalexpr::EvalexprError> {
+        let unary = |f: fn(f64) -> f64| Ok(evalexpr::Value::Float(f(args.as_number()?)));
+        let binary = |f: fn(f64, f64) -> f64| {
+            let tuple = args.as_fixed_len_tuple(2)?;
+            Ok(evalexpr::Value::Float(f(
+                tuple[0].as_number()?,
+                tuple[1].as_number()?,
+            )))
+        };
+        match identifier {
+            "sin" => unary(f64::sin),
+            "cos" => unary(f64::cos),
+            "tan" => unary(f64::tan),
+            "sqrt" => unary(f64::sqrt),
+            "abs" => unary(f64::abs),
+            "ln" => unary(f64::ln),
+            "exp" => unary(f64::exp),
+            "floor" => unary(f64::floor),
+            "ceil" => unary(f64::ceil),
+            "min" => binary(f64::min),
+            "max" => binary(f64::max),
+            "pow" => binary(f64::powf),
+            _ => Err(evalexpr::EvalexprError::FunctionIdentifierNotFound(
+                identifier.to_string(),
+            )),
+        }
+    }
+
+    fn are_builtin_functions_disabled(&self) -> bool {
+        false
+    }
+
+    fn set_builtin_functions_disabled(
+        &mut self,
+        _disabled: bool,
+    ) -> std::result::Result<(), evalexpr::EvalexprError> {
+        Err(evalexpr::EvalexprError::BuiltinFunctionsCannotBeDisabled)
     }
 }
 
@@ -409,5 +471,22 @@ mod tests {
         let mut compiled = CompiledSource::compile(&cfg, DataType::F64, 1, "/source").unwrap();
         assert_eq!(compiled.tick(2.0), Some(Value::Float(2.0)));
         assert_eq!(compiled.tick(3.0), Some(Value::Float(4.0)));
+    }
+
+    #[test]
+    fn expr_context_supports_v1_math_functions_and_constants() {
+        let cfg = source(SourceCfg {
+            expr: Some(ExprSrc {
+                expr: "50 + 50 * sin(t / 15) + pi - pi + max(0, e - e)".to_string(),
+            }),
+            ..Default::default()
+        });
+        let mut compiled = CompiledSource::compile(&cfg, DataType::F64, 1, "/source").unwrap();
+        assert_eq!(compiled.tick(0.0), Some(Value::Float(50.0)));
+        let expected = 50.0 + 50.0 * (1.0f64 / 15.0).sin();
+        match compiled.tick(1.0) {
+            Some(Value::Float(value)) => assert!((value - expected).abs() < 1e-9),
+            other => panic!("unexpected tick value {other:?}"),
+        }
     }
 }

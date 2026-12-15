@@ -83,3 +83,61 @@ devices:
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn migrate_rewrites_a_v1_pair_into_a_loadable_plant() {
+    let dir = std::env::temp_dir().join(format!("simulator-v2-cli-migrate-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.yaml"),
+        r#"
+modbus: { bind: "off" }
+opcua: { endpoint: "off" }
+iec104: { bind: "off" }
+rest: { bind: "off" }
+points_file: points.yaml
+update_ms: 100
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("points.yaml"),
+        r#"
+points:
+  - name: temp
+    kind: holding_register
+    address: 7
+    data_type: f32
+    source: { constant: { value: 21.5 } }
+"#,
+    )
+    .unwrap();
+    let out = dir.join("plant.yaml");
+    let output = Command::new(env!("CARGO_BIN_EXE_simulator"))
+        .args([
+            "migrate",
+            dir.join("config.yaml").to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let yaml = fs::read_to_string(&out).unwrap();
+    assert!(yaml.contains("modbus"), "{yaml}");
+    let checked = Command::new(env!("CARGO_BIN_EXE_simulator"))
+        .args(["check", out.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let _ = fs::remove_dir_all(dir);
+}
