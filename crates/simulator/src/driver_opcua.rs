@@ -68,13 +68,17 @@ static INSTANCE: AtomicU64 = AtomicU64::new(0);
 impl OpcuaServer {
     /// The pki directory this instance keeps its own certificate in.
     ///
+    /// Public because a test that supplies its own certificate pair has to find the
+    /// generated one to copy, and guessing it from the driver id would collide with
+    /// every other instance in the process (the bug D74 was about).
+    ///
     /// Unique per bound instance, not just per driver id: two servers sharing a
     /// directory race on `own/cert.der`, and a half-written certificate makes
     /// async-opcua start the server with no keypair at all, which hangs every
     /// encrypted handshake. One process legitimately holds several instances
     /// (two `opcua` drivers, or a test suite), so the instance sequence is part
     /// of the name.
-    fn pki_dir(&self) -> PathBuf {
+    pub fn pki_dir(&self) -> PathBuf {
         std::env::temp_dir().join(format!(
             "simulator-v2-pki-{}-{}-{instance}",
             std::process::id(),

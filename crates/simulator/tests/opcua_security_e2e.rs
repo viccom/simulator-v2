@@ -121,6 +121,20 @@ impl Harness {
     }
 }
 
+impl Harness {
+    /// The `own/cert.der` + `private/private.pem` this instance generated.
+    ///
+    /// Found by scanning this process's pki directories rather than by
+    /// reconstructing the name, so the test does not have to mirror the driver's
+    /// instance-numbering scheme (which is exactly what D74 changed).
+    fn own_keypair(&self) -> Option<(PathBuf, PathBuf)> {
+        let pki = self.server.pki_dir();
+        let cert = pki.join("own").join("cert.der");
+        let key = pki.join("private").join("private.pem");
+        (cert.exists() && key.exists()).then_some((cert, key))
+    }
+}
+
 impl Drop for Harness {
     fn drop(&mut self) {
         let _ = self.server.stop();
@@ -656,6 +670,89 @@ async fn subscriptions_stream_model_changes_without_polling() {
         .await
         .expect("delete_subscriptions");
     handle.abort();
+}
+
+/// An explicitly configured certificate pair must actually be the certificate
+/// the server hands out — otherwise the option is only existence-checked and then
+/// ignored. Compared black box: start one instance with the generated sample
+/// pair, copy the files it wrote, start a second instance configured to use
+/// them, and require both to advertise the same certificate bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configured_certificate_is_the_one_advertised() {
+    let secured = "security_policies: [basic256sha256], anonymous: false, \
+         users: [{ username: admin, password: secret }], trust_client_certs: true";
+    let seed = Harness::new("certseed", secured);
+    let advertised_seed = first_certificate(&seed).await;
+    assert!(
+        !advertised_seed.is_empty(),
+        "the sample-keypair server must advertise a certificate"
+    );
+
+    // Adopt the seed instance's own generated pair through the explicit options.
+    let source = seed
+        .own_keypair()
+        .expect("the seed instance must leave its generated pair on disk");
+    let dir = temp_dir("certadopt");
+    let cert = dir.join("adopted-cert.der");
+    let key = dir.join("adopted-key.pem");
+    fs::copy(&source.0, &cert).expect("copy certificate");
+    fs::copy(&source.1, &key).expect("copy private key");
+
+    let options = format!(
+        "{secured}, certificate: \"{}\", private_key: \"{}\"",
+        cert.display(),
+        key.display()
+    );
+    let adopted = Harness::new("certadopt", &options);
+    let advertised_adopted = first_certificate(&adopted).await;
+    assert_eq!(
+        advertised_adopted, advertised_seed,
+        "the server advertised a certificate other than the configured pair"
+    );
+
+    // And the adopted instance still serves encrypted sessions end to end.
+    let mut good = client("certadopt");
+    let (session, handle) = open(
+        &mut good,
+        endpoint(
+            &adopted.url,
+            SHA256_URI,
+            MessageSecurityMode::SignAndEncrypt,
+        ),
+        IdentityToken::new_user_name("admin", "secret"),
+    )
+    .await;
+    let ns = namespace(&session).await;
+    let values = session
+        .read(
+            &[read_value(NodeId::new(ns, "Devices/dev1/level"))],
+            TimestampsToReturn::Both,
+            0.0,
+        )
+        .await
+        .expect("read over the configured-certificate channel");
+    assert!(
+        matches!(&values[0].value, Some(Variant::Float(v)) if (*v - 3.5).abs() < 0.001),
+        "configured certificate must still serve the model: {:?}",
+        values[0]
+    );
+    handle.abort();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The certificate the server advertises on its first secured endpoint, as base64
+/// (async-opcua's `ByteString` exposes no byte slice, but encodes identically).
+async fn first_certificate(harness: &Harness) -> String {
+    let disco = client("cert-read");
+    let endpoints = disco
+        .get_server_endpoints_from_url(harness.url.as_str())
+        .await
+        .expect("GetEndpoints");
+    let entry = endpoints
+        .iter()
+        .find(|entry| entry.security_policy_uri.as_ref() == SHA256_URI)
+        .expect("a Basic256Sha256 endpoint must be advertised");
+    entry.server_certificate.as_base64()
 }
 
 /// The unsafe or malformed combinations must fail `simulator check`, not start.

@@ -273,23 +273,23 @@ async fn k_window_stops_at_k_and_t1_cuts_a_silent_master() {
         "slave sent {} I-frames with k=2 and no acknowledgement",
         received.len()
     );
-    // ActCon plus the first data frame: the stream is cut mid-way, which an
-    // ungated server would never do (it owes 6 I-frames for 4 points).
+    // What is deterministic here is the *count*, not which frames won the race:
+    // the slave pushes its points once after STARTDT and those pushes compete for
+    // the same k window as the interrogation answer, so which of them is first on
+    // the wire depends on scheduling. An ungated slave would have sent all 6 GI
+    // frames plus the pushes with no acknowledgement ever arriving.
     let echoes: Vec<_> = received
         .iter()
         .filter_map(|frame| asdu::peel(frame).ok())
         .collect();
-    assert_eq!(echoes[0].ti, asdu::TI_C_IC, "ActCon goes out first");
-    assert!(
-        echoes
-            .iter()
-            .any(|peeled| peeled.cot == asdu::COT_INTERROGATED),
-        "the window must open for real GI data, not just the echo"
-    );
     assert!(
         !echoes.iter().any(|peeled| peeled.cot == asdu::COT_ACTTERM),
         "the GI stream was cut short, so it must not claim completion"
     );
+    // The positive path - a GI that is fully streamed once the master keeps
+    // acknowledging, through ActCon to ACTTERM - is asserted by
+    // `acknowledging_reopens_the_window_and_the_stream_completes`, which is
+    // deterministic because nothing is withheld.
 
     // The disconnect is the t1 escape, not a coincidence: the read that ends
     // the stream happens only after the window has been full for ~t1.
@@ -471,20 +471,46 @@ async fn out_of_order_sequence_number_cuts_the_link() {
 
     // The slave must close the link, not just stop talking: a silent-but-open
     // link would leave the master believing it is still synchronised.
-    match master.next_frame(Duration::from_secs(2)) {
-        Apdu::Closed => {}
-        Apdu::Quiet => panic!("slave kept the link open across an N(S) gap"),
-        Apdu::Frame(frame) => panic!(
-            "slave answered a frame with a bad N(S): {:?}",
-            link::parse_apci(&frame)
-        ),
+    //
+    // Unrelated frames are skipped rather than treated as failures: a slave
+    // pushes its points once right after STARTDT (pre-existing behaviour,
+    // asserted in iec104_e2e), so "a frame arrived" says nothing about how the
+    // bad N(S) was handled. Those pushes are acknowledged so the k-window can
+    // never be the reason this link closes - only the sequence error can be.
+    // The deadline bounds every branch, so a slave that keeps talking but never
+    // closes the link fails here instead of spinning.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut closed = false;
+    while Instant::now() < deadline && !closed {
+        match master.next_frame(Duration::from_millis(250)) {
+            Apdu::Closed => closed = true,
+            Apdu::Quiet => {}
+            Apdu::Frame(frame) => {
+                assert!(
+                    !answers_command(&frame, asdu::TI_C_IC),
+                    "slave confirmed a frame whose N(S) was out of order: {:?}",
+                    link::parse_apci(&frame)
+                );
+                if Master::is_i_frame(&frame) {
+                    master.ack();
+                }
+            }
+        }
     }
+    assert!(closed, "slave kept the link open across an N(S) gap");
+
     // Reader gave up: the driver still reports Running for its other peers.
     assert_eq!(
         slave.server.status().state,
         simulator::driver::DriverState::Running,
         "one bad master must not take the face down"
     );
+}
+
+/// True when `frame` is an I-frame answering a command of type `ti`, as opposed
+/// to unrelated traffic the slave decided to send on its own.
+fn answers_command(frame: &[u8], ti: u8) -> bool {
+    Master::is_i_frame(frame) && asdu::peel(frame).is_ok_and(|peeled| peeled.ti == ti)
 }
 
 /// The interrogation gate is strict, and a rejection is a single negative
@@ -517,6 +543,17 @@ async fn interrogation_gate_rejects_without_streaming_data() {
     assert!(
         read_ic(&mut master).is_none(),
         "a refused QOI must not stream data either"
+    );
+
+    // A truncated qualifier (body shorter than IOA+QOI) takes the other
+    // reachable branch of the same verdict, and must not be misread as QOI 0.
+    master.send_i(asdu::TI_C_IC, 1, &[0, 0, 0]);
+    let short = read_ic(&mut master).expect("a short QOI must still be answered");
+    assert_eq!(short.cot, asdu::COT_ACTCON);
+    assert!(short.neg, "truncated interrogation must be refused");
+    assert!(
+        read_ic(&mut master).is_none(),
+        "a truncated interrogation must not stream data"
     );
 
     // The same master still succeeds with a well-formed request.

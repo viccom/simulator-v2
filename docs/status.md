@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done** + 收口补漏（T5.12/T5.13、T6.5–T6.10）完成；M6 未开工 |
-| 当前 task | 无进行中项。已交付 `docs/coverage-matrix.md`（v1↔v2 协议能力覆盖度对照，D68 口径）并据此重排 M6 backlog |
-| 下一个动作 | M6 起手做 P0 三条：**T6.3**（IEC104 k 节流 + t1/t2/t3 + 主动 TESTFR）、**T6.15**（IEC104 伪确认码 `44/46`，现一律 `7\|NEG`）、**T6.11**（OPC UA 安全面：策略/证书/账号）。全量见 `implementation-plan.md` §9 |
+| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（协议覆盖面收口：T6.3/T6.15/T6.11/T6.11a）；M6-B 未开工 |
+| 当前 task | 无进行中项。M6-A 全部任务关闭；M6 backlog 见 `implementation-plan.md` §9（P0 已清空，首项 T6.4） |
+| 下一个动作 | M6-B 起手 **T6.4**（IEC104 非数值类型 String/Bytes/Timestamp 映射 + SQ 打包），其后 §9.2 的 S7/EIP 测试债（T6.12/T6.13） |
 | 阻塞 | 无 |
-| 最近代码提交 | M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration/differential、`6a8afb2` type library；final gate commit 见 HEAD |
-| 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0 / 59 项 ok）；`cargo test -j 2 --workspace` 在 HEAD `21e58df` 复跑 **149 passed / 0 failed**（2026-12-16 实测，含七协议 e2e + RTU pty + migration/differential/examples + full smoke + feature matrix）；full 档 `--lib` 162 passed |
+| 最近代码提交 | M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
+| 门禁 | `just gate-full` EXIT=0（2026-12-16，含新增 m6a-e2e recipe）； `cargo test -j 2 --workspace` **179 passed / 0 failed**（M6-A 前 149）； full 档 `--lib` **162 passed**；minimal 档测试仍通过；`serialport` 仍不在 default 树内 |
 
 ## 2. 里程碑
 
@@ -24,6 +24,8 @@
 | M3 Modbus + OPC UA + REST | done | Modbus 多 unit、OPC UA 地址空间、REST/SSE、跨协议 e2e |
 | M4 DriverManager + IEC104 | done | feature matrix、Manager/动态 config、IEC104 e2e |
 | M5 其余协议 + 迁移 | done | T5.1–T5.11 完成 + final gate 绿；收口补漏 T5.12/T5.13 亦完成 |
+| M6 backlog 重排 + 覆盖度表 | done | `docs/coverage-matrix.md`（D66–D68），T6.1 作废 |
+| **M6-A 协议覆盖面收口** | **done** | T6.3 IEC104 k 窗口 + t1/t2/t3、T6.15 伪确认码、T6.11 OPC UA 安全面、T6.11a subscription；`m6a-e2e` 入 gate-full；179 passed |
 
 ## 3. M1 任务
 
@@ -183,12 +185,23 @@
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。
 - `simulator` 已有 `check` 与 `run`；`run` 支持 Ctrl-C/SIGTERM 优雅停止，示例使用 `1502/4840/2404/28080`。
 - 热加载仍是 `reload_if_changed` 轮询式检测；`simulator run` 已每 tick 主动调用。
-- IEC104 链路监督参数只做了一半：收方向按 `w` 触发 S 帧确认、`k` 被解析并可由 `options.k`
-  配置，但**发送侧不限制在途 I 帧数**（`SeqState::in_flight` 存在却未被 server 使用）；
-  **没有 t1/t2/t3 超时**，空闲时不主动发 TESTFR，也不会在超时后断开。对测试类 master 够用，
-  对接严格监督窗口的生产 master 可能不够。M5 若要收紧，需要补发送窗口节流 + 三个计时器。
-- IEC104 变化上送去抖按 `(f64 值, QDS)` 比较，不做 SQ 打包（每帧一个信息对象）；
-  非数值类型（String/Bytes/Timestamp）未映射到 104，只有 bool 与数值可绑定。
+- **IEC104 链路监督已完整实现（M6-A / T6.3）**：发送侧按 `in_flight() < k` 节流，
+  reader 只入队未盖戳的 `OutItem`，每连接一个 writer 作为唯一盖戳者；t1（窗口满持续 /
+  TESTFR 无应答 → 断开该 master）、t2（延迟确认上限）、t3（空闲主动 TESTFR ACT）都有
+  `iec104_flow` 用例。参数键 `options.{t1_ms,t2_ms,t3_ms,k,w}` 在 `sim-core::iec104_flow`
+  校验，`simulator check` 即拒绝非法组合（`t2 < t1 < t3`、`k >= 1`、`w <= floor(2k/3)`）。
+  未识别 TI 现回 cause 44、非本实例 CA 回 cause 46（T6.15/D72，与 101 面同形态）。
+- IEC104 **仍未做**（T6.4）：非数值类型（String/Bytes/Timestamp）未映射，`value_as_f64`
+  把它们折叠成 0.0；变化上送去抖按 `(f64 值, QDS)` 比较，不做 SQ 打包（每帧一个信息对象）。
+- **OPC UA 安全面已实现（M6-A / T6.11）**：`options.security_policies`（none /
+  basic128rsa15 / basic256 / basic256sha256）、`anonymous`、`users`、`certificate`/
+  `private_key`、`trust_client_certs`（D73）。`users` 与「只有 none」互斥（明文口令门禁）。
+  subscription/monitored item 经 e2e 证实可用，无需额外实现（D75）。
+  注意 **D74**：每个 OPC UA 实例使用独立 pki 目录，否则同进程两实例会共用 `own/cert.der`
+  并让加密握手挂起。
+- `simulator migrate` 现会搬运 v1 的 `iec104.timing`（秒 → `_ms`）与 OPC UA 安全配置；
+  v1 的 `max_sessions`/`max_subscriptions`/`max_monitored_items` **故意不搬**（v2 无实现，
+  搬过去会变成无人读取的选项）。
 
 ## 7. 更新规则
 

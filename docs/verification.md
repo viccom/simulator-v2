@@ -945,3 +945,153 @@ P0/P1/P2/P3 四档重排（T6.1 作废，新增 T6.11/T6.11a/T6.12/T6.13/T6.14�
 教训与 D68 同源：判断「有没有覆盖」必须同时读 **e2e 测试**与 **`src/**/config.rs`、
 `server.rs` 里的 `#[test]` 单测**，只看前者会把已闭合的能力报成缺口，只看后者会把
 线上行为报成已验证。
+
+### 2026-12-16 / M6-A / T6.3 + T6.15：IEC104 链路监督与伪确认码
+
+命令与真实输出：
+
+```text
+cargo test -j 2 -p simulator --test iec104_flow         -> 8 passed
+cargo test -j 2 -p simulator --test iec104_e2e          -> 3 passed
+cargo test -j 2 -p simulator --test iec104_third_party  -> 1 passed
+cargo test -j 2 -p sim-core iec104_flow                 -> 4 passed
+```
+
+实现要点（不变量保持：驱动只做投影，读 Snapshot、写走 WriteSource+ack）：
+
+- 每连接拆成 reader + writer：reader 收帧/执行/入队**未盖戳**的出向项，writer 是唯一的
+  盖戳者与唯一的窗口等待点。
+- 不能在 reader 里等窗口：重新打开窗口的 N(R) 正是从读方向进来的 S/I 帧，停住读方向等于
+  自锁（v1 头注释同一条结论）。
+- U/S 帧走 Raw 通道，不过窗口门，所以 I 帧窗口饱和时 STARTDT CON 与 t2 确认仍能发出。
+- flush-before-park：已盖戳的批次先写出，再把装不下的下一项留到下一轮。扣住已经
+  分配了 N(S) 的帧不发，对端就无从确认，窗口永远开不了。
+- t3 到期主动发 TESTFR ACT；只有 TESTFR CON 解挂；t1 内无应答即断链（只顾发 I 帧却不回
+  心跳的 master 不能把链路永久挂着）。
+- 窗口满持续 t1 同样断链，只断该连接，其他 master 不受影响。
+- STARTDT 现在重置序列号纪元（旧的单任务实现漏了这步，v1 有）。
+- 伪确认码：未识别 TI 回 `44|P/N`，非本实例映射的 CA 回 `46|P/N`（CA 集合取自该 driver 的
+  投影，不是单一 default_ca）；只读点 / 未映射 IOA / 类型不匹配仍回 `7|P/N`。
+
+配置与校验：`drivers.{id}.options.{t1_ms,t2_ms,t3_ms,k,w}` 由
+`sim-core::iec104_flow::Iec104Flow` 解析并校验（`t2 < t1 < t3`、`k >= 1`、
+`w <= floor(2k/3)`），`simulator check` 阶段即拒绝，错误信息带 options 指针。
+IEC101 **不**套用这套校验：非平衡 101 从站按设计不实现链路计时（v1 把 t1/t2/t3 归给
+master），强求会让合法的 101 面被拒。
+
+迁移：v1 的 `iec104.timing`（秒、嵌套）现在会展平成 v2 的毫秒选项，
+`tests/migration.rs::iec104_timing_seconds_become_millisecond_options` 覆盖，
+并断言展平后的文件能真的 load（顺序约束 `t2 < t1 < t3` 在换算后仍成立）。
+
+
+### 非虚实验证（变异测试）
+
+新测试不能只是「跑过了」。逐个把实现改坏，确认对应用例真的会红：
+
+| 变异 | 预期 | 实测 |
+|---|---|---|
+| `wait_window` 里把 `k` 变成未使用、直接 `return Open` | k 用例失败 | `k_window_stops_at_k_and_t1_cuts_a_silent_master` FAILED，报出 `slave sent 8 I-frames with k=2 and no acknowledgement`，其余 7 例仍绿 |
+| 关掉主动 TESTFR 分支 | 两个 t3 用例失败 | `t3_idle_sends_testfr_...` 与 `unanswered_testfr_escalates_to_a_t1_disconnect` 双双 FAILED |
+| N(S) 乱序时「确认坏帧」（不 close 也不 return） | out_of_order 失败 | FAILED，报 `slave confirmed a frame whose N(S) was out of order` |
+| N(S) 乱序时忽略该帧但保持连接 | out_of_order 走另一条断言 | FAILED，报 `slave kept the link open across an N(S) gap` |
+| 迁移里停用 `timing` 展平 | 迁移用例失败 | `iec104_timing_seconds_become_millisecond_options` FAILED |
+
+四次变异后都用备份文件恢复源码，恢复后 `iec104_flow` 8 例全绿。
+
+### 修掉的一个 flake（不是靠重跑掩盖）
+
+`just gate-full` 首跑失败在 `out_of_order_sequence_number_cuts_the_link`；随后 8 连跑里又中 1 次
+（`k_window_stops_at_k_...`）。两处同一根因，**是测试断言过严而非实现有问题**：
+
+- 服务端日志显示它确实按规范切断了链路（`I-frame N(S) out of order, cutting link`）。
+- 误判来自 v2 既有行为：STARTDT 之后 slave 会把所有点当初次变化推一轮 COT=3
+  （`last_sent` 初始为空，M4 起即如此，`iec104_e2e` 也依赖它）。这些 push 与 GI 回答
+  **抢同一个 k 窗口**，谁先上线取决于调度。
+- 因此断言 `echoes[0].ti == TI_C_IC`（收到 TI 13 的 push 时）与「收到任何帧＝确认了坏帧」
+  都会偶发失败。
+
+修法：只断言与调度必然成立的性质（在途帧数上限、未完成即无 ACTTERM、链路最终关闭），
+把正向路径（ActCon → 数据 → ACTTERM 顺序）交给不需要抢窗口的
+`acknowledging_reopens_the_window_and_the_stream_completes`；并给等待循环加总预算，
+使「一直有流量但从不关闭」也会失败而不是空转（见 D76）。
+改完**重跑上面的 N(S) 变异**确认两条断言仍各自会红，再 8 连跑全绿。
+
+
+### 2026-12-16 / M6-A / T6.11 + T6.11a：OPC UA 安全面与订阅
+
+命令与真实输出：
+
+```text
+cargo test -j 2 -p simulator --test opcua_security_e2e   -> 8 passed
+cargo test -j 2 -p sim-core opcua_security               -> 8 passed
+cargo test -j 2 -p simulator --test run_smoke            -> 1 passed
+cargo test -j 2 -p simulator --test migration            -> 4 passed
+```
+
+依赖核查（D42）：**未新增任何依赖**，`Cargo.lock` 在本轮全部提交里零变动
+（`git diff HEAD~3 -- Cargo.lock` 为空）。加密所需的 `async-opcua-crypto 0.19`
+本来就在 `cargo tree -p simulator` 里，且是纯 Rust（aes/cbc/hmac/rsa/const-oid，
+**不含 openssl、不含 ring**）。`crates/simulator/Cargo.toml` 只多了两个 `[[test]]` 条目。
+
+配置形态见 `docs/config-reference.md` §2.3b 与 D73。要点：
+
+- 端点矩阵由 `security_policies` 派生，顺序即声明顺序；secured 策略一律 SignAndEncrypt。
+- **默认保持 `none` + anonymous**，已有配置行为不变（可逆）；要加密与账号必须显式写。
+- `users` 与「只有 none」互斥并拒绝加载：口令会在 NoSecurity 通道上明文过线。这条继承自
+  v1 的 H4 门禁，没有为了易用放宽。
+- `trust_client_certs` 默认 false。
+
+断言怎么写的（避免"看起来通过"）：
+
+- **错密码**按「拿不到 Good 值」判定，而不是只看 `connect` 返不返回 Err——async-opcua
+  可能交回一个未激活的 session 对象。同一用例再用**正确密码做正对照**，所以失败不可能
+  是夹具坏了。
+- **未预信任的客户端证书**在默认配置下被拒，单独一个用例。没有它，`trust_client_certs`
+  这个默认值可以被实现完全忽略而其余测试照样全绿。
+- **订阅**（T6.11a）断言 0.2 s 正弦在约 1.1 s 内产出 **≥3 个互不相同**的样本，
+  单次初值回显骗不过这条；另外断言客户端写静态点会作为 data-change 再次上报，
+  以及所有值都落在配置的幅值区间内。
+- 结论：订阅**不需要新实现**即可工作——async-opcua 0.19
+  `node_manager/memory/simple.rs:187` 在节点已注册 read callback 时把它装成 sampler，
+  而 v2 每个变量都有 read callback（D75）。这条之前只是覆盖度表里的一个推测，现在是断言。
+
+### 顺带修掉的真实缺陷：pki 目录冲突（D74）
+
+现象：并行跑 security e2e 时，两条**加密**用例超时，未加密用例全绿。
+
+根因：pki 目录名原先只到 `pid + driver_id`，同进程内两个 OPC UA 实例共用
+`own/cert.der`，可能读到半写文件，于是该实例拿不到密钥对——**只有走证书的路径会挂**，
+所以 M3–M5 从未暴露（那时每进程只有一个实例，且端点固定 none）。
+
+证据（不是推测）：把实例序号钉回 0 重跑，精确复现同样的两条失败、其余 5 条全绿；
+恢复隔离后全绿；加入证书用例后再 3 连跑，每次 8 passed（并行默认线程数，即竞争仍在，只是不再受影响）。修法选「每实例一个目录」而不是加进程级锁：无共享状态，
+且能被 e2e 直接验证。`run_smoke` 现在特意再起第二个（secured）OPC UA 实例，
+这条路径因此持续被覆盖。
+
+`certificate` / `private_key` 也做了**黑盒**验证而不只是存在性检查：
+`configured_certificate_is_the_one_advertised` 先让服务端用自签样例起一次，
+把生成的密钥对复制出来，再用显式配置起第二次，比较两次 `GetEndpoints` 广告出的
+`server_certificate` 必须一致。变异验证：把 driver 里读取配置对的分支改成忽略，
+该用例失败并报出两份不同的 base64 证书，说明断言真的在检查配置生效。
+
+### 迁移不得降级
+
+`simulator migrate` 原先**完全丢弃** v1 的 OPC UA 安全配置，会把一台带认证的服务器
+迁移成匿名明文（安全降级）。现已搬运 `security_policies` / `anonymous` / `users` 并重命名
+证书键；v1 的 `max_sessions` / `max_subscriptions` / `max_monitored_items` **故意不搬**，
+因为 v2 驱动不实现这些上限，搬过去只会变成无人读取的配置项。
+`tests/migration.rs::opcua_security_carries_over_without_downgrading` 覆盖，
+并断言迁移产物能真的 load（v2 会校验这组矩阵）。
+
+### M6-A gate
+
+```text
+just gate-full   -> EXIT=0（65 个 test result: ok 块）
+cargo test -j 2 --workspace                -> 179 passed / 0 failed
+cargo test -j 2 -p simulator --features full --lib -> 162 passed
+cargo test -j 2 -p simulator --no-default-features --features rest -> 通过
+```
+
+feature 矩阵未破功：`opcua` 关掉时 `opcua_security_e2e` 因 `required-features` 不参与编译，
+minimal 档测试仍可编可跑（D53）。新增 recipe `m6a-e2e` 已并入 `gate-full`。
+

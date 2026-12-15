@@ -43,7 +43,7 @@
 |---|---|---|
 | Modbus TCP | 接近覆盖 | 帧层边界、qty=0 偏离、coil 类型校验未测（地址空间反而**宽于** v1） |
 | Modbus RTU | 接近覆盖 | 8E1 实际流量未测（参数校验有） |
-| IEC 60870-5-104 | **缺口最集中** | 链路监督三件套、非数值 TI、SQ 打包、伪确认码与 v1/标准不符 |
+| IEC 60870-5-104 | **接近覆盖（M6-A 后）** | 非数值 TI、SQ 打包未做；链路监督与伪确认码已修（T6.3/T6.15） |
 | IEC 60870-5-101 | 接近覆盖 | 未知 FC 未测 |
 | PMU (GB/T 26865.2) | 接近覆盖 | SOC/FRACSEC 递增未测；PmuSim 互操作 SKIP |
 | S7comm | **部分最多** | u8/i8、clock 往返、length 语义、multi-item、连接数/超时/并发/畸形帧无 e2e；T/C 区与跨 PDU 分片是实现缺口 |
@@ -51,13 +51,16 @@
 | MELSEC MC | 接近覆盖 | 畸形/半帧隔离、运行时增删点无 e2e（重叠校验已有单测） |
 | Omron FINS | 覆盖最好 | 仅剩运行时增删点无该协议 e2e |
 | DLMS/COSEM | 接近覆盖 | AARQ 前请求无门控断言、删除点 typed zero 未测 |
-| OPC UA | **安全面缺口最大** | 安全策略/证书/用户认证是实现缺口；subscription 是实现可能有、测试零（T6.11a 先证实） |
+| OPC UA | **接近覆盖（M6-A 后）** | 安全策略/证书/用户账号已实现并有 e2e；subscription 已证实工作（T6.11/T6.11a） |
 | REST / SSE | 接近覆盖 | `/metrics` 与单实例生命周期端点缺（属 v2 产品面，非 v1 基线） |
 | Web 控制台 / 日志流 | **不适用** | v1 有内嵌 dashboard 与日志 tail；v2 有意不做（D62、§15.2） |
 
 **优先级判断**：在新定位下，T6.3 / T6.4（IEC104 链路监督与类型）和
 新提的 T6.11（OPC UA 安全面：策略/证书/账号）是**协议正确性缺口**，
 排在其余 M6 项之前；S7/EIP 的「部分」是**测试债**（实现已在），补测便宜、收益直接。
+
+**2026-12-16 M6-A 更新**：T6.3、T6.11、T6.11a 与 T6.15（新增，见 §5）已实现并出证据，
+对应行改判如下；剩余缺口主要是 T6.4（104 非数值类型 / SQ 打包）与 §8/§9 的测试债。
 
 ## 3. Modbus TCP
 
@@ -114,23 +117,26 @@ v1 证据：`integration_iec104.rs`、`integration_iec104_control.rs`、`integra
 | 各类负确认（只读、未映射 IOA、类型不匹配、未实现 TI） | 有 | 有断言 | 覆盖 |
 | 第三方 master 对测 | 有 | `iec104_third_party.rs`（iec104sim-core，dev-dep） | 覆盖 |
 | rebuild 换投影 + model_version | 无 | `iec104_rebuild_replaces_projection...` | 覆盖（v2 独有） |
-| **发送侧 k 窗口节流** | 有 | `k` 可配但 `push_changes` 形参是 `_k`（`server.rs:517`）未使用；`SeqState::in_flight` 存在（`link.rs:236`）却不被 server 调用 | **缺口** → T6.3 |
-| **t1/t2/t3 超时 + 主动 TESTFR** | 有（t3 空闲发 TESTFR、t1 缺 CON 断开） | server 循环只有 `push` interval（`server.rs:316`），无 `Instant`/超时分支；只**应答**对端 TESTFR，从不主动发 | **缺口** → T6.3 |
-| strict GI reject（非 `TI_C_IC` / VSQ≠single / QOI≠20 → 不应 GI） | 有 | **实现有**：`check_gi` → `GiVerdict::{RejectNotIc,RejectBadVsq,RejectBadQoi}`，server 对非 Accept 只回 echo 不做 GI（`server.rs:422-431`）；**测试无该三例** | 部分 → T6.14 |
-| **unknown TI / unknown CA 的伪确认码** | 有：unknown TI → `COT 44\|0x40`、unknown CA → `COT 46\|0x40`（`v1 iec104/server.rs:754,764` + `integration_iec104.rs:507-515`） | **行为不符**：v2 对未识别 TI 与 foreign CA 一律回 `COT 7\|0x40`（ACTCON\|NEG，`server.rs:507`；`asdu.rs` 未定义 44/46 伪码，只在 clock-sync 路径用 45/47）。master 能从 NEG 位判出失败，但读到的 cause 不是标准伪码。**注意**：v2 现有测试主动钉死了这个非标准码——`iec104_e2e.rs:347` 断言 unknown TI 回 `(TI 52, COT_ACTCON, neg=true)`、`:362` 断言 foreign CA 的 `cot == COT_ACTCON`。所以 T6.15 是**行为变更**（需同步改这两条断言 + 追加决策），不是纯补测，不能靠放宽测试达成 | **缺口（行为不符）** → T6.15 |
+| 发送侧 k 窗口节流 | 有 | **已实现**：reader 只入队未盖戳的 `OutItem`，每连接一个 writer 作为唯一盖戳者并等 `in_flight() < k`（`iec104/server.rs` `run_writer`/`wait_window`）；`iec104_flow::k_window_stops_at_k_and_t1_cuts_a_silent_master` 断言 k=2 时最多收到 2 个 I 帧 | 覆盖（T6.3） |
+| t1/t2/t3 超时 + 主动 TESTFR | 有（t3 空闲发 TESTFR、t1 缺 CON 断开） | **已实现**：reader 的 `select!` 增 `t2_timer`/`t3_timer`/`t1_timer` 分支；t3 到期主动发 TESTFR ACT，只有 TESTFR CON 解挂，超时即断链；窗口满持续 t1 也断链。`iec104_flow` 三例分别覆盖（t3 心跳 + 应答后重挂、不应答 → 断开、t2/w 立即确认） | 覆盖（T6.3） |
+| strict GI reject（非 `TI_C_IC` / VSQ≠single / QOI≠20 → 不应 GI） | 有 | **实现 + 断言都有**：`check_gi`/`GiVerdict` 未变，新增 `iec104_flow::interrogation_gate_rejects_without_streaming_data` 断言坏 VSQ 与坏 QOI 各回 `7\|NEG` 且**不跟任何 COT=20 数据**，随后合法 GI 仍能完整流送 | 覆盖 |
+| unknown TI / unknown CA 的伪确认码 | 有：unknown TI → `COT 44\|0x40`、unknown CA → `COT 46\|0x40`（`v1 iec104/server.rs:754,764` + `integration_iec104.rs:507-515`） | **已对齐**：`iec104/server.rs` 现在对未识别 TI 回 `44\|0x40`、对非本实例映射的 CA 回 `46\|0x40`（CA 集合来自该 driver 的投影，不是单一 default_ca），与仓库内 101 面同形态；`iec104_e2e` 的两条原断言已改写为标准码。其余负确认（只读点/未映射 IOA/类型不匹配）保持 `7\|NEG` 不变 | 覆盖（T6.15） |
 | **String/Bytes/Timestamp → 104 TI 映射** | 有 | `value_as_f64`（`server.rs:543`）把非数值折叠成 0.0，无对应 TI | **缺口** → T6.4 |
 | **SQ 打包（多信息元素单帧）** | 有 | 每帧一个信息对象 | **缺口** → T6.4 |
 
-对接严格监督窗口的**生产级 master** 时，前两条会暴露：v2 可无限堆积在途 I 帧、
-链路静默也不断开（对端只能靠 TCP 超时发现）。这是本表里对真实采集端影响最大的一组缺口。
+**M6-A 之后本节剩两条真缺口（T6.4）**：非数值类型与 SQ 打包。
+前两条（k 节流 + 三个计时器）与伪确认码已关闭。
 
-第三条是**响应码语义**问题而非缺功能：v2 的负确认逻辑完整（只读点、未映射 IOA、
-类型不匹配都能拒），但未识别 TI 与 foreign CA 都回 `7|0x40`，而 v1 与标准蓝图分别回
-`44|0x40`（unknown type identification）和 `46|0x40`（unknown CA）。master 靠 NEG 位
-仍能判出失败，但按 cause 码统计/告警的上位机会把这两种情况误归为"普通拒绝"。
-改它的成本不止是实现：v2 有两条断言把现状钉住了（见上表），所以要先在 decisions.md
-记一条「采用标准伪码，接受这两条断言改写」，再动代码——**不能**为了让 T6.15 通过而
-悄悄放宽断言，那属于绕门禁。
+- 修之前 v2 可无限堆积在途 I 帧、链路静默也不断开（对端只能靠 TCP 超时发现），
+  对接带监督窗口的生产 master 会直接暴露；现在 `iec104_flow` 用「不确认的 master
+  最多收到 k 帧、然后在 t1 被断开」把行为钉住。
+- 未识别 TI / foreign CA 之前回 `7|0x40`，v1 与标准蓝图回 `44|0x40` / `46|0x40`。
+  master 靠 NEG 位仍能判失败，但按 cause 码分类告警的上位机会把这两种误归为普通拒绝。
+  这是**行为变更**：有两条既有断言把旧码钉住了，改法是先在 `decisions.md` 记 D72，
+  再同步把断言改写为**标准值**，不是删断言或放宽（那属于绕门禁）。
+- 附带收益：104 与 101 两个 companion 现在共用同一套伪码约定；104 的 `check_gi`
+  拒绝路径此前零断言，现可达的分支（VSQ、QOI 值、QOI 长度）都已断言；
+  第三臂 `RejectNotIc` 在 `TI_C_IC` 分支内按构造不可达，v1 同源注释亦如此说明。
 
 ## 6. IEC 60870-5-101
 
@@ -290,14 +296,19 @@ v2 证据：`opcua_e2e.rs`、`cross_protocol.rs`。
 | quality + 双时标（source/server） | 有 | 有断言 | 覆盖 |
 | 稳定字符串 NodeId | 有 | 有断言 | 覆盖 |
 | rebuild 后旧会话失效 | 无 | `opcua_rebuild_uses_new_model_version_and_invalidates_old_session` | 覆盖（v2 独有） |
-| **subscription + monitored item 推送** | 有（v1 实测 counter ≥1） | v2 不写订阅代码也不需要：每个变量都 `add_read_callback`（`driver_opcua.rs:375`），而 async-opcua 0.19 的 `SimpleNodeManagerImpl::create_value_monitored_items`（`node_manager/memory/simple.rs:187`）在存在 read callback 时**把它装成 sampler** 周期拉取并做变化通知。即能力**很可能已具备**，但 v2 **零测试**，未证实 | 部分 → T6.11a（补测） |
-| **security_policies（Basic256 / Basic256Sha256 + SignAndEncrypt）** | 有（v1 端点矩阵由配置派生） | 端点硬编码 `SecurityPolicy::None` + `MessageSecurityMode::None`（`driver_opcua.rs:139-141`）；schema 无对应字段 | **缺口** → T6.11 |
-| **certificate / private key 加载** | 有 | 仅 `create_sample_keypair(true)`（自签样例），无配置路径 | **缺口** → T6.11 |
-| **user/token：`anonymous:false` + 用户名密码 + 错密码拒绝** | 有 | 只有 `ANONYMOUS_USER_TOKEN_ID`；schema 无 `users`/`password` | **缺口** → T6.11 |
+| subscription + monitored item 推送 | 有（v1 实测 counter ≥1） | **已证实并断言**：`opcua_security_e2e::subscriptions_stream_model_changes_without_polling`。机制是 async-opcua 0.19 `node_manager/memory/simple.rs:187` 在节点已注册 read callback 时把它装成 sampler（D75），所以订阅读的是活模型。断言要求 0.2 s 正弦在 ~1.1 s 内产出 **≥3 个互不相同**的样本，单次初值回显骗不过；另断言客户端写静态点会作为 data-change 再次上报 | 覆盖（T6.11a） |
+| security_policies（Basic256 / Basic256Sha256 + SignAndEncrypt） | 有（v1 端点矩阵由配置派生） | **已实现**：`options.security_policies` 展开成端点矩阵（`sim-core::opcua_security` D73 + `driver_opcua.rs`），secured 策略一律 SignAndEncrypt；`endpoints_follow_the_configured_policy_matrix` 断言 GetEndpoints 恰好只广告配置的那两条 | 覆盖（T6.11） |
+| certificate / private key 加载 | 有 | **已实现**：`options.certificate`/`private_key` 必须成对且存在（否则 check 拒绝），缺省用自签样例密钥对；`unsafe_or_malformed_security_config_fails_check` 覆盖缺失/半对/不存在三种 | 覆盖（T6.11） |
+| user/token：`anonymous:false` + 用户名密码 + 错密码拒绝 | 有 | **已实现**：`options.anonymous`/`users`；`anonymous:false` 时所有端点不再广告 anonymous token（有断言）。错密码被拒按**「拿不到 Good 值」**判定而非只看返回 Err（async-opcua 可能交出未激活的 session 对象）；`wrong_password_cannot_read_over_the_encrypted_channel` 同时用正确密码做正对照，排除夹具本身坏掉。`trust_client_certs: false` 时未预信任的客户端证书被拒也有独立用例（否则该默认值可被忽略而测试仍全绿） | 覆盖（T6.11） |
 
-OPC UA 的**真缺口是安全面**：真实采集端（含 rs-iot 的 opcua 插件）在生产环境普遍要求带加密与
-账号的端点。security policy / 证书 / 用户密码三条是实现本身没有（配置项都没有），不是补测能解决的。
-subscription 一条按上面分析降级为测试债：先写一个 e2e 证实它能用，如果确实不通再升级为缺口。
+M6-A 之后本节**只剩交付方式问题，不再是能力缺口**：安全面（策略 / 证书 / 账号）与 subscription
+都已实现并出证据。真实采集端（含 rs-iot 的 opcua 插件）在生产环境普遍要求带加密与账号的端点，
+这一条现在能被 v2 满足。
+
+顺带修掉一个只在多实例下才暴露的真实缺陷：pki 目录原先按 `pid + driver_id` 命名，同进程内两个
+OPC UA 实例会共用 `own/cert.der` 并可能读到半写文件，使该实例拿不到密钥对——**表现是加密握手
+永久挂起，而未加密会话完全正常**（D74）。把实例序号钉回 0 能精确复现那两条加密失败且其余全绿，
+据此确认根因；`run_smoke` 现在特意再起一个 secured 实例，使这条路径持续被覆盖。
 
 ## 14. REST / SSE（v2 产品面）
 
@@ -375,16 +386,19 @@ v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存
 
 按新定位重排：**协议正确性缺口 > 测试债 > 产品面补齐**。
 
+**M6-A（2026-12-16）已关闭全部 P0**：T6.3、T6.15、T6.11、T6.11a（证据见 `docs/verification.md`）。
+剩余最高优先项是 T6.4（IEC104 非数值类型与 SQ 打包），其次是 §8/§9 的 S7/EIP 测试债。
+
 | backlog | 内容 | 本表来源 | 优先级 |
 |---|---|---|---|
-| T6.3 | IEC104 发送侧 k 窗口节流 + t1/t2/t3 超时 + 空闲主动 TESTFR + 超时断开 | §5 | **P0** |
-| T6.15（新） | IEC104 **伪确认码对齐**：未识别 TI → `COT 44\|NEG`、unknown CA → `COT 46\|NEG`（现在一律 `7\|NEG`，`server.rs:507`）；顺带补 strict-GI 三例拒绝断言 | §5 | **P0** |
-| T6.11（新） | OPC UA 安全面：`security_policies`（Basic256Sha256 + SignAndEncrypt）+ 证书/私钥加载 + `users`（用户名密码、`anonymous: false`、错密码拒绝）+ 加密会话读写 e2e。**先满足 D42 依赖审查**（async-opcua 已带 crypto，预计无新依赖） | §13 | **P0** |
-| T6.11a（新） | OPC UA subscription + monitored item e2e：先证实 §13 的分析（read callback 被装成 sampler）是否成立；通则补断言并记为覆盖，不通则升级为缺口并按 T6.11 同批修 | §13 | P1 |
-| T6.4 | IEC104 非数值类型（String/Bytes/Timestamp）+ SQ 打包 | §5 | P1 |
-| T6.12（新） | S7 测试债补齐（e2e 层）：u8/i8、clock 往返、length 语义、multi-item write、max_connections、idle_timeout_s、两并发/流水线、畸形与半 TPKT；**并裁决 T/C 区映射与跨 PDU 26 项分片是否做**（这两条是实现缺口） | §8 | P1 |
-| T6.13（新） | EIP 测试债补齐：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧启动拒绝（校验单测已在 `eip/image.rs:446`） | §9 | P1 |
-| T6.2 | REST `/metrics` + 单实例生命周期端点 + devices 端点（需新 manager 方法，不复用 `apply_driver_cfg`） | §14 | P2 |
-| T6.14（新） | 帧层/边界补测小项合集：Modbus 半帧+流水线+qty=0、RTU 8E1 流量、101 未知 FC、MELSEC 畸形帧与重复映射、EIP 重复 tag 拒绝、DLMS 删除 typed-zero、PMU SOC/STAT、per-point interval 多档、IEC104 strict-GI 三例拒绝断言 | §3,4,6,7,9,10,12,14 | P2 |
+| ~~T6.3~~ | IEC104 发送侧 k 窗口节流 + t1/t2/t3 超时 + 空闲主动 TESTFR + 超时断开 | §5 | **done（M6-A）** |
+| ~~T6.15~~ | IEC104 伪确认码对齐：未识别 TI 回 cause 44、非本实例 CA 回 cause 46（均带 P/N，原先一律 7）；钉住旧码的两条断言按 D72 改写为标准值，并补 strict-GI 拒绝断言（可达分支 VSQ/QOI 值/QOI 长度） | §5 | **done（M6-A）** |
+| ~~T6.11~~ | OPC UA 安全面：security_policies + 证书/私钥 + users（含 anonymous:false、错密码拒绝、未预信任证书拒绝）+ 加密会话读写 e2e。按 D42 核实后未新增依赖（Cargo.lock 未变动） | §13 | **done（M6-A）** |
+| ~~T6.11a~~ | OPC UA subscription/monitored item e2e：已证实 read callback 被装成 sampler（D75），断言要求多个互异样本而非单次初值回显；顺带修掉 D74 的 pki 目录冲突 | §13 | **done（M6-A）** |
+| T6.4 | IEC104 非数值类型（String/Bytes/Timestamp）+ SQ 打包 | §5 | P1（当前 P0 已清空） |
+| T6.12 | S7 测试债补齐（e2e 层）：u8/i8、clock 往返、length 语义、multi-item write、max_connections、idle_timeout_s、两并发/流水线、畸形与半 TPKT；并裁决 T/C 区映射与跨 PDU 26 项分片是否做（这两条是实现缺口） | §8 | P1 |
+| T6.13 | EIP 测试债补齐：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧启动拒绝（校验单测已在 `eip/image.rs:446`） | §9 | P1 |
+| T6.2 | REST /metrics + 单实例生命周期端点 + devices 端点（需新 manager 方法，不复用 apply_driver_cfg） | §14 | P2 |
+| T6.14 | 帧层/边界补测合集：Modbus 半帧+流水线+qty=0、RTU 8E1 流量、101 未知 FC、MELSEC 畸形帧与重复映射、EIP 重复 tag 拒绝、DLMS 删除 typed-zero、PMU SOC/STAT、per-point interval 多档 | §3,4,6,7,9,10,12,14 | P2 |
 | T6.9 | M5 协议面完整可跑示例 | — | P3 |
 | ~~T6.1~~ | ~~v1/v2 双进程响应差分~~ | §0 | **作废（D67）** |

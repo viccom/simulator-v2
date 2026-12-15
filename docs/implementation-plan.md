@@ -586,7 +586,22 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 | — | 跨设备因果、历史数据、完整 61850/companion、Web 大屏、云、多租户、认证体系：**仍未立项** | §0 范围锁定、§15.2 |
 
 
-## 10. M6-A 协议覆盖面收口（2026-12-16 立项）
+## 10. M6-A 协议覆盖面收口（2026-12-16 立项，**已全部完成**）
+
+**状态**：T6.3 / T6.15 / T6.11 / T6.11a 与 M6-A gate 全部关闭。提交 `346647b`（T6.3+T6.15）、
+`6ee63fb`（T6.11+T6.11a）与后续文档提交。workspace 测试 149 → **179**，full 档 `--lib` 162，
+`just gate-full` EXIT=0。新增决策 D69–D75。覆盖度改判见 `docs/coverage-matrix.md` §5/§13/§16。
+
+实现期间发现并修掉三个真实缺陷，都不是「补个测试」能盖住的：
+
+1. **IEC104 的 `k` 从 M4 起就被解析却从未生效**：`push_changes` 形参写作 `_k`，
+   `SeqState::in_flight` 无人调用。修好后暴露既有测试的 master 从不发 S 帧确认——
+   它们以前能过只是因为根本没有窗口，现已按 v1 测试 master 的做法补上确认。
+2. **同进程两个 OPC UA 实例共用 pki 目录会让加密握手永久挂起**（D74）。未加密会话完全
+   正常，所以 M3–M5 从未暴露。把实例序号钉回 0 可精确复现那两条失败且其余全绿。
+3. **`simulator migrate` 会静默丢弃 v1 的 104 `timing` 块与 OPC UA 安全配置**：前者让调好
+   的 master 落到默认计时器，后者会把带认证的服务器迁移成匿名明文（安全降级）。
+
 
 依 `docs/coverage-matrix.md` 的 P0/P1 判定，本轮只做**协议覆盖面**（D66 定位下的业务功能）。
 不含 T6.2（REST 产品面）、T6.9（示例）、T6.4（104 类型/SQ）、T6.14（边界补测合集）——
@@ -625,8 +640,9 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 - **必须同步改写的现有断言**（否则等于放宽测试）：`iec104_e2e.rs:347`
   （`wait_for_echo(.., 52, asdu::COT_ACTCON, true)`）、`:362`（`assert_eq!(other_ca.cot, COT_ACTCON)`）。
   先追加决策记录「采用标准伪码，改写这两条断言的理由」，再动代码。
-- 顺带补 strict-GI 三例拒绝断言：`asdu::check_gi` → `GiVerdict::{RejectNotIc,RejectBadVsq,RejectBadQoi}`
-  已实现（`asdu.rs:342-356`、`server.rs:422-431`），零测试。
+- 顺带补 strict-GI 拒绝断言：`asdu::check_gi` → `GiVerdict` 已实现（`asdu.rs:342-357`、`server.rs` GI 分支）
+  但零测试。已断言**可达**的三例（坏 VSQ、QOI 值非 20、QOI 长度不足）；第四臂 `RejectNotIc` 在
+  `TI_C_IC` 匹配分支内按构造不可达（v1 同源注释亦如此），故不写断言。
 
 ### T6.11 OPC UA 安全面
 

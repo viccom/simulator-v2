@@ -2,7 +2,7 @@
 
 工业协议仿真器 v2：以**设备对象**而不是**扁平点表**为第一实体，用每台设备一份 Lua 脚本表达点位因果，并保持实时、轻量的定位。
 
-当前阶段：**M1–M5 已完成**：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库；M5 final gate 已通过。已初始化本地 git（`main`，无 remote）。
+当前阶段：**M1–M5 与 M6-A 已完成**：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库；M5 final gate 与 M6-A（IEC104 链路监督 + 伪确认码、OPC UA 安全面 + 订阅）gate 均通过。已初始化本地 git（`main`，无 remote）。
 
 - 架构设计：[docs/architecture.md](docs/architecture.md)
 - 配置参考：[docs/config-reference.md](docs/config-reference.md)
@@ -33,10 +33,12 @@
   等尚未实现（D62 → T6.2）；`rest.enable_web` 是无效果的保留字段。
 - 无质量协议面（Modbus/S7/EIP/MELSEC/FINS/PMU/DLMS）不伪造 quality：坏值照读，
   但按点位劣化一次性告警（D37/D63）。
-- IEC104 未实现发送侧 k 窗口节流与 t1/t2/t3 超时（对接带监督窗口的生产 master 会暴露）；
-  String/Bytes/Timestamp 未映射，无 SQ 打包（→ T6.3/T6.4）。
-- OPC UA **只有 `none` 安全策略 + anonymous**：无 security policy 配置、无证书加载、无用户名密码，
-  subscription/monitored item 零测试（→ T6.11/T6.11a）。
+- IEC104 **仍缺** String/Bytes/Timestamp 的类型映射与 SQ 打包（→ T6.4）：非数值点会被
+  折叠成 0.0，每帧只带一个信息对象。
+  （链路监督 k / t1 / t2 / t3 与伪确认码已在 M6-A 补齐，见 `docs/coverage-matrix.md` §5。）
+- OPC UA 支持配置安全策略、证书与用户名密码（`drivers.<id>.options`，见
+  `docs/config-reference.md` §2.3b），订阅/monitored item 已验证可用（D75）。
+  **默认可用面仍是 none + anonymous**——要加密与账号必须显式配置。
 - `PmuSim` 第三方互操作未跑（不在工作区）；PMU 自构帧 e2e 已实跑。
 
 完整清单见 `docs/status.md` §6 与 `docs/implementation-plan.md` §9（M6 backlog）。
