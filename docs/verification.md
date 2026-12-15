@@ -788,3 +788,66 @@ Running），已拆成独立用例，避免永远为真的断言。
     cargo test -j 2 -p simulator --features modbus-rtu --test modbus_rtu_e2e -> 2 passed
 
 结论：pass。
+
+### 2026-12-16 / T6.5 + T6.6 + T6.10 补清
+
+**T6.5 — S7 PE/PA 区域 e2e**（此前只测 DB/MK）
+
+`tests/s7_e2e.rs` 的映射表新增 4 个点（pe_input/pe_cmd 走 `area: pe`，
+pa_output/pa_cmd 走 `area: pa`），并在原有用例中加两段断言：
+
+    # 读：过程映像镜像路径（v1 integration_s7.rs 的同款语义）
+    Area::ProcessInput  read  -> [0x00, 0x6F]   (pe_input = 111)
+    Area::ProcessOutput read  -> [0x00, 0xDE]   (pa_output = 222)
+    # 写：非 DB 区走统一写回路径
+    Area::ProcessInput  write 0x2222 -> model pe_cmd = 0x2222
+    Area::ProcessOutput write 0x3333 -> model pa_cmd = 0x3333
+
+    cargo test -j 2 -p simulator --features full --test s7_e2e
+    -> s7_server_serves_the_model_over_snap7_client ... ok
+    -> test result: ok. 1 passed
+
+**T6.6 — PMU CFG 单位字断言**（T5.2 计划里的「单位」此前只写没断）
+
+`tests/pmu_e2e.rs` 在 CFG-1 布局校验后按字节偏移断言（1 phasor + 1 analog +
+4 digitals → DGNMR=1 的夹具布局：header 20 + TIME_BASE 4 + NUM_PMU 2 + STN 16 +
+IDCODE 8 + FORMAT/PHNMR/ANNMR/DGNMR 8 + CHNAM 18×16 = 346 起）：
+
+    PHUNIT @346 = 1        (V)
+    ANUNIT @350 = 100_000
+    DIGUNIT @354 = 0       (packed flags)
+    FNOM   @358 = 0x0001   (50 Hz)
+
+第一版我用「从尾部反推」的偏移算错 2 字节（把 8 字节 IDCODE 记成 6），测试立即
+`left: 0, right: 1` 抓住，改为正向布局算术后通过——这正是这类断言的价值。
+
+    cargo test -j 2 -p simulator --features full --test pmu_e2e
+    -> pmu_substation_serves_cfg_data_and_rate_download ... ok
+    -> test result: ok. 1 passed
+
+**T6.10 — 测试专用依赖移入 dev-dependencies**
+
+`omron-fins`/`plc-comm-slmp`（以及同为 test-only 的 `snap7-client`）从
+`[dependencies]` 移到 `[dev-dependencies]`；`melsec`/`fins` feature 不再需要
+`dep:` 声明（改为空 feature），`s7` 只留 `dep:snap7-server`。三者引用面事先核对过：
+`crates/simulator/src` 下零引用，仅测试使用。Cargo 1.100 的
+`warning: unused dependency omron-fins/plc-comm-slmp` 清零：
+
+    cargo clippy -j 2 -p simulator --features full --all-targets 2>&1 | grep -c "manifest.*warning"
+    -> 0
+
+裁剪档不受影响（client 不再挂 feature，dev-deps 不进运行时树）：
+
+    cargo build -j 2 -p simulator --no-default-features --features rest        -> 0 error
+    cargo test  -j 2 -p simulator --no-default-features --features rest        -> 22 passed
+    cargo build -j 2 -p simulator --no-default-features --features modbus-rtu  -> 0 error
+    ! cargo tree -p simulator -i serialport                                    -> 仍成立
+    melsec/fins e2e（full 档）                                                  -> 2 + 2 passed
+
+回归：
+
+    cargo test -j 2 --workspace -> 149 passed
+    cargo clippy -j 2 --workspace --all-targets -- -D warnings -> 0 error
+    cargo test -j 2 -p simulator --features full --lib -> 162 passed
+
+结论：pass。

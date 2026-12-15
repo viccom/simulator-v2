@@ -8,8 +8,8 @@
 | 项 | 值 |
 |---|---|
 | 当前 milestone | **M1–M5 done** + 收口补漏（T5.12/T5.13 + T6.7/T6.8 提前做）完成 |
-| 当前 task | T5.12、T5.13、T6.7、T6.8 均已完成 |
-| 下一个动作 | 无（M5 及收口补漏已关闭）；剩余项见 `implementation-plan.md` §9（T6.1–T6.6、T6.9、T6.10） |
+| 当前 task | T5.12、T5.13、T6.5、T6.6、T6.7、T6.8、T6.10 均已完成 |
+| 下一个动作 | 无（M5 及收口补漏已关闭）；剩余项见 `implementation-plan.md` §9（T6.1–T6.4、T6.9） |
 | 阻塞 | 无 |
 | 最近代码提交 | M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration/differential、`6a8afb2` type library；final gate commit 见 HEAD |
 | 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0）：workspace 141 例；七协议 e2e + RTU + migration/differential/examples + full smoke + feature matrix |
@@ -137,7 +137,10 @@
 | T5.10 设备类型库 + examples | done | `types/` 8 类模板；`new-device` CLI；`tests/examples.rs` 3 例；`docs/config-reference.md` |
 | T5.11 final gate | done | `just gate-full` EXIT=0；workspace 141；全协议 e2e + full smoke + 文档收口 |
 | T5.12 MELSEC/FINS 字序 high_low | done | `melsec/image.rs` + `fins/image.rs` 各 4 单测；`*_high_low_word_order_reverses_32bit_values` e2e 各 1 例（原始字序列 + 写回）；顺带修 registry full 档失效断言 |
+| T6.5 S7 PE/PA e2e | done | `tests/s7_e2e.rs`：PE/PA 读（111/222）+ 写回（0x2222/0x3333 → 模型），覆盖 v1 镜像语义 |
+| T6.6 PMU CFG 单位字断言 | done | `tests/pmu_e2e.rs`：PHUNIT/ANUNIT/DIGUNIT/FNOM 偏移 346/350/354/358 逐字断言 |
 | T6.7 full 档单元测试入闸 | done | `just feature-matrix` 增 `cargo test --features full --lib`；反向验证：回退 registry 修复后该行 FAILED 而 default 档 ok |
+| T6.10 测试专用依赖移入 dev-deps | done | `omron-fins`/`plc-comm-slmp`/`snap7-client` 移 dev-deps；`melsec`/`fins` feature 置空；unused-dependency warning 清零；minimal/RTU 档仍绿 |
 | T6.8 单实例 stop 隔离断言 | done | `driver_manager.rs` +3 例（驱动层隔离+rebuild 复活 / manager 禁用 live / 停机如实上报）；顺带修 `DriverManager::stop()` 不回写 registry 导致 `config/status` 谎报 running |
 | T5.13 D37 无质量协议质量告警 | done | `projection.rs` `QualityWatcher` + `SimulationState::project/observe_projected`；7 面无质量面接线（Modbus 双 face 分开上报）；单测 4 例 + `tests/quality_projection.rs` 真实 Lua degraded → Modbus 读回 |
 
@@ -159,8 +162,8 @@
   由独立线程刷存储、比 REST 滞后一个 `update_ms`）。
 - **MELSEC/FINS `word_order: high_low` 零测试** → T5.12（本轮已补，含读写两侧线序断言）。
 - **D37 在无质量协议上未落地**（degraded 的 Bad 值静默返回）→ T5.13（本轮已补，形态见 D63：值不变，按 episode 告警一次）。
-- 覆盖不足、本轮不补：S7 的 PE/PA 未测（T6.5）、PMU 单位未断言（T6.6）、
-  `feature_gates` full 档未入 just 门禁（T6.7）、`driver_manager` 缺单实例 stop 隔离断言（T6.8）。
+- 覆盖不足项随后已清（2026-12-16 同日第二轮）：S7 PE/PA（T6.5）、PMU 单位字（T6.6）、
+  full 档单元测试入闸（T6.7）、单实例 stop 隔离断言（T6.8）、测试依赖移 dev-deps（T6.10）。
 - **架构文档超前于实现**：`GET /metrics`、`GET /api/v1/drivers`、
   `POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、
   `POST /api/v1/devices/{id}/reload` 均未实现；`architecture.md` §7.3 已拆成
@@ -172,8 +175,6 @@
 - RTU 未做：主站（只做从站）、Modbus ASCII、广播地址 0、串口热插拔自动重连（打不开即 `Failed`，靠 restart 恢复）。
 - RTU 的 3.5 字符间隔计时在 pty 上不可验证，改用定长探测 + 读超时（D58）；真机粘帧风险待物理环回验证。
 - M4 动态 driver PUT 是进程内重建；磁盘配置仍以 `POST /config/reload` 为准，不回写 PUT 到源文件。
-- Cargo 1.100 的 `unused_dependencies` 对 `omron-fins`/`plc-comm-slmp`（仅测试客户端使用）发
-  manifest warning；不影响门禁，后续可移到 dev-dependencies 清理。
 - 物理 RTU/101 串口环回不可达；M3+ 串口测试用 `socat` pty，Windows COM 可选/SKIP。
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。
 - `simulator` 已有 `check` 与 `run`；`run` 支持 Ctrl-C/SIGTERM 优雅停止，示例使用 `1502/4840/2404/28080`。

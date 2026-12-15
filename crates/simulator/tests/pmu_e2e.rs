@@ -300,6 +300,18 @@ fn pmu_substation_serves_cfg_data_and_rate_download() {
     assert_eq!(field_str(&cfg1, 90, 16), "dg0");
     assert_eq!(u16_at(&cfg1, cfg_len - 4), 200, "PERIOD at 25 fps");
 
+    // S1b: the unit words after CHNAM (T6.6). Offsets follow the same layout
+    // arithmetic the length assertion above pins: header 20, TIME_BASE 4,
+    // NUM_PMU 2, STN 16, IDCODE 8, FORMAT/PHNMR/ANNMR/DGNMR 8, CHNAM 18*16,
+    // then PHUNIT/ANUNIT/DIGUNIT (4 bytes each), FNOM, PERIOD, CRC.
+    // PHUNIT=volt(V), ANUNIT=100 000 (raw), DIGUNIT=0 (packed flags). The CFG
+    // carries one unit word per channel, so this pins that the unit table is
+    // present and in channel order rather than silently dropped.
+    assert_eq!(u32_at(&cfg1, 346), 1, "PHUNIT word (V) at 346");
+    assert_eq!(u32_at(&cfg1, 350), 100_000, "ANUNIT word at 350");
+    assert_eq!(u32_at(&cfg1, 354), 0, "DIGUNIT word (packed flags) at 354");
+    assert_eq!(u16_at(&cfg1, 358), 0x0001, "FNOM = 50 Hz at 358");
+
     // S2: CFG-2 shares the whole body (P6), only the SYNC differs.
     mgmt.write_all(&build_cmd_as("SIMPMU1", CMD_GET_CFG2))
         .expect("send get-cfg2");

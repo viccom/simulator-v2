@@ -46,6 +46,12 @@ device_types:
       - {{ id: pump, type: bool, kind: control, access: RW, owner: client, default: false }}
       - {{ id: sp, type: f32, kind: control, access: RW, owner: client, default: 0 }}
       - {{ id: count, type: u32, kind: control, access: RW, owner: client, default: 0 }}
+      - {{ id: pe_input, type: u16, kind: measurement, access: R, owner: source, default: 111,
+          source: {{ constant: {{ value: 111 }} }} }}
+      - {{ id: pa_output, type: u16, kind: measurement, access: R, owner: source, default: 222,
+          source: {{ constant: {{ value: 222 }} }} }}
+      - {{ id: pe_cmd, type: u16, kind: control, access: RW, owner: client, default: 0 }}
+      - {{ id: pa_cmd, type: u16, kind: control, access: RW, owner: client, default: 0 }}
 devices:
   - {{ id: dev1, type: bench }}
 drivers:
@@ -59,6 +65,10 @@ drivers:
         - {{ point: dev1.sp, area: db, db: 1, byte: 8, type: f32 }}
         - {{ point: dev1.count, area: db, db: 1, byte: 12, type: u32 }}
         - {{ point: dev1.word, area: mk, byte: 10, type: u16 }}
+        - {{ point: dev1.pe_input, area: pe, byte: 0, type: u16 }}
+        - {{ point: dev1.pa_output, area: pa, byte: 0, type: u16 }}
+        - {{ point: dev1.pe_cmd, area: pe, byte: 2, type: u16 }}
+        - {{ point: dev1.pa_cmd, area: pa, byte: 2, type: u16 }}
         - {{ point: dev1.pump, area: db, db: 1, byte: 6, bit: 3, type: bool }}
 "#
         ),
@@ -103,6 +113,19 @@ async fn s7_server_serves_the_model_over_snap7_client() {
         .expect("read word");
     assert_eq!(word.as_ref(), [0x12, 0x34]);
 
+    // R2b: the process image areas (T6.5). PE reads the model's 111, PA its
+    // 222 — same mirror path as DB/MK, just different area codes.
+    let pe = client
+        .read_area(Area::ProcessInput, 0, 0, 1, TransportSize::Word)
+        .await
+        .expect("read PE");
+    assert_eq!(pe.as_ref(), [0x00, 0x6F]);
+    let pa = client
+        .read_area(Area::ProcessOutput, 0, 0, 1, TransportSize::Word)
+        .await
+        .expect("read PA");
+    assert_eq!(pa.as_ref(), [0x00, 0xDE]);
+
     // W1: DBX 6.3 (pump) — the patched dispatch merges only the addressed bit.
     client
         .write_area(Area::DataBlock, 1, 6, TransportSize::Byte, &[0x08])
@@ -138,6 +161,40 @@ async fn s7_server_serves_the_model_over_snap7_client() {
     assert_eq!(
         sim.state().value("dev1", "count").map(|v| v.value),
         Some(Value::UInt(1_000_000))
+    );
+
+    // W4: PE/PA write-back (T6.5). Non-DB areas use the same unified path as
+    // DB/MK — a client write on the process image must reach the model, not
+    // only the mirror bytes.
+    client
+        .write_area(
+            Area::ProcessInput,
+            0,
+            2,
+            TransportSize::Word,
+            &0x2222u16.to_be_bytes(),
+        )
+        .await
+        .expect("write PE word");
+    assert_eq!(
+        sim.state().value("dev1", "pe_cmd").map(|v| v.value),
+        Some(Value::UInt(0x2222)),
+        "a PE write must reach the model"
+    );
+    client
+        .write_area(
+            Area::ProcessOutput,
+            0,
+            2,
+            TransportSize::Word,
+            &0x3333u16.to_be_bytes(),
+        )
+        .await
+        .expect("write PA word");
+    assert_eq!(
+        sim.state().value("dev1", "pa_cmd").map(|v| v.value),
+        Some(Value::UInt(0x3333)),
+        "a PA write must reach the model"
     );
 
     // R3: read-back proves the client sees the model-synced truth.

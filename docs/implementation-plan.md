@@ -538,10 +538,10 @@ M5 gate 后做了「计划 vs 代码」逐项审查（读断言，不看状态�
 | T6.2 | REST 补齐 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`。注意 manager 层的 `enabled: false` **不是**单实例停止（`apply_model` 会整套重绑，见 §7.2），实现单实例端点需要新的 manager 方法，不能复用 `apply_driver_cfg` | D62、`architecture.md` §7.3 |
 | T6.3 | IEC104 发送侧 k 窗口节流 + t1/t2/t3 超时 + 主动 TESTFR | `docs/status.md` §6 |
 | T6.4 | IEC104 非数值类型（String/Bytes/Timestamp）映射；SQ 打包 | `docs/status.md` §6 |
-| T6.5 | S7 的 PE/PA 区域 e2e（配置支持、测试未覆盖） | 本轮审查 |
-| T6.6 | PMU CFG 帧单位（PHUNIT/ANUNIT/DIGUNIT）断言 | 本轮审查（T5.2「单位」） |
+| ~~T6.5~~ | **done（2026-12-16）**：S7 e2e 覆盖 PE/PA 读 + 写回统一路径 | 本轮实施 |
+| ~~T6.6~~ | **done（2026-12-16）**：PMU e2e 断言 PHUNIT/ANUNIT/DIGUNIT/FNOM 字节偏移与值 | 本轮实施 |
 | ~~T6.7~~ | **done（2026-12-16）**：`feature-matrix` 增加 full 档 `cargo test --lib`，并反向验证有效性 | §7.2 |
 | ~~T6.8~~ | **done（2026-12-16）**：驱动层单实例 stop 隔离 + manager 禁用/停机状态上报；顺带修 `stop()` 谎报 running | §7.2 |
 | T6.9 | M5 协议面的完整可跑示例（现仅 1 份 M3/M4 示例） | 本轮审查 |
-| T6.10 | `omron-fins`/`plc-comm-slmp` 移入 dev-dependencies，清 Cargo 1.100 warning | `docs/status.md` §6 |
+| ~~T6.10~~ | **done（2026-12-16）**：`omron-fins`/`plc-comm-slmp`/`snap7-client` 移入 dev-dependencies（三者本就 test-only）；`melsec`/`fins` feature 改为空 feature；`unused dependency` warning 清零 | 本轮实施 |
 | — | 跨设备因果、历史数据、完整 61850/companion、Web/云/多租户/认证：**仍未立项** | §0 范围锁定 |
