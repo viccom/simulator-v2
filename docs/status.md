@@ -14,7 +14,7 @@
   `/metrics` 资源侧指标（CPU/RSS/fd）、设备 degraded 位上报、SSE `?interval_ms=` 周期参数已分别记入
   `architecture.md` §7.3 与 `coverage-matrix.md` §14 / §16 末注，另立任务 |
 | 阻塞 | 无 |
-| 最近代码提交 | M6-B：`3a286be` REST T6.2 产品面；`6a3bc3d` EIP T6.13 测试债；`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
+| 最近代码提交 | M6-B：`093d0bc` 帧层/边界补测合集 + D82/D83（T6.14）；`3a286be` REST T6.2 产品面；`6a3bc3d` EIP T6.13 测试债；`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，**78** 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **216 passed / 0 failed**（默认档 32 个 ok 块；本轮另 9 条用例在 full / modbus-rtu 档）；full 档 `--lib` **164 passed**；`m6b-e2e` 由 6 套增至 9 套（+`intervals`、`dlms_lifecycle`、`mapping_guardrails`）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
 
 ## 2. 里程碑
