@@ -9,6 +9,7 @@
 //! these tests also prove the window is real: before T6.3 the slave sent as
 //! fast as it liked and a silent master changed nothing.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -772,4 +773,121 @@ async fn flow_timings_go_through_the_lifecycle_and_apply_mode() {
 
     manager.stop();
     let _ = fs::remove_dir_all(dir);
+}
+
+/// The window throttles, it does not discard: a master that stops acknowledging
+/// is stalled at k frames, and everything withheld while the window was shut
+/// still arrives once it resumes - as long as it resumes within t1.
+///
+/// This is the case neither of the other two covers. Never acknowledging proves
+/// only the cut; acknowledging every frame never fills the window at all, so a
+/// server that dropped frames while parked would pass both of those and fail
+/// here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frames_held_by_a_full_window_are_delivered_after_it_reopens() {
+    // Four mapped points, k=2: one change burst cannot fit in the window.
+    // t1 is generous so the stall below tests recovery, not the escape timer.
+    let slave = Slave::start("k: 2, w: 1, t1_ms: 10000, t2_ms: 1000, t3_ms: 30000").await;
+    let mut master = Master::connect(&slave.addr);
+
+    // STARTDT opens the gate, and the slave reports every point as an initial
+    // change, so four COT=3 frames are queued against a window of two.
+    let stalled = collect(&mut master, Duration::from_millis(700));
+    let stalled_ioas = monitored_ioas(&stalled);
+    assert!(
+        !stalled_ioas.is_empty(),
+        "the slave pushed nothing after STARTDT"
+    );
+    assert!(
+        stalled_ioas.len() <= 2,
+        "window of 2 admitted {} frames without any acknowledgement",
+        stalled_ioas.len()
+    );
+    // The link is merely stalled, not broken: a read timeout rather than a close.
+    assert!(
+        !matches!(master.next_frame(Duration::from_millis(300)), Apdu::Closed),
+        "the slave cut a link that only stopped acknowledging, before t1"
+    );
+    // Reopening the window must release what was withheld, in order.
+    master.ack();
+    let resumed = collect(&mut master, Duration::from_millis(900));
+    let mut delivered = stalled_ioas.clone();
+    delivered.extend(monitored_ioas(&resumed));
+    let unique: BTreeSet<u32> = delivered.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        4,
+        "expected all four pushed points after the window reopened; \
+         stalled={:?} resumed={:?}",
+        stalled_ioas,
+        monitored_ioas(&resumed)
+    );
+    // N(S) is allocated at stamping time, so the withheld frames must follow the
+    // stalled ones with no gap and no duplicate sequence number.
+    assert!(
+        is_contiguous(&stalled, &resumed),
+        "sequence numbers were not contiguous across the stall boundary"
+    );
+}
+
+/// Collect I-frames for a window without acknowledging any of them. A close
+/// ends collection early (that is itself meaningful to the caller); a quiet
+/// interval simply keeps polling until the window is used up.
+fn collect(master: &mut Master, window: Duration) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let deadline = Instant::now() + window;
+    while Instant::now() < deadline {
+        match master.next_frame(Duration::from_millis(100)) {
+            Apdu::Frame(frame) => {
+                if Master::is_i_frame(&frame) {
+                    out.push(frame);
+                }
+            }
+            Apdu::Closed => break,
+            Apdu::Quiet => {}
+        }
+    }
+    out
+}
+
+/// IOA of every monitor-direction frame, i.e. which points were reported.
+fn monitored_ioas(frames: &[Vec<u8>]) -> Vec<u32> {
+    frames
+        .iter()
+        .filter_map(|frame| asdu::peel(frame).ok())
+        .filter(|peeled| peeled.ti != asdu::TI_C_IC)
+        .filter_map(|peeled| {
+            (peeled.body.len() >= 3).then(|| {
+                u32::from(peeled.body[0])
+                    | u32::from(peeled.body[1]) << 8
+                    | u32::from(peeled.body[2]) << 16
+            })
+        })
+        .collect()
+}
+
+/// N(S) of every I-frame, in receive order.
+fn send_counters(frames: &[Vec<u8>]) -> Vec<u16> {
+    frames
+        .iter()
+        .filter_map(|frame| match link::parse_apci(frame) {
+            Ok(link::FrameType::I { send_seq, .. }) => Some(send_seq),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Withheld frames must resume exactly where the stalled batch stopped:
+/// consecutive N(S) from 0, with no gap (a dropped frame) and no repeat.
+fn is_contiguous(stalled: &[Vec<u8>], resumed: &[Vec<u8>]) -> bool {
+    let all: Vec<u16> = send_counters(stalled)
+        .into_iter()
+        .chain(send_counters(resumed))
+        .collect();
+    !all.is_empty()
+        && all.first() == Some(&0)
+        && all
+            .iter()
+            .enumerate()
+            .all(|(index, value)| *value == index as u16)
 }

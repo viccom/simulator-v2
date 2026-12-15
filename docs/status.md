@@ -12,7 +12,7 @@
 | 下一个动作 | M6-B 起手 **T6.4**（IEC104 非数值类型 String/Bytes/Timestamp 映射 + SQ 打包），其后 §9.2 的 S7/EIP 测试债（T6.12/T6.13） |
 | 阻塞 | 无 |
 | 最近代码提交 | M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | `just gate-full` EXIT=0（2026-12-16，含新增 m6a-e2e recipe）； `cargo test -j 2 --workspace` **180 passed / 0 failed**（M6-A 前 149）； full 档 `--lib` **162 passed**；minimal 档测试仍通过；`serialport` 仍不在 default 树内 |
+| 门禁 | `just gate-full` EXIT=0（2026-12-16，含新增 m6a-e2e recipe）； `cargo test -j 2 --workspace` **181 passed / 0 failed**（M6-A 前 149）； full 档 `--lib` **162 passed**；minimal 档测试仍通过；`serialport` 仍不在 default 树内 |
 
 ## 2. 里程碑
 
@@ -25,7 +25,7 @@
 | M4 DriverManager + IEC104 | done | feature matrix、Manager/动态 config、IEC104 e2e |
 | M5 其余协议 + 迁移 | done | T5.1–T5.11 完成 + final gate 绿；收口补漏 T5.12/T5.13 亦完成 |
 | M6 backlog 重排 + 覆盖度表 | done | `docs/coverage-matrix.md`（D66–D68），T6.1 作废 |
-| **M6-A 协议覆盖面收口** | **done** | T6.3 IEC104 k 窗口 + t1/t2/t3、T6.15 伪确认码、T6.11 OPC UA 安全面、T6.11a subscription；`m6a-e2e` 入 gate-full；180 passed |
+| **M6-A 协议覆盖面收口** | **done** | T6.3 IEC104 k 窗口 + t1/t2/t3、T6.15 伪确认码、T6.11 OPC UA 安全面、T6.11a subscription；`m6a-e2e` 入 gate-full；181 passed |
 
 ## 3. M1 任务
 

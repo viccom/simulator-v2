@@ -951,7 +951,7 @@ P0/P1/P2/P3 四档重排（T6.1 作废，新增 T6.11/T6.11a/T6.12/T6.13/T6.14�
 命令与真实输出：
 
 ```text
-cargo test -j 2 -p simulator --test iec104_flow         -> 9 passed
+cargo test -j 2 -p simulator --test iec104_flow         -> 10 passed
 cargo test -j 2 -p simulator --test iec104_e2e          -> 3 passed
 cargo test -j 2 -p simulator --test iec104_third_party  -> 1 passed
 cargo test -j 2 -p sim-core iec104_flow                 -> 4 passed
@@ -1002,9 +1002,11 @@ master），强求会让合法的 101 面被拒。
 | 关掉主动 TESTFR 分支 | 两个 t3 用例失败 | `t3_idle_sends_testfr_...` 与 `unanswered_testfr_escalates_to_a_t1_disconnect` 双双 FAILED |
 | N(S) 乱序时「确认坏帧」（不 close 也不 return） | out_of_order 失败 | FAILED，报 `slave confirmed a frame whose N(S) was out of order` |
 | N(S) 乱序时忽略该帧但保持连接 | out_of_order 走另一条断言 | FAILED，报 `slave kept the link open across an N(S) gap` |
+| 窗口满时把装不下的帧**丢弃**而不是留到下一轮 | frames_held 失败 | FAILED，报 `expected all four pushed points after the window reopened; stalled=[11, 12] resumed=[14]`——IOA 13 被丢掉，正是这条用例存在的理由 |
+| driver callback 对缺失点返回 Good 默认值 | 期望订阅用例变红 | **没有变红**：未注册节点的 read 结果也不变，证明该状态出自库的地址空间查找，进而暴露我新写的订阅用例是**永真测试**，故删除（D77） |
 | 迁移里停用 `timing` 展平 | 迁移用例失败 | `iec104_timing_seconds_become_millisecond_options` FAILED |
 
-四次变异后都用备份文件恢复源码，恢复后 `iec104_flow` 8 例全绿。
+每次变异后都用备份文件恢复源码；恢复后 `iec104_flow` 10 例全绿，其中新增的 `frames_held` 因带时序另做了 6 连跑全绿。除上表七次外还做过两次：把 pki 实例序号钉回 0（精确复现 D74 的两条加密失败，见下文）、把 driver 读取配置证书对的分支改成忽略（`configured_certificate` 失败，见后文）。
 
 ### 修掉的一个 flake（不是靠重跑掩盖）
 
@@ -1095,7 +1097,7 @@ cargo test -j 2 -p simulator --test migration            -> 4 passed
 
 ```text
 just gate-full   -> EXIT=0（65 个 test result: ok 块）
-cargo test -j 2 --workspace                -> 180 passed / 0 failed
+cargo test -j 2 --workspace                -> 181 passed / 0 failed
 cargo test -j 2 -p simulator --features full --lib -> 162 passed
 cargo test -j 2 -p simulator --no-default-features --features rest -> 通过
 ```
