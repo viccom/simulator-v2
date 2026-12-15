@@ -212,14 +212,22 @@ async fn rest_exposes_features_model_devices_values_and_health() {
         !compiled.iter().any(|feature| feature == "melsec"),
         "{compiled:?}"
     );
-    // Protocols still reserved in the feature matrix but not registered, so they
+    #[cfg(feature = "fins")]
+    assert!(
+        compiled.iter().any(|feature| feature == "fins"),
+        "{compiled:?}"
+    );
+    #[cfg(not(feature = "fins"))]
+    assert!(
+        !compiled.iter().any(|feature| feature == "fins"),
+        "{compiled:?}"
+    );
+    // DLMS is still reserved in the feature matrix but not registered, so it
     // must never show up here even in the `full` build.
-    for reserved in ["fins", "dlms"] {
-        assert!(
-            !compiled.iter().any(|feature| feature == reserved),
-            "features endpoint advertised unimplemented protocol {reserved:?}"
-        );
-    }
+    assert!(
+        !compiled.iter().any(|feature| feature == "dlms"),
+        "features endpoint advertised unimplemented protocol dlms"
+    );
 
     let (status, body) = http(&harness.addr, "GET", "/api/v1/model", None);
     assert_eq!(status, 200);

@@ -1463,6 +1463,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "omron-fins"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f336901118c20a129a9137e5cf184b7c90b73cd94a3b7a157564adafb81c01c"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2201,6 +2210,7 @@ dependencies = [
  "ethernetip-connections",
  "ethernetip-logix",
  "iec104sim-core",
+ "omron-fins",
  "plc-comm-slmp",
  "rust-ethernet-ip",
  "serde",

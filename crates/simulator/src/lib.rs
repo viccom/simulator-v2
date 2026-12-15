@@ -9,6 +9,8 @@ pub mod driver_opcua;
 pub mod driver_rtu;
 #[cfg(feature = "eip")]
 pub mod eip;
+#[cfg(feature = "fins")]
+pub mod fins;
 #[cfg(feature = "iec101")]
 pub mod iec101;
 #[cfg(feature = "iec104")]
