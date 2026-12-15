@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use sim_core::data::DataValue;
 use sim_core::model::Model;
+use sim_core::quality::Quality;
 use sim_core::snapshot::Snapshot;
 use sim_core::value::Value;
 use sim_core::write::{WriteError, WriteRequest, WriteSource};
@@ -27,6 +28,9 @@ pub struct SimulationState {
     pub model: Arc<Model>,
     snapshot: Arc<RwLock<Snapshot>>,
     write_tx: Sender<WriteRequest>,
+    /// D37/D63: quality reporting for the protocol faces that have no quality
+    /// field on the wire. Shared by every reader so one fault warns once.
+    quality: crate::projection::QualityWatcher,
     stop: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
     started: Instant,
@@ -45,6 +49,33 @@ impl SimulationState {
             .device(device)
             .and_then(|device| device.get(variable))
             .cloned()
+    }
+
+    /// Project one point for a protocol face that cannot carry quality
+    /// (Modbus TCP/RTU, S7, EtherNet/IP, MELSEC, FINS, PMU, DLMS).
+    ///
+    /// The value is returned **unchanged** — these protocols have no quality
+    /// field, and inventing one would be a lie on the wire (D37). What this
+    /// adds is visibility: the first projection of a degraded point warns once
+    /// per episode, so an operator can tell a stale/bad value from a healthy
+    /// one without a protocol-level quality nibble.
+    pub fn project(&self, face: &str, device: &str, variable: &str) -> Option<DataValue> {
+        let value = self.value(device, variable)?;
+        self.quality.check(face, device, variable, value.quality);
+        Some(value)
+    }
+
+    /// Record a degraded projection taken from an already-cloned snapshot.
+    /// Batched readers (Modbus) use this so one snapshot clone still feeds
+    /// every point through the same episode tracker.
+    pub fn observe_projected(&self, face: &str, device: &str, variable: &str, quality: Quality) {
+        self.quality.check(face, device, variable, quality);
+    }
+
+    /// Points currently inside a degradation episode (sorted). Observability
+    /// surface for tests and for a future `/metrics` face.
+    pub fn degraded_points(&self) -> Vec<String> {
+        self.quality.degraded_points()
     }
 
     pub fn write(
@@ -129,6 +160,7 @@ impl SimulationHandle {
             model: model.clone(),
             snapshot: Arc::new(RwLock::new(initial)),
             write_tx,
+            quality: crate::projection::QualityWatcher::new(),
             stop: Arc::new(AtomicBool::new(false)),
             ready: Arc::new(AtomicBool::new(false)),
             started: Instant::now(),

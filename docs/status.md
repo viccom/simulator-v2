@@ -7,9 +7,9 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done**；M5 收口补漏 T5.12 done，T5.13 进行中 |
-| 当前 task | T5.12 已完成；T5.13（D37 无质量协议质量告警）进行中 |
-| 下一个动作 | 实现 T5.13（`QualityWatcher`），然后重跑 `just gate` |
+| 当前 milestone | **M1–M5 done** + M5 收口补漏（T5.12/T5.13）完成 |
+| 当前 task | T5.12 与 T5.13 均已完成；M5 收口补漏结束 |
+| 下一个动作 | 无（M5 及其收口补漏已关闭）；后续按 `implementation-plan.md` §9 M6 backlog 立项 |
 | 阻塞 | 无 |
 | 最近代码提交 | M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration/differential、`6a8afb2` type library；final gate commit 见 HEAD |
 | 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0）：workspace 141 例；七协议 e2e + RTU + migration/differential/examples + full smoke + feature matrix |
@@ -23,7 +23,7 @@
 | M2 sim-lua | done | VM/沙箱/ctx/热加载/physics/储罐 |
 | M3 Modbus + OPC UA + REST | done | Modbus 多 unit、OPC UA 地址空间、REST/SSE、跨协议 e2e |
 | M4 DriverManager + IEC104 | done | feature matrix、Manager/动态 config、IEC104 e2e |
-| M5 其余协议 + 迁移 | done | T5.1–T5.11 完成 + final gate 绿；收口补漏 T5.12/T5.13 进行中 |
+| M5 其余协议 + 迁移 | done | T5.1–T5.11 完成 + final gate 绿；收口补漏 T5.12/T5.13 亦完成 |
 
 ## 3. M1 任务
 
@@ -137,7 +137,7 @@
 | T5.10 设备类型库 + examples | done | `types/` 8 类模板；`new-device` CLI；`tests/examples.rs` 3 例；`docs/config-reference.md` |
 | T5.11 final gate | done | `just gate-full` EXIT=0；workspace 141；全协议 e2e + full smoke + 文档收口 |
 | T5.12 MELSEC/FINS 字序 high_low | done | `melsec/image.rs` + `fins/image.rs` 各 4 单测；`*_high_low_word_order_reverses_32bit_values` e2e 各 1 例（原始字序列 + 写回）；顺带修 registry full 档失效断言 |
-| T5.13 D37 无质量协议质量告警 | pending | 审查发现：7 个无质量面只取 value，degraded 的 Bad 静默返回（形态见 D63） |
+| T5.13 D37 无质量协议质量告警 | done | `projection.rs` `QualityWatcher` + `SimulationState::project/observe_projected`；7 面无质量面接线（Modbus 双 face 分开上报）；单测 4 例 + `tests/quality_projection.rs` 真实 Lua degraded → Modbus 读回 |
 
 ### 2026-12-15 / M5 / T5.8 Modbus RTU
 
@@ -155,8 +155,8 @@
 - **T5.9 的「v1/v2 双跑响应差分」未实现**，正式记为偏差 D64，转 T6.1。当前差分是
   「按 v1 源码语义钉死首拍值 + 投影逐点比对」，**线格式级差异未覆盖**（如 v1 Modbus
   由独立线程刷存储、比 REST 滞后一个 `update_ms`）。
-- **MELSEC/FINS `word_order: high_low` 零测试** → T5.12（本轮补）。
-- **D37 在无质量协议上未落地**（degraded 的 Bad 值静默返回）→ T5.13（本轮补，形态见 D63）。
+- **MELSEC/FINS `word_order: high_low` 零测试** → T5.12（本轮已补，含读写两侧线序断言）。
+- **D37 在无质量协议上未落地**（degraded 的 Bad 值静默返回）→ T5.13（本轮已补，形态见 D63：值不变，按 episode 告警一次）。
 - 覆盖不足、本轮不补：S7 的 PE/PA 未测（T6.5）、PMU 单位未断言（T6.6）、
   `feature_gates` full 档未入 just 门禁（T6.7）、`driver_manager` 缺单实例 stop 隔离断言（T6.8）。
 - **架构文档超前于实现**：`GET /metrics`、`GET /api/v1/drivers`、

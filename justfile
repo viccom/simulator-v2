@@ -57,5 +57,6 @@ m5-e2e:
     cargo test -j 2 -p simulator --test migration
     cargo test -j 2 -p simulator --test differential
     cargo test -j 2 -p simulator --test examples
+    cargo test -j 2 -p simulator --test quality_projection
 
 gate-full: gate m3-e2e m4-e2e m5-e2e feature-matrix

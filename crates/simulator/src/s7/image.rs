@@ -245,7 +245,7 @@ impl S7Image {
     fn read_point(&self, point_ref: &str) -> Option<f64> {
         let (device, variable) = point_ref.split_once('.')?;
         self.state
-            .value(device, variable)
+            .project("s7", device, variable)
             .map(|value| match &value.value {
                 Value::Bool(on) => f64::from(u8::from(*on)),
                 v => v.as_f64().unwrap_or(0.0),

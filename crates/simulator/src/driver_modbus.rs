@@ -318,13 +318,14 @@ pub(crate) fn dispatch_pdu(
     unit_id: u8,
     map: &ModbusMap,
     state: &SimulationState,
+    face: &str,
 ) -> Result<Vec<u8>, u8> {
     let Some(&function) = pdu.first() else {
         return Err(0x01);
     };
     match function {
-        1 | 2 => read_bits(pdu, unit_id, map, state),
-        3 | 4 => read_registers(pdu, unit_id, map, state),
+        1 | 2 => read_bits(pdu, unit_id, map, state, face),
+        3 | 4 => read_registers(pdu, unit_id, map, state, face),
         5 | 6 => write_single(pdu, unit_id, map, state),
         15 | 16 => write_multiple(pdu, unit_id, map, state),
         _ => Err(0x01),
@@ -336,7 +337,7 @@ fn respond(frame: &[u8], map: &ModbusMap, state: &SimulationState) -> Vec<u8> {
     let unit_id = frame[6];
     let pdu = &frame[7..];
     let function = pdu.first().copied().unwrap_or(0);
-    match dispatch_pdu(pdu, unit_id, map, state) {
+    match dispatch_pdu(pdu, unit_id, map, state, "modbus") {
         Ok(response_pdu) => success(transaction, unit_id, &response_pdu),
         Err(code) => exception(transaction, unit_id, function, code),
     }
@@ -362,6 +363,7 @@ fn read_bits(
     unit_id: u8,
     map: &ModbusMap,
     state: &SimulationState,
+    face: &str,
 ) -> Result<Vec<u8>, u8> {
     if pdu.len() != 5 {
         return Err(0x03);
@@ -385,7 +387,7 @@ fn read_bits(
     for offset in 0..quantity {
         let point_address = address.wrapping_add(offset);
         let point = map.get(unit_id, kind, point_address).ok_or(0x02)?;
-        let value = snapshot_value(&snapshot, point).ok_or(0x04)?;
+        let value = snapshot_value(&snapshot, point, state, face).ok_or(0x04)?;
         if value_as_bool(&value) {
             data[usize::from(offset) / 8] |= 1 << (offset % 8);
         }
@@ -400,6 +402,7 @@ fn read_registers(
     unit_id: u8,
     map: &ModbusMap,
     state: &SimulationState,
+    face: &str,
 ) -> Result<Vec<u8>, u8> {
     if pdu.len() != 5 {
         return Err(0x03);
@@ -433,7 +436,7 @@ fn read_registers(
         if overlap_start >= overlap_end {
             continue;
         }
-        let value = snapshot_value(&snapshot, point).ok_or(0x04)?;
+        let value = snapshot_value(&snapshot, point, state, face).ok_or(0x04)?;
         let words = point_words(point, &value);
         for register in overlap_start..overlap_end {
             let point_offset = usize::from((register - point_start) as u16);
@@ -613,11 +616,23 @@ fn map_write_error(error: WriteError) -> u8 {
     }
 }
 
-fn snapshot_value(snapshot: &Snapshot, point: &ModbusPoint) -> Option<Value> {
-    snapshot
+/// Project one mapped point out of an already-cloned snapshot.
+///
+/// Modbus reads a whole register range per request, so it clones the snapshot
+/// once and walks it (rather than calling `SimulationState::project` per point).
+/// The quality still has to be observed, because the wire format has no quality
+/// field: `observe_projected` records the episode exactly like `project` does.
+fn snapshot_value(
+    snapshot: &Snapshot,
+    point: &ModbusPoint,
+    state: &SimulationState,
+    face: &str,
+) -> Option<Value> {
+    let value = snapshot
         .device(&point.device)
-        .and_then(|device| device.get(&point.variable))
-        .map(|value| value.value.clone())
+        .and_then(|device| device.get(&point.variable))?;
+    state.observe_projected(face, &point.device, &point.variable, value.quality);
+    Some(value.value.clone())
 }
 
 fn point_width(point: &ModbusPoint) -> u16 {

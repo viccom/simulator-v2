@@ -25,6 +25,7 @@ pub mod migrate;
 pub mod plc_common;
 #[cfg(feature = "pmu")]
 pub mod pmu;
+pub mod projection;
 pub mod registry;
 #[cfg(feature = "rest")]
 pub mod rest;

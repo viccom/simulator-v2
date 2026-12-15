@@ -335,7 +335,7 @@ impl FinsImage {
     fn read_point(&self, point: &str) -> Option<f64> {
         let (device, variable) = point.split_once('.')?;
         self.state
-            .value(device, variable)
+            .project("fins", device, variable)
             .map(|value| match &value.value {
                 Value::Bool(on) => f64::from(u8::from(*on)),
                 v => v.as_f64().unwrap_or(0.0),

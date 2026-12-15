@@ -296,10 +296,11 @@ fn run(
                                 continue;
                             }
                             let function = pdu.first().copied().unwrap_or(0);
-                            let response = match dispatch_pdu(pdu, unit_id, &map, &state) {
-                                Ok(pdu) => frame(unit_id, &pdu),
-                                Err(code) => frame(unit_id, &[function | 0x80, code]),
-                            };
+                            let response =
+                                match dispatch_pdu(pdu, unit_id, &map, &state, "modbus-rtu") {
+                                    Ok(pdu) => frame(unit_id, &pdu),
+                                    Err(code) => frame(unit_id, &[function | 0x80, code]),
+                                };
                             if port.write_all(&response).is_err() || port.flush().is_err() {
                                 return;
                             }

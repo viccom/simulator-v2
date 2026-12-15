@@ -459,11 +459,37 @@ M5 gate 后做了「计划 vs 代码」逐项审查（读断言，不看状态�
   所有无质量面（Modbus TCP/RTU、S7、EIP、MELSEC、FINS、PMU、DLMS）只取 `value`，
   `quality` 完全不参与——degraded 设备置 `Bad` 后（`crates/sim-core/src/runtime.rs:279`），
   协议侧静默返回坏值，运维无法从日志发现（`docs/status.md` 的 IEC104 记录同样依赖这条）。
-- 实现：按 D63 在 `SimulationState` 的投影读取入口加 `QualityWatcher`（episode 去重告警 +
-  可断言计数），7 个无质量面统一改走该入口；不改 wire 语义、不伪造 quality 字段。
+- 实现：按 D63 在 `SimulationState` 增加投影读取入口 `project` / `observe_projected`，内部由
+  `crates/simulator/src/projection.rs` 的 `QualityWatcher` 做 episode 去重告警与可断言的
+  `degraded_points()`；7 个无质量面（Modbus TCP/RTU 经 `snapshot_value`、S7/EIP/MELSEC/FINS/DLMS/PMU
+  经 `project`）统一走该入口。不改 wire 语义、不伪造 quality 字段。Modbus 与 RTU 分别以
+  `modbus` / `modbus-rtu` 为 face 名上报（`dispatch_pdu` 加 `face` 形参），与 D56 的两面区分一致。
 - 测试：watcher 单测（首次劣化告警 1 次、持续劣化不重复、恢复后再次劣化重新告警）；
   一例端到端：设备 degraded 后经 Modbus TCP 读回仍拿到最后值，且告警发生一次。
 - 验收：`cargo test -j 2 -p simulator --lib projection` + `just gate`。
+
+#### T5.13 完成记录（2026-12-16）
+
+- 落地：`crates/simulator/src/projection.rs`（`QualityWatcher`：episode 去重 + `degraded_points()`）；
+  `SimulationState` 新增 `project` / `observe_projected` / `degraded_points`，并持有唯一的 watcher
+  实例（按 `device.variable` 记账，跨驱动共用，所以同一点被 Modbus/S7/REST 同时读也只算一次故障）。
+- 接线：S7/EIP/MELSEC/FINS/DLMS/PMU 的逐点读改走 `state.project("<face>", …)`；
+  Modbus 保持「每请求 clone 一次快照」的批量路径，在 `snapshot_value` 里调
+  `observe_projected(face, …)`，并由 `dispatch_pdu` 新增 `face` 形参把 `modbus` 与
+  `modbus-rtu` 分开上报（D56 的两个面各自可归因）。
+- 热路径：`check` 先读 `AtomicUsize` 计数，健康且无在记录事件时**不加锁、不分配 key**
+  （FC3 一次 125 寄存器 = 125 次调用）；单测 `the_fast_path_reopens_after_every_point_recovers`
+  保证计数器不会漂移、事件关闭后快路径不会吞掉新故障。
+- 测试：`projection.rs` 单测 4 例（episode 只报一次 / 恢复后再故障重新报 / 按点独立 /
+  `check` 与 `observe` 共用状态 / 快路径复归）；`tests/quality_projection.rs` 1 例真实链路
+  （`required-features = ["modbus", "lua"]`）：真让一台设备的 Lua 每拍 error → 达到
+  `fail_threshold` → degraded → 值置 Bad 冻结，再经**真实 Modbus TCP 服务**读回。
+  断言三件事：坏值照旧返回最后值（不伪造 quality）、同服务上的健康点不受影响、
+  再读 20 次仍只算一个 episode。
+- wire 语义：**未改**。这些协议仍然返回原值、不新增 quality 字段（D37 红线）；
+  新增的只是可观测性（stderr 告警 + `degraded_points()`）。
+- 门禁：`quality_projection` 已加入 `m5-e2e`；full 档 clippy `-D warnings`、minimal 档
+  clippy + build + test、`just gate-full` 全绿。
 
 ## 8. 阻塞与降级
 

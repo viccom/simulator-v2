@@ -189,3 +189,8 @@ required-features = []
 name = "examples"
 path = "tests/examples.rs"
 required-features = ["modbus", "opcua", "iec104", "lua"]
+
+[[test]]
+name = "quality_projection"
+path = "tests/quality_projection.rs"
+required-features = ["modbus", "lua"]

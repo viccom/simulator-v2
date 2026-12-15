@@ -674,3 +674,54 @@ e2e 用第三方客户端读**原始字序列**，让线序本身可断言：
     cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings -> Finished
 
 结论：pass。
+
+### 2026-12-16 / M5 收口 / T5.13 D37 无质量协议质量告警
+
+`QualityWatcher` 契约（episode 去重）：
+
+    cargo test -j 2 -p simulator --lib projection
+    -> projection::tests::a_degradation_episode_is_reported_once ... ok
+    -> projection::tests::episodes_are_tracked_per_point ... ok
+    -> projection::tests::check_shares_state_with_observe ... ok
+    -> projection::tests::the_fast_path_reopens_after_every_point_recovers ... ok
+    -> test result: ok. 4 passed
+
+真实链路（真让 Lua 每拍 error → 达到 fail_threshold → degraded → 值置 Bad 冻结，
+再经真实 Modbus TCP 服务读回）：
+
+    cargo test -j 2 -p simulator --test quality_projection -- --nocapture
+    -> warning: [modbus] point bad1.value is bad and has no quality field on this protocol; serving the last value
+    -> degraded_points_are_still_served_but_reported_once ... ok
+    -> test result: ok. 1 passed
+
+上面整轮只出现**一条** warning，而用例在判定 episode 时又读了该点 20+ 次——
+这就是 D63 的去重效果（未去重时会是 20+ 条）。同一用例还断言：
+坏点仍返回冻结的最后值 33.0（脚本先成功 3 拍出 33.0 才开始 error；若断言写成 0.0
+  就分不清「返回冻结值」和「从没写过值」，所以特意让故障前先产出一个非零好值）、
+同服务上的健康点 `ok1.value` 不受影响仍读到 42.0、
+`degraded_points()` 恒为 `["bad1.value"]` 单条。
+
+接线覆盖（7 个无质量面，逐点读走 `SimulationState::project`；Modbus 走批量快照，
+在 `snapshot_value` 内调 `observe_projected`，并用 `dispatch_pdu` 新增的 `face` 形参
+把 `modbus` 与 `modbus-rtu` 分开上报）：
+
+    s7/image.rs:248  .project("s7", …)
+    eip/image.rs:261 .project("eip", …)
+    melsec/image.rs:356 .project("melsec", …)
+    fins/image.rs:338 .project("fins", …)
+    dlms/store.rs:100 .project("dlms", …)
+    pmu/server.rs:237 .project("pmu", …)
+    driver_modbus.rs:388,436 snapshot_value(…, face) → observe_projected(face, …)
+    driver_rtu.rs:299 dispatch_pdu(…, "modbus-rtu")
+
+回归（接线动了所有驱动的读路径，故跑全量门禁）：
+
+    just gate-full -> EXIT=0，58 个 test result: ok（workspace 146 例）
+    cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings -> 干净
+    cargo clippy -j 2 -p simulator --no-default-features --features rest --all-targets -- -D warnings -> 干净
+    cargo test -j 2 -p simulator --no-default-features --features rest -> 全绿
+
+`quality_projection` 已加入 `just m5-e2e`（`required-features = ["modbus", "lua"]`，D53），
+`just gate-full` 日志中该用例出现两次（workspace 档 + 单独入闸档），均 ok。
+
+结论：pass。wire 语义未改，只增加可观测性。

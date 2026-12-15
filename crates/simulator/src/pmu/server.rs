@@ -234,7 +234,7 @@ pub(crate) fn encode_data_frame_state(
     let mut sample = |name: &str| -> f64 {
         let (device, variable) = name.split_once('.').unwrap_or((name, ""));
         state
-            .value(device, variable)
+            .project("pmu", device, variable)
             .map(|value| match &value.value {
                 sim_core::value::Value::Bool(b) => f64::from(u8::from(*b)),
                 v => v.as_f64().unwrap_or(0.0),
