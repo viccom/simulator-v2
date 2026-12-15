@@ -117,7 +117,7 @@ v1 证据：`integration_iec104.rs`、`integration_iec104_control.rs`、`integra
 | **发送侧 k 窗口节流** | 有 | `k` 可配但 `push_changes` 形参是 `_k`（`server.rs:517`）未使用；`SeqState::in_flight` 存在（`link.rs:236`）却不被 server 调用 | **缺口** → T6.3 |
 | **t1/t2/t3 超时 + 主动 TESTFR** | 有（t3 空闲发 TESTFR、t1 缺 CON 断开） | server 循环只有 `push` interval（`server.rs:316`），无 `Instant`/超时分支；只**应答**对端 TESTFR，从不主动发 | **缺口** → T6.3 |
 | strict GI reject（非 `TI_C_IC` / VSQ≠single / QOI≠20 → 不应 GI） | 有 | **实现有**：`check_gi` → `GiVerdict::{RejectNotIc,RejectBadVsq,RejectBadQoi}`，server 对非 Accept 只回 echo 不做 GI（`server.rs:422-431`）；**测试无该三例** | 部分 → T6.14 |
-| **unknown TI / unknown CA 的伪确认码** | 有：unknown TI → `COT 44\|0x40`、unknown CA → `COT 46\|0x40`（`v1 iec104/server.rs:754,764` + `integration_iec104.rs:507-515`） | **行为不符**：v2 对未识别 TI 与 foreign CA 一律回 `COT 7\|0x40`（ACTCON\|NEG，`server.rs:507`；`asdu.rs` 未定义 44/46 伪码，只在 clock-sync 路径用 45/47）。master 能从 NEG 位判出失败，但读到的 cause 不是标准伪码 | **缺口** → T6.15 |
+| **unknown TI / unknown CA 的伪确认码** | 有：unknown TI → `COT 44\|0x40`、unknown CA → `COT 46\|0x40`（`v1 iec104/server.rs:754,764` + `integration_iec104.rs:507-515`） | **行为不符**：v2 对未识别 TI 与 foreign CA 一律回 `COT 7\|0x40`（ACTCON\|NEG，`server.rs:507`；`asdu.rs` 未定义 44/46 伪码，只在 clock-sync 路径用 45/47）。master 能从 NEG 位判出失败，但读到的 cause 不是标准伪码。**注意**：v2 现有测试主动钉死了这个非标准码——`iec104_e2e.rs:347` 断言 unknown TI 回 `(TI 52, COT_ACTCON, neg=true)`、`:362` 断言 foreign CA 的 `cot == COT_ACTCON`。所以 T6.15 是**行为变更**（需同步改这两条断言 + 追加决策），不是纯补测，不能靠放宽测试达成 | **缺口（行为不符）** → T6.15 |
 | **String/Bytes/Timestamp → 104 TI 映射** | 有 | `value_as_f64`（`server.rs:543`）把非数值折叠成 0.0，无对应 TI | **缺口** → T6.4 |
 | **SQ 打包（多信息元素单帧）** | 有 | 每帧一个信息对象 | **缺口** → T6.4 |
 
@@ -128,6 +128,9 @@ v1 证据：`integration_iec104.rs`、`integration_iec104_control.rs`、`integra
 类型不匹配都能拒），但未识别 TI 与 foreign CA 都回 `7|0x40`，而 v1 与标准蓝图分别回
 `44|0x40`（unknown type identification）和 `46|0x40`（unknown CA）。master 靠 NEG 位
 仍能判出失败，但按 cause 码统计/告警的上位机会把这两种情况误归为"普通拒绝"。
+改它的成本不止是实现：v2 有两条断言把现状钉住了（见上表），所以要先在 decisions.md
+记一条「采用标准伪码，接受这两条断言改写」，再动代码——**不能**为了让 T6.15 通过而
+悄悄放宽断言，那属于绕门禁。
 
 ## 6. IEC 60870-5-101
 

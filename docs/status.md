@@ -9,7 +9,7 @@
 |---|---|
 | 当前 milestone | **M1–M5 done** + 收口补漏（T5.12/T5.13、T6.5–T6.10）完成；M6 未开工 |
 | 当前 task | 无进行中项。已交付 `docs/coverage-matrix.md`（v1↔v2 协议能力覆盖度对照，D68 口径）并据此重排 M6 backlog |
-| 下一个动作 | M6 起手做 P0 三条：**T6.3**（IEC104 k 节流 + t1/t2/t3 + 主动 TESTFR）、**T6.15**（IEC104 伪确认码 `44/46`，现一律 `7|NEG`）、**T6.11**（OPC UA 安全面：策略/证书/账号）。全量见 `implementation-plan.md` §9 |
+| 下一个动作 | M6 起手做 P0 三条：**T6.3**（IEC104 k 节流 + t1/t2/t3 + 主动 TESTFR）、**T6.15**（IEC104 伪确认码 `44/46`，现一律 `7\|NEG`）、**T6.11**（OPC UA 安全面：策略/证书/账号）。全量见 `implementation-plan.md` §9 |
 | 阻塞 | 无 |
 | 最近代码提交 | M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration/differential、`6a8afb2` type library；final gate commit 见 HEAD |
 | 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0 / 59 项 ok）；`cargo test -j 2 --workspace` 在 HEAD `21e58df` 复跑 **149 passed / 0 failed**（2026-12-16 实测，含七协议 e2e + RTU pty + migration/differential/examples + full smoke + feature matrix）；full 档 `--lib` 162 passed |
