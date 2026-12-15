@@ -12,6 +12,8 @@ pub mod iec101;
 #[cfg(feature = "iec104")]
 pub mod iec104;
 pub mod manager;
+#[cfg(feature = "pmu")]
+pub mod pmu;
 pub mod registry;
 #[cfg(feature = "rest")]
 pub mod rest;

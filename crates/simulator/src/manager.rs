@@ -390,6 +390,10 @@ fn build_driver(model: &Arc<Model>, driver_id: &str) -> anyhow::Result<Box<dyn P
         (Protocol::Iec101, sim_core::transport::Transport::Serial) => Ok(Box::new(
             crate::iec101::Iec101Server::bind(model, driver_id)?,
         )),
+        #[cfg(feature = "pmu")]
+        (Protocol::Pmu, sim_core::transport::Transport::Tcp) => {
+            Ok(Box::new(crate::pmu::PmuServer::bind(model, driver_id)?))
+        }
         #[cfg(feature = "opcua")]
         (Protocol::Opcua, sim_core::transport::Transport::Tcp) => Ok(Box::new(
             crate::driver_opcua::OpcuaServer::bind(model, driver_id)?,
@@ -412,6 +416,8 @@ pub fn available_features() -> Vec<&'static str> {
         "modbus",
         #[cfg(feature = "iec101")]
         "iec101",
+        #[cfg(feature = "pmu")]
+        "pmu",
         #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
         "modbus-rtu",
         #[cfg(feature = "opcua")]
