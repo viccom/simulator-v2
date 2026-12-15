@@ -540,11 +540,14 @@ M5 gate 后做了「计划 vs 代码」逐项审查（读断言，不看状态�
 
 ### 9.1 P0 — 协议正确性缺口（实现本身没有，影响真实采集端）
 
+**P0 已全部关闭（M6-A，见 §10）**：下面四条保留原文以便追溯当初的判定依据，
+最终状态以 §10 与 `docs/coverage-matrix.md` 为准。
+
 | 项 | 内容 | 来源 |
 |---|---|---|
-| T6.3 | **IEC104 链路监督**：发送侧 k 窗口节流（`k` 已可配但 `push_changes` 形参是 `_k`、`SeqState::in_flight` 未被 server 使用）+ t1/t2/t3 三个计时器 + 空闲主动 TESTFR + 超时断开 | §5 |
-| T6.15 | **IEC104 伪确认码对齐**：未识别 TI 应回 `COT 44\|NEG`、unknown CA 应回 `COT 46\|NEG`（v1 `iec104/server.rs:754,764` 即如此并有断言），v2 现在一律回 `COT 7\|NEG`（`server.rs:507`，`asdu.rs` 只有 45/47 且仅 clock-sync 路径用）。master 靠 NEG 位仍能判失败，但 cause 不是标准伪码 → 属规范正确性缺口，不是测试债。**注意这是行为变更**：`iec104_e2e.rs:347`（unknown TI → `COT_ACTCON`+neg）与 `:362`（foreign CA → `cot == COT_ACTCON`）两条断言把现状钉住了，必须先追加决策再同步改写这两条断言，不得靠放宽测试达成。顺带补 strict-GI 三例拒绝断言（`check_gi`/`GiVerdict` 已实现，零测试） | §5 |
-| T6.11 | **OPC UA 安全面**：`security_policies`（Basic256Sha256 + SignAndEncrypt）+ 证书/私钥加载配置路径 + `users`（用户名密码、`anonymous: false`、错密码拒绝）+ 加密会话读写 e2e。当前端点硬编码 `SecurityPolicy::None`（`driver_opcua.rs:139`），schema 无对应字段。按 D42 先做依赖审查（async-opcua 已带 crypto，预计不新增依赖） | §13 |
+| ~~T6.3~~ | **IEC104 链路监督**：发送侧 k 窗口节流（`k` 已可配但 `push_changes` 形参是 `_k`、`SeqState::in_flight` 未被 server 使用）+ t1/t2/t3 三个计时器 + 空闲主动 TESTFR + 超时断开 | §5 |
+| ~~T6.15~~ | **IEC104 伪确认码对齐**：未识别 TI 应回 `COT 44\|NEG`、unknown CA 应回 `COT 46\|NEG`（v1 `iec104/server.rs:754,764` 即如此并有断言），v2 现在一律回 `COT 7\|NEG`（`server.rs:507`，`asdu.rs` 只有 45/47 且仅 clock-sync 路径用）。master 靠 NEG 位仍能判失败，但 cause 不是标准伪码 → 属规范正确性缺口，不是测试债。**注意这是行为变更**：`iec104_e2e.rs:347`（unknown TI → `COT_ACTCON`+neg）与 `:362`（foreign CA → `cot == COT_ACTCON`）两条断言把现状钉住了，必须先追加决策再同步改写这两条断言，不得靠放宽测试达成。顺带补 strict-GI 拒绝断言：可达分支为 VSQ、QOI 值、QOI 长度三例，第四臂 `RejectNotIc` 在 `TI_C_IC` 匹配分支内按构造不可达 | §5 |
+| ~~T6.11~~ | **OPC UA 安全面**：`security_policies`（Basic256Sha256 + SignAndEncrypt）+ 证书/私钥加载配置路径 + `users`（用户名密码、`anonymous: false`、错密码拒绝）+ 加密会话读写 e2e。当前端点硬编码 `SecurityPolicy::None`（`driver_opcua.rs:139`），schema 无对应字段。按 D42 先做依赖审查（async-opcua 已带 crypto，预计不新增依赖） | §13 |
 
 理由：v2 可无限堆积在途 I 帧、链路静默也不断开——对接带监督窗口的生产 master 会暴露；
 OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试"能关掉的。
@@ -553,7 +556,7 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 
 | 项 | 内容 | 来源 |
 |---|---|---|
-| T6.11a | OPC UA **subscription + monitored item** e2e：`SimpleNodeManagerImpl::create_value_monitored_items`（async-opcua 0.19 `node_manager/memory/simple.rs:187`）在节点存在 read callback 时把它装成 sampler，v2 每个变量都 `add_read_callback`，故能力很可能已具备但未证实。先用一个 e2e 判定，通则记覆盖，不通升级为缺口 | §13 |
+| ~~T6.11a~~ | OPC UA **subscription + monitored item** e2e：`SimpleNodeManagerImpl::create_value_monitored_items`（async-opcua 0.19 `node_manager/memory/simple.rs:187`）在节点存在 read callback 时把它装成 sampler，v2 每个变量都 `add_read_callback`，故能力很可能已具备但未证实。先用一个 e2e 判定，通则记覆盖，不通升级为缺口 | §13 |
 | T6.4 | IEC104 非数值类型映射（String/Bytes/Timestamp → 对应 TI；现在 `value_as_f64` 折叠成 0.0）+ SQ 打包 | §5 |
 | T6.12 | **S7 测试债（e2e 层）**：u8/i8（`S7Type:67-68` 已有变体）、clock 往返、WORD/INT/DWORD/REAL length 语义、multi-item write、`max_connections`、`idle_timeout_s`（`s7/server.rs:29-30,86-87,116-117,166-167` 已全接线）、两并发/流水线、畸形与半 TPKT。**注**：重叠映射拒绝**已有单测**（`m1.rs:205,250` + `s7/config.rs:268,296`），不在本条。附带**裁决** T/C 区（`S7Area` 只有 Db/Mk/Pe/Pa，`config.rs:31-38` → 实现缺口）与跨 PDU 26 项分片是否做 | §8 |
 | T6.13 | **EIP 测试债**：11 种 CIP 类型读写（`EipTagType` 全映射已在 `eip/config.rs:70-82`）、run/idle header、运行时新建点出现在 tag + input assembly、删除点清零；重复 tag 拒绝**已有单测**（`eip/image.rs:446`），本条只补 e2e 侧启动拒绝 | §9 |
@@ -680,8 +683,14 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
   再断言 `send_initial_values` 的首值正确。
 - **失败分支**：若订阅确实不通，升级为缺口并在同批内实现（届时若需要 `trust_client_certs`
   之外的库能力，先按 D42 记决策）。
-- **顺带钉死一个语义**：callback 在点缺失时返回 `BadNodeIdUnknown`，所以模型删点后
-  订阅通知应带该 status 而非静默停发——写成断言。
+- **原「顺带钉死一个语义」经实测不可观测，已删除（D77）**：未注册节点在 async-opcua 里
+  根本没有 sampler（只有已注册 read callback 的节点才会被 `add_sampler`），因此既不会静默
+  投旧值也不会投状态码，而是**零通知**；把 driver callback 改成返回 Good 默认值也不改变
+  该节点的 read 结果（`BadNodeIdUnknown` 出自地址空间查找，不是 callback）。照原样写会
+  是永真断言，故不保留。它想防的风险由**更强且可观测**的保证接管：模型变更必经 `rebuild`，
+  而 rebuild 拆服务器并使旧会话整体失效（`opcua_e2e::opcua_rebuild_...` 已断言），
+  旧订阅不可能继续投已删点的旧值。同时把 `missing_node_reads_...` 收紧为
+  「状态恰为 `BadNodeIdUnknown` 且不携带 payload」，并注明状态来源，不再误记为 callback 之功。
 
 ### M6-A gate
 

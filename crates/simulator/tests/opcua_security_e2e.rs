@@ -490,8 +490,14 @@ async fn untrusted_client_certificate_is_refused_by_default() {
     );
 }
 
-/// Reading a node the model does not serve is answered at node level rather
-/// than served from a stale copy — the read callback's `BadNodeIdUnknown`.
+/// A read of a node the model does not serve must name the gap rather than hand
+/// back a stale or default value.
+///
+/// Scope note, learned by mutation rather than assumed: this status comes from
+/// the address-space lookup in async-opcua's memory node manager, NOT from the
+/// driver's read callback - the callback is never consulted for a node that was
+/// never registered. Making the callback return a Good default for a missing
+/// point therefore does not change this result (verified).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_node_reads_report_bad_node_id_unknown() {
     let harness = Harness::new("missing", "");
@@ -511,10 +517,14 @@ async fn missing_node_reads_report_bad_node_id_unknown() {
         )
         .await
         .expect("a read of an absent node must answer, not hang");
+    assert_eq!(
+        values[0].status,
+        Some(StatusCode::BadNodeIdUnknown),
+        "an absent node must be named by status, not answered with a default"
+    );
     assert!(
-        !serves_good(&Ok(values.clone())),
-        "an absent point must not be served as a good value: {:?}",
-        values[0]
+        values[0].value.is_none(),
+        "an absent node must not carry a payload"
     );
     handle.abort();
 }
