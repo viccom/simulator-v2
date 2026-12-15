@@ -1,6 +1,6 @@
 # simulator-v2 实施计划
 
-> 状态：M1–M4 完成；M5 进行中（T5.8 Modbus RTU 已完成）。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
+> 状态：M1–M5 完成（T5.11 final gate 通过）。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
 > 执行方式：逐任务 TDD；每任务更新 `status.md` 与 `verification.md`；每 milestone 跑完整门禁。
 > 未决项按 `decisions.md` 默认值裁决，不请求人工确认。
 
@@ -404,6 +404,17 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 
 - 动作：`just gate-full`；协议面 e2e（含 Modbus TCP + RTU）；差分；更新 status/verification；最终提交。
 - 验收：M5 全部任务关闭；无无主 TODO；无密钥；文档/schema/示例同步。
+
+#### T5.11 完成记录（2026-12-15）
+
+- `just gate-full` 全绿（EXIT=0）：fmt / clippy `-D warnings` / workspace 测试 / schema-check /
+  m3-e2e / m4-e2e / m5-e2e（七协议 + RTU + migration + differential + examples + full smoke）/
+  feature matrix（minimal、default、full、modbus-rtu，serialport 归属断言）。
+- workspace 测试 141 例通过；gate 各档累计 56 个 `test result: ok`、208 次测试执行。
+- 修复 smoke 暴露的真实集成缺口：S7/EIP/MELSEC/FINS/DLMS 未注册进 `DriverManager`，PMU
+  在 tokio 上下文 `block_on` panic（D61）。
+- 文档：status/verification/README/decisions/architecture/implementation-plan/config-reference 同步；
+  M5 结束，无历史/跨设备/61850/完整 companion/Web/云/多租户/认证扩展。
 
 ## 8. 阻塞与降级
 

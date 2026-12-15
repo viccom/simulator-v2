@@ -466,7 +466,7 @@ REST 写 44 → RTU 读回），并断言退出码 0：
 
 ## 6. 已知不可达 / 待验证
 
-- M1–M4 已实现；M5 已完成 T5.8 Modbus RTU，IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS 尚未开始，不能把整个 M5 门禁视为通过。
+- M1–M5 已完成；M5 final gate 通过。后续候选（IEC104 发送窗口/超时、历史、跨设备、完整 61850/companion、Web/云/多租户/认证）未实现，另行立项。
 - 物理 RTU/101 串口环回不存在：串口 e2e 用 `socat` pty（T5.8 已实跑）；Windows COM 测试为可选/SKIP。
 - RTU 的 3.5 字符静默间隔在 pty 上不可靠（虚拟串口不遵守波特率线速），因此帧边界用「按功能码定长探测 + 50 ms 读超时」（D58）。真机上若出现粘帧/半帧，需要换回间隔计时，这一条只在 pty 上验证过。
 - `PmuSim` 未在本工作区：`SIM_PMUSIM_DIR` 未设置时 PMU 互操作 e2e SKIP。
@@ -548,3 +548,81 @@ plant 在写入前通过 Model/Lua dry-run/Registry 校验，失败会回滚并�
 显式 `devices: [...]` 的驱动不会自动追加新设备（文档已说明；用 `"*"` 或手工追加）。
 
 结论：pass。
+
+### 2026-12-15 / M5 / T5.1–T5.7 协议面
+
+七协议 e2e 一次运行（`--features full`，均动态端口；串口用 socat pty）：
+
+    cargo test -j 2 -p simulator --features full \
+        --test iec101_e2e --test pmu_e2e --test s7_e2e --test eip_e2e \
+        --test melsec_e2e --test fins_e2e --test dlms_e2e
+    -> iec101_unbalanced_slave_serves_the_model_over_pty ... ok          (1 passed)
+    -> pmu_substation_serves_cfg_data_and_rate_download ... ok             (1 passed)
+    -> s7_server_serves_the_model_over_snap7_client ... ok                 (1 passed)
+    -> eip_explicit_and_class1_serve_the_model ... ok                      (1 passed)
+    -> melsec_3e_4e_words_bits_and_writeback ... ok                        (1 passed)
+    -> fins_udp_and_tcp_words_bits_and_writeback ... ok                    (1 passed)
+    -> plain_association_services_and_writeback ... ok
+    -> low_level_password_authentication ... ok
+    -> hls_gmac_aes_gcm_association ... ok                                 (3 passed)
+
+覆盖要点：
+
+- T5.1 IEC101：FT1.2 非平衡从站，reset/FCB/总召/变化上送/控制方向/负确认；串口端是真
+  pty（`socat`），不是 mock。
+- T5.2 PMU：CFG-1/CFG-2/DATA、management+data 双管道、fps/CFG-2 速率下载、单位/通道；
+  第三方 PmuSim 不在工作区（`SIM_PMUSIM_DIR` 未设置），互操作用例 SKIP，自构帧 e2e 真跑。
+- T5.3 S7：DB/MK/PE/PA、bit/word/dword、统一写回、SZL/clock；使用 vendored 补丁。
+- T5.4 EIP：显式 tag + Class 1 assembly、写回、TCP/UDP 三端口均动态分配。
+- T5.5 MELSEC：3E/4E、D/W/M/X/Y/B/F、32 位字序、错误码。
+- T5.6 FINS：UDP+TCP、0101/0102/0104、区域/bit、错误码。
+- T5.7 DLMS：TCP wrapper、GET/SET/with-list、LOW、HLS-GMAC + suite0。
+
+真实进程 smoke（`tests/run_smoke.rs` 扩展，`--features full`）：
+
+    cargo test -j 2 -p simulator --features full --test run_smoke
+    -> simulator_run_smoke_covers_every_protocol_face ... ok
+
+同一进程同时启动 REST/Modbus/OPC UA/IEC104/IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS/RTU；
+启动日志打印实际 TCP 地址与 pty 路径；`GET /api/v1/features` 与实际编入集合一致；
+`GET /api/v1/config/status` 中所有 enabled driver 均为 running；原有四协议 + RTU
+读写链路仍通过；SIGTERM 后退出码 0。
+
+结论：pass。SKIP 项仅为 PmuSim 第三方互操作（不在工作区）；其余协议均实跑。
+
+### 2026-12-15 / M5 / T5.11 final gate
+
+完整门禁：
+
+    just gate-full
+    -> 全绿，EXIT=0
+
+包含：
+
+- `cargo fmt --all -- --check`
+- `cargo clippy -j 2 --workspace --all-targets -- -D warnings`
+- `cargo test -j 2 --workspace`（141 例：sim-core 36、sim-lua 13、simulator 92；
+  其中 core lib 22 + m1 14，simulator lib 47 + 集成测试）
+- `just schema-check`（1 example + 8 type templates）
+- `m3-e2e`：Modbus/OPC UA/REST/cross_protocol/run_smoke
+- `m4-e2e`：driver_manager/config_api/iec104_e2e/iec104_third_party/feature_gates
+- `m5-e2e`：iec101/pmu/s7/eip/melsec/fins/dlms（full）+ modbus_rtu（pty）+
+  migration/differential/examples + full `run_smoke`
+- `feature-matrix`：minimal（build+test+clippy）、default、full、`--no-default-features
+  --features modbus-rtu`；default 档 `cargo tree -i serialport` 必须失败、RTU 档必须命中
+  `serialport 4.10.1`
+
+gate 日志统计：56 个 `test result: ok`，合计 208 次测试执行（同一用例在不同 feature 档重复运行）。
+
+full smoke（`simulator run`，动态端口 + pty）：
+
+    cargo test -j 2 -p simulator --features full --test run_smoke
+    -> simulator_run_smoke_covers_every_protocol_face ... ok
+
+同一进程实际启动：REST、Modbus TCP、Modbus RTU（pty）、OPC UA、IEC104、IEC101（pty）、
+PMU（mgmt+data）、S7、EtherNet/IP（explicit + Class 1）、MELSEC、FINS（UDP+TCP）、DLMS。
+启动日志打印实际地址/串口路径；`/api/v1/features` 与实际编入集合一致；
+`/api/v1/config/status` 所有 enabled driver 为 `running`；跨协议写回链路通过；
+SIGTERM 后退出码 0。
+
+结论：M5 gate pass。停止于 T5.11，不进入后续版本。

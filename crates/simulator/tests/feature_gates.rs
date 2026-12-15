@@ -164,38 +164,24 @@ fn compiled_protocol_checks_clean() {
 }
 
 #[test]
-fn reserved_m5_protocols_are_always_rejected() {
-    // These feature names are reserved but not registered, so turning them on
-    // must fail loudly instead of faking a server. iec101 is excluded because it
-    // is a real driver once the feature is compiled in (covered by
-    // `iec101_face_follows_the_feature`); it stays in the list only where the
-    // feature is off.
-    let dir = temp_dir("reserved");
-    #[cfg(not(feature = "iec101"))]
-    let reserved = ["iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms"];
-    #[cfg(all(feature = "iec101", not(feature = "pmu")))]
-    let reserved = ["pmu", "s7", "eip", "melsec", "fins", "dlms"];
-    #[cfg(all(feature = "iec101", feature = "pmu", not(feature = "s7")))]
-    let reserved = ["s7", "eip", "melsec", "fins", "dlms"];
-    #[cfg(all(
-        feature = "iec101",
-        feature = "pmu",
-        feature = "s7",
-        not(feature = "eip")
-    ))]
-    let reserved = ["eip", "melsec", "fins", "dlms"];
-    #[cfg(all(feature = "iec101", feature = "pmu", feature = "s7", feature = "eip"))]
-    let reserved = ["melsec", "fins", "dlms"];
-    for protocol in reserved {
-        // Every protocol here is a TCP face, so its `check`-time failure must be
-        // "not compiled in". 101 is the serial-only exception (D59): a host:port
-        // bind would be refused by its address shape first, so it gets a serial
-        // bind and the same "not compiled in" verdict from the missing feature.
-        let bind = if protocol == "iec101" {
-            "/dev/ttyUSB-sim-v2"
-        } else {
-            "127.0.0.1:0"
-        };
+fn uncompiled_m5_protocols_are_rejected() {
+    // Once a feature is compiled in its dedicated e2e owns the positive path;
+    // this case only proves that every *missing* face fails loudly instead of
+    // being silently ignored. In a full build the list is empty.
+    let dir = temp_dir("m5-uncompiled");
+    let cases = [
+        ("iec101", cfg!(feature = "iec101"), "/dev/ttyUSB-sim-v2"),
+        ("pmu", cfg!(feature = "pmu"), "127.0.0.1:0"),
+        ("s7", cfg!(feature = "s7"), "127.0.0.1:0"),
+        ("eip", cfg!(feature = "eip"), "127.0.0.1:0"),
+        ("melsec", cfg!(feature = "melsec"), "127.0.0.1:0"),
+        ("fins", cfg!(feature = "fins"), "127.0.0.1:0"),
+        ("dlms", cfg!(feature = "dlms"), "127.0.0.1:0"),
+    ];
+    for (protocol, compiled, bind) in cases {
+        if compiled {
+            continue;
+        }
         let path = write_drivers(
             &dir,
             &format!(

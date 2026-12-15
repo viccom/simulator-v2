@@ -2,7 +2,7 @@
 
 工业协议仿真器 v2：以**设备对象**而不是**扁平点表**为第一实体，用每台设备一份 Lua 脚本表达点位因果，并保持实时、轻量的定位。
 
-当前阶段：**M1–M4 已完成，M5 进行中（T5.1–T5.10 已落地）**：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库。剩余 T5.11 final gate。已初始化本地 git（`main`，无 remote）。
+当前阶段：**M1–M5 已完成**：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库；M5 final gate 已通过。已初始化本地 git（`main`，无 remote）。
 
 - 架构设计：[docs/architecture.md](docs/architecture.md)
 - 配置参考：[docs/config-reference.md](docs/config-reference.md)

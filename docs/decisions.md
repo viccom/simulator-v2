@@ -87,6 +87,7 @@
 | D58 | RTU 从站寻址：只对出现在该驱动实例 `ModbusMap` 里的 unit_id 应答，不支持广播地址 0；帧边界用「按功能码定长探测 + 50 ms 读超时」，不用严格 3.5 字符静默间隔 | v1 的 RTU 同样只有单 `default_unit_id` 且无广播；v2 的 map 是按驱动实例的多 unit 表，直接拿 map 的 unit 集合作为应答条件，保持「一个驱动实例一套地址空间」不变量。pty 环回上 3.5t 计时不可靠（虚拟串口不遵守波特率线速），长度探测 + 读超时与 v1 行为一致且可自动化测试。 |
 | D59 | 串口协议（IEC101、Modbus RTU）的 `transport` 由协议缺省决定：缺省/`serial` 即串口；在 IEC101 上写 `transport: tcp` 明确拒绝。TCP-only 协议（OPC UA/104/PMU/S7/EIP/MELSEC/FINS/DLMS）写 `transport: rtu` 同样拒绝 | 复用 `sim_core::transport::parse_transport` 作为唯一判定点，避免每个驱动各写一份「这个协议能不能走串口」的分支；101 的 FT1.2 只有串口语义，接受 `transport: tcp` 会造出一个不存在的面。 |
 | D60 | v1 迁移策略：每个 v1 point 变成一个 v2 device（类型同名），因为 v2 的 bindings 在类型级、共享类型会让所有设备投影同一组地址；无 source 的 point 一律 `owner: client`/`RW`（v1「无源点保留客户端最后写入值」）；v1 协议段缺省按 v1 自己的 default 补齐（Modbus 502、104 2404、REST 8080；OPC UA/101/PMU/PLC 面 opt-in） | 这是在不引入 v2 新语义的前提下能保持「地址/IOA/写权限/协议面」逐点对齐的最小映射。逐 point 建类型会产生较多类型，但迁移是一次性工具输出，可读性与可回滚性优先；后续若需要人工合并类型，可再编辑 `device_types`。 |
+| D61 | M5 的 S7/EIP/MELSEC/FINS/DLMS 与 PMU 全部注册进 `Registry::face_compiled` 与 `DriverManager::build_driver`（TCP face）；异步实现驱动在同步 `start` 中统一用「专属 runtime + spawn + channel 回传」完成 setup，禁止在 tokio worker 里 `block_on`；runtime 的 drop 交给普通线程 | `simulator run` 在 tokio 运行时内启动 Manager，PMU 原先的 `runtime.block_on` 会 panic（smoke 实测）；改为 channel 后同步 trait 在 sync/async 两种调用环境都成立，stop 也不在 async 上下文析构 runtime。M5 驱动因此不只是 e2e 夹具，能被 `simulator run`/config 生命周期管理。 |
 
 ## 6. 新歧义的默认裁决顺序
 

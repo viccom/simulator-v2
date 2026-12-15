@@ -402,6 +402,26 @@ fn build_driver(model: &Arc<Model>, driver_id: &str) -> anyhow::Result<Box<dyn P
         (Protocol::Iec104, sim_core::transport::Transport::Tcp) => Ok(Box::new(
             crate::iec104::Iec104Server::bind(model, driver_id)?,
         )),
+        #[cfg(feature = "s7")]
+        (Protocol::S7, sim_core::transport::Transport::Tcp) => {
+            Ok(Box::new(crate::s7::S7Server::bind(model, driver_id)?))
+        }
+        #[cfg(feature = "eip")]
+        (Protocol::Eip, sim_core::transport::Transport::Tcp) => {
+            Ok(Box::new(crate::eip::EipServer::bind(model, driver_id)?))
+        }
+        #[cfg(feature = "melsec")]
+        (Protocol::Melsec, sim_core::transport::Transport::Tcp) => Ok(Box::new(
+            crate::melsec::MelsecServer::bind(model, driver_id)?,
+        )),
+        #[cfg(feature = "fins")]
+        (Protocol::Fins, sim_core::transport::Transport::Tcp) => {
+            Ok(Box::new(crate::fins::FinsServer::bind(model, driver_id)?))
+        }
+        #[cfg(feature = "dlms")]
+        (Protocol::Dlms, sim_core::transport::Transport::Tcp) => {
+            Ok(Box::new(crate::dlms::DlmsDriver::bind(model, driver_id)?))
+        }
         other => Err(DriverError::Unsupported(
             driver_id.to_string(),
             format!("protocol face {other:?} is not compiled in"),

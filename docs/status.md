@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M4 done**；M5 in progress（T5.1–T5.10 done） |
-| 当前 task | M5 / T5.10 类型库已完成；下一个是 T5.11 final gate |
-| 下一个动作 | M5 / T5.11 final gate（完整门禁 + 文档收口 + milestone 提交） |
+| 当前 milestone | **M1–M5 done**（M5 final gate 已通过） |
+| 当前 task | M5 / T5.11 final gate 已完成 |
+| 下一个动作 | 无（M5 收口）；后续版本/新需求另行立项 |
 | 阻塞 | 无 |
-| 最近代码提交 | `2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104、`58b9446` test: cover IEC104 projection rebuild、`f0157a4` fix: report every rejected config change on the event stream、`afee556` test: freeze the sample before comparing cross-protocol timestamps |
-| 门禁 | `just gate-full` 通过（2026-12-15，含 m5-e2e 与 serialport 归属断言）；测试 121（default：sim-core 29 / sim-lua 13 / simulator 79）/ 126（RTU 档：simulator 84） |
+| 最近代码提交 | M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration/differential、`6a8afb2` type library；final gate commit 见 HEAD |
+| 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0）：workspace 141 例；七协议 e2e + RTU + migration/differential/examples + full smoke + feature matrix |
 
 ## 2. 里程碑
 
@@ -23,7 +23,7 @@
 | M2 sim-lua | done | VM/沙箱/ctx/热加载/physics/储罐 |
 | M3 Modbus + OPC UA + REST | done | Modbus 多 unit、OPC UA 地址空间、REST/SSE、跨协议 e2e |
 | M4 DriverManager + IEC104 | done | feature matrix、Manager/动态 config、IEC104 e2e |
-| M5 其余协议 + 迁移 | in_progress | T5.1–T5.10 done；T5.11 final gate pending |
+| M5 其余协议 + 迁移 | done | T5.1–T5.11 全部完成；final gate 绿 |
 
 ## 3. M1 任务
 
@@ -121,13 +121,21 @@
 - T4.4：`just gate-full` 通过；测试总数 115（sim-core 24、sim-lua 13、simulator 78）；四协议启动 smoke 通过。
 - T4.0 收尾：集成测试改为显式 `[[test]] required-features`（D53），否则 minimal 档三档 build 会绿但测试目标编不过；`feature-matrix` 增加 minimal 档 `clippy --all-targets` 与 `cargo test`；补 `tests/feature_gates.rs` 与 IEC104 控制矩阵 e2e；清理 M4 遗留死代码占位。
 
-## 5.1 M5 任务（进行中）
+## 5.1 M5 任务（done）
 
 | Task | 状态 | 证据 |
 |---|---|---|
+| T5.1 IEC101 | done | `crates/simulator/src/iec101/`；`tests/iec101_e2e.rs` 1 例（socat pty：FT1.2 reset/FCB/GI/变化上送/控制/负确认） |
+| T5.2 PMU | done | `crates/simulator/src/pmu/`；`tests/pmu_e2e.rs` 1 例（自构帧 CFG-1/CFG-2/DATA/双管道/速率下载）；PmuSim 互操作 SKIP |
+| T5.3 S7 | done | `crates/simulator/src/s7/` + `vendor/snap7-server`；`tests/s7_e2e.rs` 1 例（snap7-client：DB/MK/bit/写回/SZL/clock） |
+| T5.4 EtherNet/IP | done | `crates/simulator/src/eip/`；`tests/eip_e2e.rs` 1 例（显式 tag + Class 1 assembly + 写回，动态三端口） |
+| T5.5 MELSEC | done | `crates/simulator/src/melsec/`；`tests/melsec_e2e.rs` 1 例（3E/4E、D/W/M/X/Y/B/F、字序、错误码） |
+| T5.6 FINS | done | `crates/simulator/src/fins/`；`tests/fins_e2e.rs` 1 例（UDP/TCP、0101/0102/0104、区域/bit/错误码） |
+| T5.7 DLMS | done | `crates/simulator/src/dlms/`；`tests/dlms_e2e.rs` 3 例（GET/SET/with-list、LOW、HLS-GMAC suite0） |
 | T5.8 Modbus RTU | done | `crates/sim-core/src/transport.rs` + `crates/simulator/src/driver_rtu.rs`；`tests/modbus_rtu_e2e.rs` 2 例（pty 实跑）、`m1.rs` face 用例、`feature_gates.rs` rtu 两面、`run_smoke.rs` rtu 面 |
 | T5.9 v1 migration + differential | done | `migrate.rs` + `simulator migrate` CLI；`tests/migration.rs` 2 例、`tests/differential.rs` 4 例；真实 100 点 v1 fixture |
 | T5.10 设备类型库 + examples | done | `types/` 8 类模板；`new-device` CLI；`tests/examples.rs` 3 例；`docs/config-reference.md` |
+| T5.11 final gate | done | `just gate-full` EXIT=0；workspace 141；全协议 e2e + full smoke + 文档收口 |
 
 ### 2026-12-15 / M5 / T5.8 Modbus RTU
 
@@ -140,10 +148,14 @@
 
 ## 6. 已知未覆盖 / 下一步
 
-- M5 剩余：T5.11 final gate。T5.1–T5.10 已落地。
+- M5 已收口。后续候选：IEC104 发送侧 k 窗口/t1/t2/t3、跨设备因果、历史数据、完整 61850/companion、
+  Web/云/多租户/认证——均**未**在 M5 实现，另行立项。
+- `PmuSim` 第三方互操作未跑（不在工作区，`SIM_PMUSIM_DIR` 未设置）；PMU 自构帧 e2e 已实跑。
 - RTU 未做：主站（只做从站）、Modbus ASCII、广播地址 0、串口热插拔自动重连（打不开即 `Failed`，靠 restart 恢复）。
 - RTU 的 3.5 字符间隔计时在 pty 上不可验证，改用定长探测 + 读超时（D58）；真机粘帧风险待物理环回验证。
 - M4 动态 driver PUT 是进程内重建；磁盘配置仍以 `POST /config/reload` 为准，不回写 PUT 到源文件。
+- Cargo 1.100 的 `unused_dependencies` 对 `omron-fins`/`plc-comm-slmp`（仅测试客户端使用）发
+  manifest warning；不影响门禁，后续可移到 dev-dependencies 清理。
 - 物理 RTU/101 串口环回不可达；M3+ 串口测试用 `socat` pty，Windows COM 可选/SKIP。
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。
 - `simulator` 已有 `check` 与 `run`；`run` 支持 Ctrl-C/SIGTERM 优雅停止，示例使用 `1502/4840/2404/28080`。

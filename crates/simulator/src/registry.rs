@@ -169,7 +169,12 @@ fn face_compiled(protocol: sim_core::config::Protocol, transport: Transport) -> 
         Protocol::Opcua => cfg!(feature = "opcua") && transport == Transport::Tcp,
         Protocol::Iec104 => cfg!(feature = "iec104") && transport == Transport::Tcp,
         Protocol::Iec101 => cfg!(feature = "iec101") && transport == Transport::Serial,
-        _ => false,
+        Protocol::Pmu => cfg!(feature = "pmu") && transport == Transport::Tcp,
+        Protocol::S7 => cfg!(feature = "s7") && transport == Transport::Tcp,
+        Protocol::Eip => cfg!(feature = "eip") && transport == Transport::Tcp,
+        Protocol::Melsec => cfg!(feature = "melsec") && transport == Transport::Tcp,
+        Protocol::Fins => cfg!(feature = "fins") && transport == Transport::Tcp,
+        Protocol::Dlms => cfg!(feature = "dlms") && transport == Transport::Tcp,
     }
 }
 

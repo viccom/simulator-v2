@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -68,7 +68,7 @@ impl Drop for ChildGuard {
 /// Serial endpoint pair created by `socat`, kept alive for the run. T5.8 uses
 /// this instead of a physical loop-back; a missing `socat` fails the case rather
 /// than skipping it, because the serial path is expected to be covered here.
-#[cfg(feature = "modbus-rtu")]
+#[cfg(any(feature = "modbus-rtu", feature = "iec101"))]
 struct PtyPair {
     child: Child,
     slave: PathBuf,
@@ -76,7 +76,7 @@ struct PtyPair {
     ready: bool,
 }
 
-#[cfg(feature = "modbus-rtu")]
+#[cfg(any(feature = "modbus-rtu", feature = "iec101"))]
 impl Drop for PtyPair {
     fn drop(&mut self) {
         // Reaping here covers every early exit, so a failing assertion or a
@@ -86,10 +86,10 @@ impl Drop for PtyPair {
     }
 }
 
-#[cfg(feature = "modbus-rtu")]
-fn spawn_pty_pair(dir: &Path) -> PtyPair {
-    let slave = dir.join("pty-slave");
-    let master = dir.join("pty-master");
+#[cfg(any(feature = "modbus-rtu", feature = "iec101"))]
+fn spawn_pty_pair(dir: &Path, name: &str) -> PtyPair {
+    let slave = dir.join(format!("{name}-pty-slave"));
+    let master = dir.join(format!("{name}-pty-master"));
     let child = Command::new("socat")
         .args([
             "-d",
@@ -135,6 +135,181 @@ fn append_rtu_driver(path: &Path, slave: &Path) {
     config.push_str("    devices: [tank1]\n");
     config.push_str("    options: { transport: rtu, baud: 9600 }\n");
     fs::write(path, config).unwrap();
+}
+
+#[allow(dead_code)]
+fn free_tcp_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .expect("bind an ephemeral tcp port")
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[allow(dead_code)]
+fn free_udp_port() -> u16 {
+    UdpSocket::bind("127.0.0.1:0")
+        .expect("bind an ephemeral udp port")
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[allow(dead_code)]
+fn free_udp_tcp_port() -> u16 {
+    for _ in 0..200 {
+        let port = free_udp_port();
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no port usable for both FINS/UDP and FINS/TCP");
+}
+
+/// PMU derives its data pipe from `bind.port + 1`, so allocate a free pair.
+#[allow(dead_code)]
+fn free_port_pair() -> (u16, u16) {
+    for _ in 0..200 {
+        let port = free_tcp_port();
+        if TcpListener::bind(("127.0.0.1", port + 1)).is_ok() {
+            return (port, port + 1);
+        }
+    }
+    panic!("no adjacent free port pair for PMU");
+}
+
+/// Append every M5 driver compiled into this binary. Returns TCP addresses the
+/// caller can connect to as a liveness check; protocol services are exercised
+/// in their dedicated e2e tests, this smoke proves they all start together.
+fn append_m5_drivers(path: &Path, _iec101_slave: Option<&Path>) -> Vec<String> {
+    let mut config = fs::read_to_string(path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    #[allow(unused_mut)]
+    let mut tcp_checks = Vec::new();
+
+    #[cfg(feature = "iec101")]
+    if let Some(slave) = _iec101_slave {
+        config.push_str("  iec101_main:\n");
+        config.push_str("    protocol: iec101\n");
+        config.push_str(&format!("    bind: \"{}\"\n", slave.display()));
+        config.push_str("    devices: [tank1]\n");
+        config.push_str("    options: { baud: 9600, parity: even, link_addr: 1 }\n");
+    }
+
+    #[cfg(feature = "pmu")]
+    {
+        let (mgmt, data) = free_port_pair();
+        tcp_checks.push(format!("127.0.0.1:{mgmt}"));
+        tcp_checks.push(format!("127.0.0.1:{data}"));
+        config.push_str("  pmu_main:\n");
+        config.push_str("    protocol: pmu\n");
+        config.push_str(&format!("    bind: \"127.0.0.1:{mgmt}\"\n"));
+        config.push_str("    devices: [tank1]\n");
+        config.push_str("    options:\n");
+        config.push_str("      data_rate_fps: 25\n");
+        config.push_str("      channels:\n");
+        config.push_str("        idcode: SIMPMU1\n");
+        config.push_str("        stn: SMOKE\n");
+        config.push_str("        phasors:\n");
+        config.push_str("          - { name: Ua, re: tank1.level, im: tank1.outflow }\n");
+        config.push_str("        freq: tank1.inflow\n");
+    }
+
+    #[cfg(feature = "s7")]
+    {
+        let port = free_tcp_port();
+        tcp_checks.push(format!("127.0.0.1:{port}"));
+        config.push_str("  s7_main:\n");
+        config.push_str("    protocol: s7\n");
+        config.push_str(&format!("    bind: \"127.0.0.1:{port}\"\n"));
+        config.push_str("    devices: [tank1]\n");
+        config.push_str("    options:\n");
+        config.push_str("      mappings:\n");
+        config.push_str(
+            "        - { point: tank1.valve_cmd, area: db, db: 1, byte: 0, type: f32 }\n",
+        );
+        config.push_str("        - { point: tank1.level, area: db, db: 1, byte: 4, type: f32 }\n");
+    }
+
+    #[cfg(feature = "eip")]
+    {
+        let explicit = free_tcp_port();
+        let io_tcp = free_tcp_port();
+        let io_udp = free_udp_port();
+        tcp_checks.push(format!("127.0.0.1:{explicit}"));
+        tcp_checks.push(format!("127.0.0.1:{io_tcp}"));
+        config.push_str("  eip_main:\n");
+        config.push_str("    protocol: eip\n");
+        config.push_str(&format!("    bind: \"127.0.0.1:{explicit}\"\n"));
+        config.push_str("    devices: [tank1]\n");
+        config.push_str("    options:\n");
+        config.push_str(&format!("      io_tcp_bind: \"127.0.0.1:{io_tcp}\"\n"));
+        config.push_str(&format!("      io_udp_bind: \"127.0.0.1:{io_udp}\"\n"));
+        config.push_str("      tags:\n");
+        config.push_str("        - { point: tank1.valve_cmd, tag: Valve, type: real }\n");
+        config.push_str("      assemblies:\n");
+        config.push_str("        - { instance: 100, kind: input, size: 8 }\n");
+        config.push_str("        - { instance: 101, kind: output, size: 8 }\n");
+        config.push_str("      assembly_points:\n");
+        config.push_str(
+            "        - { point: tank1.valve_cmd, assembly: 101, offset: 0, type: real }\n",
+        );
+    }
+
+    #[cfg(feature = "melsec")]
+    {
+        let port = free_tcp_port();
+        tcp_checks.push(format!("127.0.0.1:{port}"));
+        config.push_str("  melsec_main:\n");
+        config.push_str("    protocol: melsec\n");
+        config.push_str(&format!("    bind: \"127.0.0.1:{port}\"\n"));
+        config.push_str("    devices: [tank1]\n");
+        config.push_str("    options:\n");
+        config.push_str("      mappings:\n");
+        config
+            .push_str("        - { point: tank1.valve_cmd, device: D, address: 100, type: f32 }\n");
+        config.push_str("        - { point: tank1.level, device: D, address: 102, type: f32 }\n");
+    }
+
+    #[cfg(feature = "fins")]
+    {
+        let port = free_udp_tcp_port();
+        tcp_checks.push(format!("127.0.0.1:{port}"));
+        config.push_str("  fins_main:\n");
+        config.push_str("    protocol: fins\n");
+        config.push_str(&format!("    bind: \"127.0.0.1:{port}\"\n"));
+        config.push_str("    devices: [tank1]\n");
+        config.push_str("    options:\n");
+        config.push_str(&format!("      tcp_bind: \"127.0.0.1:{port}\"\n"));
+        config.push_str("      node: 1\n");
+        config.push_str("      mappings:\n");
+        config
+            .push_str("        - { point: tank1.valve_cmd, area: DM, address: 100, type: f32 }\n");
+        config.push_str("        - { point: tank1.level, area: DM, address: 102, type: f32 }\n");
+    }
+
+    #[cfg(feature = "dlms")]
+    {
+        let port = free_tcp_port();
+        tcp_checks.push(format!("127.0.0.1:{port}"));
+        config.push_str("  dlms_main:\n");
+        config.push_str("    protocol: dlms\n");
+        config.push_str(&format!("    bind: \"127.0.0.1:{port}\"\n"));
+        config.push_str("    devices: [tank1]\n");
+        config.push_str("    options:\n");
+        config.push_str("      objects:\n");
+        config.push_str(
+            "        - { obis: \"1-0:1.8.0*255\", class_id: 3, point: tank1.valve_cmd, access: read_write, scaler: 0, unit: 30 }\n",
+        );
+        config.push_str(
+            "        - { obis: \"1-0:1.7.0*255\", class_id: 3, point: tank1.level, scaler: 0, unit: 27 }\n",
+        );
+    }
+
+    fs::write(path, config).unwrap();
+    tcp_checks
 }
 
 /// RTU master on the free end of the pty pair, using plain file I/O so the test
@@ -214,12 +389,17 @@ const RTU_READ_VALVE: &[u8] = &[0x01, 0x03, 0x00, 0x06, 0x00, 0x02, 0x24, 0x0A];
 const RTU_VALVE_44: &[u8] = &[0x01, 0x03, 0x04, 0x42, 0x30, 0x00, 0x00, 0xEE, 0x44];
 
 struct Endpoints {
+    startup: Vec<String>,
     modbus: String,
     #[cfg(feature = "modbus-rtu")]
     modbus_rtu: String,
     opcua: String,
     rest: String,
     iec104: String,
+    #[cfg(feature = "pmu")]
+    pmu: String,
+    #[cfg(feature = "iec101")]
+    iec101: String,
 }
 
 fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
@@ -236,14 +416,22 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
     let deadline = Instant::now() + Duration::from_secs(45);
     let mut lines = Vec::new();
     let mut endpoints = Endpoints {
+        startup: Vec::new(),
         modbus: String::new(),
         #[cfg(feature = "modbus-rtu")]
         modbus_rtu: String::new(),
         opcua: String::new(),
         rest: String::new(),
         iec104: String::new(),
+        #[cfg(feature = "pmu")]
+        pmu: String::new(),
+        #[cfg(feature = "iec101")]
+        iec101: String::new(),
     };
     while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().expect("poll simulator startup") {
+            anyhow::bail!("simulator exited during startup: {status}");
+        }
         let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else {
             continue;
         };
@@ -260,6 +448,10 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
                 "opcua" => endpoints.opcua = endpoint.to_string(),
                 "rest" => endpoints.rest = endpoint.to_string(),
                 "iec104" => endpoints.iec104 = endpoint.to_string(),
+                #[cfg(feature = "pmu")]
+                "pmu" => endpoints.pmu = endpoint.to_string(),
+                #[cfg(feature = "iec101")]
+                "iec101" => endpoints.iec101 = endpoint.to_string(),
                 #[cfg(feature = "modbus-rtu")]
                 "modbus-rtu" => endpoints.modbus_rtu = endpoint.to_string(),
                 _ => {}
@@ -278,6 +470,15 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
             {
                 anyhow::bail!("ready without all endpoints: {lines:?}");
             }
+            #[cfg(feature = "pmu")]
+            if endpoints.pmu.is_empty() {
+                anyhow::bail!("ready without the pmu endpoint: {lines:?}");
+            }
+            #[cfg(feature = "iec101")]
+            if endpoints.iec101.is_empty() {
+                anyhow::bail!("ready without the iec101 endpoint: {lines:?}");
+            }
+            endpoints.startup = lines;
             return Ok(endpoints);
         }
     }
@@ -531,18 +732,129 @@ async fn simulator_run_smoke_covers_every_protocol_face() {
     let dir = temp_dir();
     let config = write_project(&dir);
     #[cfg(feature = "modbus-rtu")]
-    let pty = spawn_pty_pair(&dir);
+    let pty = spawn_pty_pair(&dir, "rtu");
     #[cfg(feature = "modbus-rtu")]
     append_rtu_driver(&config, &pty.slave);
+    #[cfg(feature = "iec101")]
+    let pty101 = spawn_pty_pair(&dir, "iec101");
+    let m5_tcp = append_m5_drivers(&config, {
+        #[cfg(feature = "iec101")]
+        {
+            Some(pty101.slave.as_path())
+        }
+        #[cfg(not(feature = "iec101"))]
+        {
+            None
+        }
+    });
     let mut child = Command::new(env!("CARGO_BIN_EXE_simulator"))
         .args(["run", config.to_str().unwrap()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()
         .expect("spawn simulator");
     let endpoints = wait_for_ready(&mut child).expect("wait for simulator ready");
     let mut guard = ChildGuard { child };
+
+    // M5 liveness: every compiled face bound its actual (dynamic) address and
+    // the serial faces used the socat pty paths. Dedicated e2e tests own the
+    // per-protocol read/write matrices; this smoke proves they run together.
+    for addr in &m5_tcp {
+        TcpStream::connect(addr)
+            .unwrap_or_else(|error| panic!("M5 endpoint {addr} is not connectable: {error}"));
+    }
+    #[cfg(feature = "s7")]
+    assert!(endpoints
+        .startup
+        .iter()
+        .any(|line| line.starts_with("[simulator] s7 s7_main listening on 127.0.0.1:")));
+    #[cfg(feature = "eip")]
+    {
+        assert!(endpoints.startup.iter().any(|line| {
+            line.starts_with("[simulator] eip eip_main listening on explicit=127.0.0.1:")
+        }));
+    }
+    #[cfg(feature = "melsec")]
+    assert!(endpoints
+        .startup
+        .iter()
+        .any(|line| line.starts_with("[simulator] melsec melsec_main listening on 127.0.0.1:")));
+    #[cfg(feature = "fins")]
+    {
+        assert!(endpoints.startup.iter().any(|line| {
+            line.starts_with("[simulator] fins fins_main listening on udp=127.0.0.1:")
+        }));
+    }
+    #[cfg(feature = "dlms")]
+    assert!(endpoints
+        .startup
+        .iter()
+        .any(|line| line.starts_with("[simulator] dlms dlms_main listening on 127.0.0.1:")));
+    #[cfg(feature = "pmu")]
+    assert!(endpoints.pmu.starts_with("127.0.0.1:"));
+    #[cfg(feature = "iec101")]
+    {
+        assert_eq!(endpoints.iec101, pty101.slave.to_string_lossy());
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pty101.master)
+            .expect("open the IEC101 pty master side");
+    }
+
+    // The endpoint must report exactly the compiled faces, and every enabled
+    // driver must be Running after startup (no half-started M5 protocol).
+    let (status, body) = http(&endpoints.rest, "GET", "/api/v1/features", None);
+    assert_eq!(status, 200, "{body}");
+    let features: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let features = features["features"].as_array().unwrap();
+    for (name, compiled) in [
+        ("opcua", cfg!(feature = "opcua")),
+        ("modbus", cfg!(feature = "modbus")),
+        ("modbus-rtu", cfg!(feature = "modbus-rtu")),
+        ("iec104", cfg!(feature = "iec104")),
+        ("iec101", cfg!(feature = "iec101")),
+        ("pmu", cfg!(feature = "pmu")),
+        ("s7", cfg!(feature = "s7")),
+        ("eip", cfg!(feature = "eip")),
+        ("melsec", cfg!(feature = "melsec")),
+        ("fins", cfg!(feature = "fins")),
+        ("dlms", cfg!(feature = "dlms")),
+        ("rest", cfg!(feature = "rest")),
+        ("lua", cfg!(feature = "lua")),
+    ] {
+        assert_eq!(
+            features.iter().any(|feature| feature == name),
+            compiled,
+            "feature {name} in {body}"
+        );
+    }
+    let (status, body) = http(&endpoints.rest, "GET", "/api/v1/config/status", None);
+    assert_eq!(status, 200, "{body}");
+    let config_status: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let running: Vec<&str> = config_status["drivers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|driver| driver["state"] == "running")
+        .filter_map(|driver| driver["id"].as_str())
+        .collect();
+    for (id, compiled) in [
+        ("modbus_gw1", cfg!(feature = "modbus")),
+        ("modbus_rtu1", cfg!(feature = "modbus-rtu")),
+        ("opcua_main", cfg!(feature = "opcua")),
+        ("iec104_main", cfg!(feature = "iec104")),
+        ("iec101_main", cfg!(feature = "iec101")),
+        ("pmu_main", cfg!(feature = "pmu")),
+        ("s7_main", cfg!(feature = "s7")),
+        ("eip_main", cfg!(feature = "eip")),
+        ("melsec_main", cfg!(feature = "melsec")),
+        ("fins_main", cfg!(feature = "fins")),
+        ("dlms_main", cfg!(feature = "dlms")),
+    ] {
+        assert_eq!(running.contains(&id), compiled, "driver {id} in {body}");
+    }
 
     write_modbus_value(&endpoints.modbus, 50.0);
     tokio::time::sleep(Duration::from_millis(120)).await;

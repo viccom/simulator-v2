@@ -892,17 +892,24 @@ impl ProtocolDriver for PmuServer {
                 self.last_error = Some(error.to_string());
                 DriverError::Io(self.driver_id.clone(), error.to_string())
             })?;
-        let handle = runtime
-            .block_on(async {
-                spawn(
-                    ctx.state,
-                    (*self.cfg).clone(),
-                    mgmt_addr,
-                    data_addr,
-                    self.fps,
+        // `start` is a sync trait method that may be called from a tokio
+        // worker; `block_on` there would panic. Run setup on the driver's own
+        // runtime and hand the result back over a channel (same pattern as S7).
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cfg = (*self.cfg).clone();
+        let state = ctx.state;
+        let fps = self.fps;
+        runtime.spawn(async move {
+            let _ = tx.send(spawn(state, cfg, mgmt_addr, data_addr, fps).await);
+        });
+        let handle = rx
+            .recv()
+            .map_err(|_| {
+                DriverError::Io(
+                    self.driver_id.clone(),
+                    "pmu setup task died before answering".to_string(),
                 )
-                .await
-            })
+            })?
             .map_err(|error| {
                 self.driver_state = DriverState::Failed;
                 self.last_error = Some(error.to_string());
@@ -920,8 +927,11 @@ impl ProtocolDriver for PmuServer {
             handle.abort();
         }
         // Dropping the runtime joins every task; after this returns the pipes
-        // are closed and a restart can bind the same ports again.
-        drop(self.runtime.take());
+        // are closed and a restart can bind the same ports again. A drop must
+        // not happen inside an async context, so hand it to a plain thread.
+        if let Some(runtime) = self.runtime.take() {
+            std::thread::spawn(move || drop(runtime));
+        }
         self.driver_state = DriverState::Stopped;
         Ok(())
     }

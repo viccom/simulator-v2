@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M1–M4 完成；M5 进行中（T5.8 Modbus RTU 已完成）。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP + RTU/OPC UA/IEC104/REST 与 `simulator run`。
+> 状态：M1–M5 完成（T5.1–T5.11）。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、v1 迁移/差分、设备类型库与 `simulator run`。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量
@@ -87,13 +87,13 @@ Feature 档：
 
 - `minimal`：`--no-default-features --features rest`
 - `default`：`opcua + modbus + iec104 + rest + lua`
-- `full`：全部协议 + `rest + lua`（M5 协议只声明 feature 名，不注册驱动）
+- `full`：全部协议 + `rest + lua`（M5 七协议与 RTU 均已注册驱动）
 - `modbus-rtu`：`["modbus", "dep:serialport"]`，只进 `full`，不进 `default`；`just feature-matrix` 单独构建该档并断言 default 档查不到 `serialport`
 
 新增集成测试时必须同步在 `crates/simulator/Cargo.toml` 写 `[[test]] required-features`，
 否则 minimal 档会出现「三档 build 全绿但测试目标编不过」的假绿（见 `decisions.md` D53）。
 
-M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 的 T5.8 Modbus RTU 已完成（`modbus-rtu` feature，不进 default），再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS。Modbus 在 v2 是协议族：TCP 与 RTU 是两个 transport 面，设备重叠按 `(protocol, transport)` 判定（D56）。
+M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 已完成 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS/Modbus RTU、迁移差分与类型库。Modbus 在 v2 是协议族：TCP 与 RTU 是两个 transport 面，设备重叠按 `(protocol, transport)` 判定（D56）。
 
 ## 6. 测试策略
 
@@ -127,6 +127,9 @@ Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全�
 
 ## 10. 当前下一步
 
-M4 已在 gate 停止（HEAD `8c380be`）；M5 的 T5.8 Modbus RTU 已完成（transport 配置 + 串口从站 + 按 `(protocol, transport)` 的重叠判定）。下一步是 **M5 / T5.1 IEC101**，其串口测试路径可直接复用 T5.8 的 `socat` pty 夹具。协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
+M5 已在 final gate 停止（`just gate-full` EXIT=0）。后续候选（未实现，另行立项）：IEC104 发送侧
+k 窗口/t1/t2/t3、跨设备因果、历史数据、完整 61850/OPC UA companion、Web/云/多租户/认证。
+协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
 
-2026-12-15 T5.8 实现落地：D56（transport 形态 + 重叠按面判定）、D57（RTU 复用同一 PDU 层 + `modbus-rtu` feature）、D58（RTU 寻址与帧边界策略）。`schema/plant.schema.yaml` 的 `bind`/`options` 描述同步；`justfile` 新增 `m5-e2e` recipe 与 `modbus-rtu` 构建档。
+2026-12-15 M5 收口：D56–D61 记录 transport/RTU/串口协议缺省、迁移策略与 M5 驱动生命周期；
+`schema/plant.schema.yaml`、`docs/config-reference.md`、`types/` 与 `m5-e2e` 同步。
