@@ -86,7 +86,12 @@ devices:
 - 设备级：`bindings.iec104.ca`、`ioa_base`；变量级：`ioa`、`asdu_type`、`access`。
 - 缺省 CA=1，缺省 IOA 从 1 按声明顺序自动分配；`(ca, ioa)` 冲突拒绝。
 - 支持 TI：`m_sp_na_1(1)`、`m_dp_na_1(3)`、`m_st_na_1(5)`、`m_bo_na_1(7)`、
-  `m_me_na_1(9)`、`m_me_nb_1(11)`、`m_me_nc_1(13)`；缺省 bool→1，数值→13。
+  `m_me_na_1(9)`、`m_me_nb_1(11)`、`m_me_nc_1(13)`；缺省 bool→1，数值→13，
+  `bytes`→7（小端零扩展到 32 位 BSI；超过 4 字节发 0 并置 QDS `IV`，不截断）。
+- `string` / `timestamp` 在 104/101 上**加载期拒绝**：这两个协议没有字符串或独立时间值
+  监视类型（`simulator check` 报错；时标只出现在 TI 30–40 的 CP56Time2a 里，本服务器未实现）。
+- 监视方向自动做 **SQ 打包**（D78）：同 `(CA, TI)` 且 IOA 连续的点合成一帧，`VSQ=0x80|N`，
+  只写首个 IOA；单点仍 SQ=0，IOA 有缺口就拆帧。总召与变化上送共用该规则，无需配置。
 - 101 用独立 `bindings.iec101` 地址空间（1 字节 CA、独立 IOA）；串口参数在驱动
   `options`（`baud/data_bits/stop_bits/parity/link_addr`）。
 - **链路监督**（104 与 101 共用同一套键，T6.3/D69）：`options` 里的

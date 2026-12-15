@@ -111,10 +111,11 @@ impl Iec101Map {
                     .into());
                 }
                 reserve(&mut used, ca, ioa, &pointer)?;
-                let ti = cfg
-                    .asdu_type
-                    .map(Iec101TypeId::id)
-                    .unwrap_or_else(|| default_ti(variable.data_type));
+                let ti = match cfg.asdu_type {
+                    Some(asdu_type) => asdu_type.id(),
+                    None => default_ti(variable.data_type)
+                        .ok_or_else(|| no_monitor_type("iec101", variable.data_type, &pointer))?,
+                };
                 validate_ti(ti, variable.data_type, &pointer)?;
                 points.push(Iec101Point {
                     device: device.id.clone(),
@@ -175,19 +176,35 @@ fn device_binding(device: &Device, pointer: &str) -> Result<Iec101BindingCfg> {
     })
 }
 
-fn default_ti(data_type: DataType) -> u8 {
-    if matches!(data_type, DataType::Bool) {
-        1
-    } else {
-        13
+fn default_ti(data_type: DataType) -> Option<u8> {
+    match data_type {
+        DataType::Bool => Some(1),
+        DataType::Bytes => Some(7),
+        DataType::String | DataType::Timestamp => None,
+        _ => Some(13),
     }
+}
+
+fn no_monitor_type(protocol: &str, data_type: DataType, pointer: &str) -> Error {
+    let detail = match data_type {
+        DataType::String => {
+            "has no string type in the monitor direction; model the value as bytes \
+             (m_bo_na_1, up to 4 octets) or drop this binding"
+        }
+        DataType::Timestamp => {
+            "has no standalone timestamp value type; CP56Time2a only tags TI 30..=40, \
+             which this server does not implement"
+        }
+        _ => "has no monitor type for this data type",
+    };
+    ValidationError::new(pointer.to_string(), format!("{protocol} {detail}")).into()
 }
 
 fn validate_ti(ti: u8, data_type: DataType, pointer: &str) -> Result<()> {
     let valid = match ti {
         1 | 3 => matches!(data_type, DataType::Bool),
         5 | 9 | 11 | 13 => data_type.is_numeric(),
-        7 => matches!(data_type, DataType::U32 | DataType::I32),
+        7 => matches!(data_type, DataType::U32 | DataType::I32 | DataType::Bytes),
         _ => false,
     };
     if valid {
@@ -399,5 +416,62 @@ devices:
                 .is_empty(),
             "an iec101-only binding must not appear in the 104 map"
         );
+    }
+
+    /// Client-owned helper for data types numeric sources refuse.
+    fn load_variable(data_type: &str, variable_bindings: &str) -> Result<Model> {
+        let dir = std::env::temp_dir().join(format!(
+            "sim-core-iec101-types-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plant.yaml");
+        fs::write(
+            &path,
+            format!(
+                r#"
+version: 1
+plant: {{ id: iec101-types }}
+simulation: {{ tick_ms: 10, clock: virtual, epoch_ms: 0 }}
+rest: {{ enabled: false }}
+device_types:
+  bench:
+    variables:
+      - {{ id: v, type: {data_type}, kind: measurement, access: RW, owner: client,
+          bindings: {{ iec101: {variable_bindings} }} }}
+devices:
+  - {{ id: dev1, type: bench, bindings: {{ iec101: {{ ca: 1, ioa_base: 1 }} }} }}
+"#
+            ),
+        )
+        .unwrap();
+        let model = Model::load(&path);
+        let _ = fs::remove_dir_all(dir);
+        model
+    }
+
+    #[test]
+    fn bytes_default_to_the_bitstring_type() {
+        let model = load_variable("bytes", "{ ioa: 9 }").expect("bytes are projectable");
+        let map = model.iec101.values().next().expect("projection");
+        assert_eq!(map.points[0].ti, 7, "bytes default to M_BO_NA_1");
+    }
+
+    #[test]
+    fn string_and_timestamp_have_no_monitor_type() {
+        let string = format!(
+            "{}",
+            load_variable("string", "{ ioa: 9 }").expect_err("string must be rejected")
+        );
+        assert!(string.contains("no string type"), "{string}");
+        let timestamp = format!(
+            "{}",
+            load_variable("timestamp", "{ ioa: 9 }").expect_err("timestamp must be rejected")
+        );
+        assert!(timestamp.contains("CP56Time2a"), "{timestamp}");
     }
 }

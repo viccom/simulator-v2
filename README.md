@@ -33,9 +33,9 @@
   等尚未实现（D62 → T6.2）；`rest.enable_web` 是无效果的保留字段。
 - 无质量协议面（Modbus/S7/EIP/MELSEC/FINS/PMU/DLMS）不伪造 quality：坏值照读，
   但按点位劣化一次性告警（D37/D63）。
-- IEC104 **仍缺** String/Bytes/Timestamp 的类型映射与 SQ 打包（→ T6.4）：非数值点会被
-  折叠成 0.0，每帧只带一个信息对象。
-  （链路监督 k / t1 / t2 / t3 与伪确认码已在 M6-A 补齐，见 `docs/coverage-matrix.md` §5。）
+- IEC104 非数值与 SQ 已补齐（T6.4/D78）：`bytes(≤4)` 走 `m_bo_na_1`（超长置 QDS IV），
+  `string`/`timestamp` 在 check 阶段拒绝（协议无对应监视类型）；同 `(CA,TI)` 连续 IOA
+  打包为 `VSQ=0x80|N`，总召与变化上送共用。时标类型（TI 30–40）仍未实现。
 - OPC UA 支持配置安全策略、证书与用户名密码（`drivers.<id>.options`，见
   `docs/config-reference.md` §2.3b），订阅/monitored item 已验证可用（D75）。
   **默认可用面仍是 none + anonymous**——要加密与账号必须显式配置。

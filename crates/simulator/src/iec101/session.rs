@@ -21,7 +21,7 @@ use sim_core::write::WriteSource;
 
 use crate::iec101::{asdu101, ft12};
 use crate::iec104::asdu as asdu104;
-use crate::iec104::server::{qds, value_as_f64};
+use crate::iec104::server::{project_element, qds, value_as_f64};
 use crate::simulation::SimulationState;
 
 /// Class-1 queue capacity: ASDU bodies. Overflow evicts the oldest entry,
@@ -502,7 +502,7 @@ fn gi_order(map: &Iec101Map) -> Vec<&Iec101Point> {
 
 /// One monitor-direction ASDU: shared element encoder + the 101 head layout.
 fn monitored_asdu(point: &Iec101Point, value: &sim_core::data::DataValue, cot: u8) -> Vec<u8> {
-    let element = asdu104::encode_element_quality(point.ti, value_as_f64(value), qds(value));
+    let element = project_element(point.ti, point.data_type, value);
     asdu101::assemble_monitored(point.ti, cot, point.ca, point.ioa, &element)
 }
 

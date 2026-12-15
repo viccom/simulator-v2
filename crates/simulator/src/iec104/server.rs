@@ -591,7 +591,7 @@ async fn run_reader(
     let mut t2_armed: Option<Instant> = None;
     let mut closed_rx = conn.closed.subscribe();
     let mut pending_selects: HashSet<(u32, u8)> = HashSet::new();
-    let mut last_sent: BTreeMap<(u16, u32), (f64, u8)> = BTreeMap::new();
+    let mut last_sent: BTreeMap<(u16, u32), Vec<u8>> = BTreeMap::new();
     let mut push = tokio::time::interval(Duration::from_millis(config.push_ms));
     push.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -708,7 +708,7 @@ async fn process_apdu(
     t2_armed: &mut Option<Instant>,
     testfr_sent: &mut Option<Instant>,
     pending_selects: &mut HashSet<(u32, u8)>,
-    last_sent: &mut BTreeMap<(u16, u32), (f64, u8)>,
+    last_sent: &mut BTreeMap<(u16, u32), Vec<u8>>,
 ) -> bool {
     match link::parse_apci(frame) {
         Ok(link::FrameType::U(kind)) => {
@@ -845,7 +845,7 @@ async fn dispatch_asdu(
     state: &Arc<SimulationState>,
     tx: &UnboundedSender<OutItem>,
     pending_selects: &mut HashSet<(u32, u8)>,
-    last_sent: &mut BTreeMap<(u16, u32), (f64, u8)>,
+    last_sent: &mut BTreeMap<(u16, u32), Vec<u8>>,
 ) -> bool {
     let peeled = match asdu::peel(frame) {
         Ok(peeled) => peeled,
@@ -884,20 +884,17 @@ async fn dispatch_asdu(
             if verdict != asdu::GiVerdict::Accept {
                 return true;
             }
-            for point in map.points.iter().filter(|point| point.ca == peeled.ca) {
-                let Some(value) = state.value(&point.device, &point.variable) else {
-                    continue;
-                };
-                if tx
-                    .send(OutItem::Template(monitored_template(
-                        point,
-                        &value,
-                        asdu::COT_INTERROGATED,
-                    )))
-                    .is_err()
-                {
-                    return false;
-                }
+            let mut items: Vec<(&Iec104Point, Vec<u8>)> = map
+                .points
+                .iter()
+                .filter(|point| point.ca == peeled.ca)
+                .filter_map(|point| {
+                    let value = state.value(&point.device, &point.variable)?;
+                    Some((point, project_element(point.ti, point.data_type, &value)))
+                })
+                .collect();
+            if !send_monitored_set(&mut items, asdu::COT_INTERROGATED, tx) {
+                return false;
             }
             tx.send(OutItem::Echo {
                 recv: frame.to_vec(),
@@ -951,7 +948,7 @@ async fn deny_or_execute(
     state: &Arc<SimulationState>,
     tx: &UnboundedSender<OutItem>,
     pending_selects: &mut HashSet<(u32, u8)>,
-    last_sent: &mut BTreeMap<(u16, u32), (f64, u8)>,
+    last_sent: &mut BTreeMap<(u16, u32), Vec<u8>>,
 ) -> bool {
     let deny = |cot: u8, tx: &UnboundedSender<OutItem>| {
         tx.send(OutItem::Echo {
@@ -1005,53 +1002,141 @@ async fn deny_or_execute(
     if !deny(asdu::COT_ACTCON, tx) {
         return false;
     }
-    let current = state
-        .value(&point.device, &point.variable)
-        .map(|value| (value_as_f64(&value), qds(&value)))
-        .unwrap_or((0.0, 0));
-    last_sent.insert((point.ca, point.ioa), current);
+    if let Some(value) = state.value(&point.device, &point.variable) {
+        last_sent.insert(
+            (point.ca, point.ioa),
+            project_element(point.ti, point.data_type, &value),
+        );
+    }
     if selected {
         return deny(asdu::COT_ACTTERM, tx);
     }
     true
 }
 
-/// Queue COT=3 frames for points whose projected value or quality moved since
-/// we last told the peer. A write executed locally (control path) records its
-/// own outcome in `last_sent`, so it does not also arrive as a spontaneous.
+/// Queue COT=3 frames for points whose projected element or quality moved
+/// since we last told the peer. A write executed locally (control path)
+/// records its own outcome in `last_sent`, so it does not also arrive as a
+/// spontaneous.
+///
+/// Comparison happens on the **encoded element**, not on the model value: that
+/// is what the master can observe, and it is the only exact comparison for
+/// `bytes` (T6.4/D78).
 fn plan_changes(
     conn: &Arc<ConnShared>,
     map: &Arc<Iec104Map>,
     state: &Arc<SimulationState>,
-    last_sent: &mut BTreeMap<(u16, u32), (f64, u8)>,
+    last_sent: &mut BTreeMap<(u16, u32), Vec<u8>>,
     tx: &UnboundedSender<OutItem>,
 ) {
+    let mut changed: Vec<(&Iec104Point, Vec<u8>)> = Vec::new();
     for point in &map.points {
         let Some(value) = state.value(&point.device, &point.variable) else {
             continue;
         };
-        let current = (value_as_f64(&value), qds(&value));
-        let key = (point.ca, point.ioa);
-        if last_sent.get(&key) == Some(&current) {
+        let element = project_element(point.ti, point.data_type, &value);
+        if last_sent.get(&(point.ca, point.ioa)) == Some(&element) {
             continue;
         }
-        let template = monitored_template(point, &value, asdu::COT_SPONTANEOUS);
-        if conn.is_closed() || tx.send(OutItem::Template(template)).is_err() {
-            return;
+        changed.push((point, element));
+    }
+    if changed.is_empty() || conn.is_closed() {
+        return;
+    }
+    if send_monitored_set(&mut changed, asdu::COT_SPONTANEOUS, tx) {
+        for (point, element) in changed {
+            last_sent.insert((point.ca, point.ioa), element);
         }
-        last_sent.insert(key, current);
     }
 }
 
-fn monitored_template(point: &Iec104Point, value: &DataValue, cot: u8) -> Vec<u8> {
-    let element = asdu::encode_element_quality(point.ti, value_as_f64(value), qds(value));
-    asdu::assemble_monitored(point.ti, cot, point.ca, point.ioa, &element)
+/// Lay out monitor data for `items`, packing consecutive IOAs of one
+/// `(CA, TI)` into SQ=1 frames (D78). Returns false when the outbound queue is
+/// gone (the connection is being torn down).
+fn send_monitored_set(
+    items: &mut [(&Iec104Point, Vec<u8>)],
+    cot: u8,
+    tx: &UnboundedSender<OutItem>,
+) -> bool {
+    items.sort_by_key(|(point, _)| (point.ca, point.ti, point.ioa));
+    let mut group_start = 0;
+    while group_start < items.len() {
+        let ca = items[group_start].0.ca;
+        let ti = items[group_start].0.ti;
+        let mut group_end = group_start;
+        while group_end < items.len() && items[group_end].0.ca == ca && items[group_end].0.ti == ti
+        {
+            group_end += 1;
+        }
+        let group = &items[group_start..group_end];
+        let elem_len = group[0].1.len();
+        let capacity = asdu::sequence_capacity(elem_len);
+
+        let mut run_start = 0;
+        while run_start < group.len() {
+            let mut run_end = run_start + 1;
+            while run_end < group.len()
+                && run_end - run_start < capacity
+                && group[run_end].0.ioa == group[run_end - 1].0.ioa + 1
+            {
+                run_end += 1;
+            }
+            let run = &group[run_start..run_end];
+            let template = if run.len() == 1 {
+                asdu::assemble_monitored(ti, cot, ca, run[0].0.ioa, &run[0].1)
+            } else {
+                let mut elements = Vec::with_capacity(run.len() * elem_len);
+                for (_, element) in run {
+                    elements.extend_from_slice(element);
+                }
+                asdu::assemble_monitored_sequence(
+                    ti,
+                    cot,
+                    ca,
+                    run[0].0.ioa,
+                    run.len() as u8,
+                    &elements,
+                )
+            };
+            if tx.send(OutItem::Template(template)).is_err() {
+                return false;
+            }
+            run_start = run_end;
+        }
+        group_start = group_end;
+    }
+    true
+}
+
+/// QDS "invalid" bit (IV): the projection cannot represent this value.
+const QDS_INVALID: u8 = 0x80;
+
+/// Encode one point's information element. `bytes` longer than the 32-bit
+/// bitstring cannot be represented: the element is zeroed and QDS.IV is set
+/// (D78), never truncated behind the master's back.
+pub(crate) fn project_element(ti: u8, data_type: DataType, value: &DataValue) -> Vec<u8> {
+    if data_type == DataType::Bytes
+        && matches!(&value.value, Value::Bytes(bytes) if bytes.len() > 4)
+    {
+        return asdu::encode_element_quality(ti, 0.0, qds(value) | QDS_INVALID);
+    }
+    asdu::encode_element_quality(ti, value_as_f64(value), qds(value))
 }
 
 /// Project a model value onto the f64 the ASDU element encoders expect.
+///
+/// `bytes` are read as a little-endian 32-bit word (zero-extended when
+/// shorter); anything longer than four octets is reported as 0.0 here and
+/// marked invalid by [`project_element`], so no caller can truncate silently.
 pub(crate) fn value_as_f64(value: &DataValue) -> f64 {
     match &value.value {
         Value::Bool(value) => f64::from(u8::from(*value)),
+        Value::Bytes(bytes) if bytes.len() <= 4 => {
+            let mut word = [0u8; 4];
+            word[..bytes.len()].copy_from_slice(bytes);
+            f64::from(u32::from_le_bytes(word))
+        }
+        Value::Bytes(_) => 0.0,
         value => value.as_f64().unwrap_or(0.0),
     }
 }

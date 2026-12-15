@@ -43,7 +43,7 @@
 |---|---|---|
 | Modbus TCP | 接近覆盖 | 帧层边界、qty=0 偏离、coil 类型校验未测（地址空间反而**宽于** v1） |
 | Modbus RTU | 接近覆盖 | 8E1 实际流量未测（参数校验有） |
-| IEC 60870-5-104 | **接近覆盖（M6-A 后）** | 非数值 TI、SQ 打包未做；链路监督与伪确认码已修（T6.3/T6.15） |
+| IEC 60870-5-104 | **接近覆盖（M6-A/M6-B 后）** | 时标类型（TI 30–40）与 101 的 SQ 未做；链路监督、伪确认码、bytes 投影与 SQ 打包已覆盖（T6.3/T6.15/T6.4） |
 | IEC 60870-5-101 | 接近覆盖 | 未知 FC 未测 |
 | PMU (GB/T 26865.2) | 接近覆盖 | SOC/FRACSEC 递增未测；PmuSim 互操作 SKIP |
 | S7comm | **部分最多** | u8/i8、clock 往返、length 语义、multi-item、连接数/超时/并发/畸形帧无 e2e；T/C 区与跨 PDU 分片是实现缺口 |
@@ -121,11 +121,11 @@ v1 证据：`integration_iec104.rs`、`integration_iec104_control.rs`、`integra
 | t1/t2/t3 超时 + 主动 TESTFR | 有（t3 空闲发 TESTFR、t1 缺 CON 断开） | **已实现**：reader 的 `select!` 增 `t2_timer`/`t3_timer`/`t1_timer` 分支；t3 到期主动发 TESTFR ACT，只有 TESTFR CON 解挂，超时即断链；窗口满持续 t1 也断链。`iec104_flow` 三例分别覆盖（t3 心跳 + 应答后重挂、不应答 → 断开、t2/w 立即确认） | 覆盖（T6.3） |
 | strict GI reject（非 `TI_C_IC` / VSQ≠single / QOI≠20 → 不应 GI） | 有 | **实现 + 断言都有**：`check_gi`/`GiVerdict` 未变，新增 `iec104_flow::interrogation_gate_rejects_without_streaming_data` 断言坏 VSQ 与坏 QOI 各回 `7\|NEG` 且**不跟任何 COT=20 数据**，随后合法 GI 仍能完整流送 | 覆盖 |
 | unknown TI / unknown CA 的伪确认码 | 有：unknown TI → `COT 44\|0x40`、unknown CA → `COT 46\|0x40`（`v1 iec104/server.rs:754,764` + `integration_iec104.rs:507-515`） | **已对齐**：`iec104/server.rs` 现在对未识别 TI 回 `44\|0x40`、对非本实例映射的 CA 回 `46\|0x40`（CA 集合来自该 driver 的投影，不是单一 default_ca），与仓库内 101 面同形态；`iec104_e2e` 的两条原断言已改写为标准码。其余负确认（只读点/未映射 IOA/类型不匹配）保持 `7\|NEG` 不变 | 覆盖（T6.15） |
-| **String/Bytes/Timestamp → 104 TI 映射** | 有 | `value_as_f64`（`server.rs:543`）把非数值折叠成 0.0，无对应 TI | **缺口** → T6.4 |
-| **SQ 打包（多信息元素单帧）** | 有 | 每帧一个信息对象 | **缺口** → T6.4 |
+| **String/Bytes/Timestamp → 104 TI 映射** | v1 无这三种类型 | `bytes(≤4)` → `m_bo_na_1`（小端零扩展），超长置 QDS IV；`string`/`timestamp` 在 `simulator check` 拒绝（无标准监视类型）；`iec104_types` 三例 + 7 条映射单测 | 覆盖（T6.4/D78） |
+| **SQ 打包（多信息元素单帧）** | 无（v1 明示不支持） | 同 `(CA,TI)` 连续 IOA 合成 `VSQ=0x80\|N` 一帧，GI 与 COT=3 共用；`iec104_types` 断言首 IOA、元素顺序、缺口拆帧与容量上限 | 覆盖（T6.4/D78） |
 
-**M6-A 之后本节剩两条真缺口（T6.4）**：非数值类型与 SQ 打包。
-前两条（k 节流 + 三个计时器）与伪确认码已关闭。
+**M6-A/M6-B 之后本节已无 P0/P1 缺口**：k 节流 + 三个计时器、伪确认码、非数值映射与 SQ
+打包均已关闭。剩余只是未立项的时标类型（TI 30–40）。
 
 - 修之前 v2 可无限堆积在途 I 帧、链路静默也不断开（对端只能靠 TCP 超时发现），
   对接带监督窗口的生产 master 会直接暴露；现在 `iec104_flow` 用「不确认的 master
@@ -395,7 +395,7 @@ v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存
 | ~~T6.15~~ | IEC104 伪确认码对齐：未识别 TI 回 cause 44、非本实例 CA 回 cause 46（均带 P/N，原先一律 7）；钉住旧码的两条断言按 D72 改写为标准值，并补 strict-GI 拒绝断言（可达分支 VSQ/QOI 值/QOI 长度） | §5 | **done（M6-A）** |
 | ~~T6.11~~ | OPC UA 安全面：security_policies + 证书/私钥 + users（含 anonymous:false、错密码拒绝、未预信任证书拒绝）+ 加密会话读写 e2e。按 D42 核实后未新增依赖（Cargo.lock 未变动） | §13 | **done（M6-A）** |
 | ~~T6.11a~~ | OPC UA subscription/monitored item e2e：已证实 read callback 被装成 sampler（D75），断言要求多个互异样本而非单次初值回显；顺带修掉 D74 的 pki 目录冲突 | §13 | **done（M6-A）** |
-| T6.4 | IEC104 非数值类型（String/Bytes/Timestamp）+ SQ 打包 | §5 | P1（当前 P0 已清空） |
+| ~~T6.4~~ | IEC104 非数值类型（String/Bytes/Timestamp）+ SQ 打包 | §5 | **done（M6-B，D78）** |
 | T6.12 | S7 测试债补齐（e2e 层）：u8/i8、clock 往返、length 语义、multi-item write、max_connections、idle_timeout_s、两并发/流水线、畸形与半 TPKT；并裁决 T/C 区映射与跨 PDU 26 项分片是否做（这两条是实现缺口） | §8 | P1 |
 | T6.13 | EIP 测试债补齐：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧启动拒绝（校验单测已在 `eip/image.rs:446`） | §9 | P1 |
 | T6.2 | REST /metrics + 单实例生命周期端点 + devices 端点（需新 manager 方法，不复用 apply_driver_cfg） | §14 | P2 |

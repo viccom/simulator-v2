@@ -1105,3 +1105,42 @@ cargo test -j 2 -p simulator --no-default-features --features rest -> 通过
 feature 矩阵未破功：`opcua` 关掉时 `opcua_security_e2e` 因 `required-features` 不参与编译，
 minimal 档测试仍可编可跑（D53）。新增 recipe `m6a-e2e` 已并入 `gate-full`。
 
+
+### T6.4 — IEC104 非数值映射与 SQ 打包（M6-B）
+
+```text
+cargo test -j 2 -p sim-core iec104_map           -> 5 passed
+cargo test -j 2 -p sim-core iec101_map           -> 7 passed（含新增 2 例）
+cargo test -j 2 -p simulator --lib asdu          -> 26 passed（含新增 2 例）
+cargo test -j 2 -p simulator --test iec104_types -> 3 passed
+cargo test -j 2 --workspace                      -> 193 passed / 0 failed（30 个 result 块求和）
+cargo test -j 2 -p simulator --features full --lib -> 164 passed
+just gate-full                                   -> EXIT=0（68 个 test result: ok 块，0 FAILED）
+```
+
+断言覆盖：
+
+- **映射**：`bytes` 缺省 TI 7；显式 `m_bo_na_1` 对 bytes 合法、对 u16 仍拒绝；
+  `string` 的加载错误含 “no string type”，`timestamp` 的错误指向 CP56Time2a；
+  f32 仍缺省 13。101 面同样拒绝这两种类型并接受 bytes。
+- **序列帧**：`sequence_frame_packs_elements_under_one_ioa` 逐字节断言
+  `VSQ=0x80|3`、L=15+元素、只写首个 IOA、元素原样跟随；`sequence_capacity`
+  为 1/5/4 字节元素分别给出 127/48/60。
+- **e2e（`iec104_types`）**：
+  - COT=3：IOA 10..=13 合成一帧（4 个 f32 = 1/2/3/4，QDS Good），IOA 14 未绑定 →
+    15 单独成帧，IOA 20 单独成帧；bytes 点（IOA 40）走 TI 7，BSI=[1,2,3,4]。
+  - GI：COT=20 的数据同样打包，bytes 点携带 [DE,AD,BE,EF]。
+  - 超长：6 字节写入 → BSI=0 且 QDS=0x80（IV），没有截断。
+
+变异验证（先确认会红，再恢复）：
+
+| 变异 | 结果 |
+|---|---|
+| `send_monitored_set` 强制单元素帧 | 两条打包 e2e FAILED（找不到 SQ 帧） |
+| `value_as_f64` 的 bytes 分支改成 0.0 | 两条 bytes 断言 FAILED（读回全 0） |
+| 超长 bytes 不置 QDS IV | 超长用例 FAILED（QDS=0x00，期望 0x80） |
+| `default_ti` 仍把 string/timestamp 映射到 13 | 两条映射单测 FAILED（未拒绝） |
+
+`iec104_flow` 的四个点改为非连续 IOA（11/13/15/17）：SQ 后连续点会合成一帧，
+k=2 的窗口测试将不再观察得到扣留；改夹具是为了让该测试继续测它声明的东西，
+断言本身未放宽。打包行为由 `iec104_types` 独立覆盖。

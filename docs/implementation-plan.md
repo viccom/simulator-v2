@@ -557,7 +557,7 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 | 项 | 内容 | 来源 |
 |---|---|---|
 | ~~T6.11a~~ | OPC UA **subscription + monitored item** e2e：`SimpleNodeManagerImpl::create_value_monitored_items`（async-opcua 0.19 `node_manager/memory/simple.rs:187`）在节点存在 read callback 时把它装成 sampler，v2 每个变量都 `add_read_callback`，故能力很可能已具备但未证实。先用一个 e2e 判定，通则记覆盖，不通升级为缺口 | §13 |
-| T6.4 | IEC104 非数值类型映射（String/Bytes/Timestamp → 对应 TI；现在 `value_as_f64` 折叠成 0.0）+ SQ 打包 | §5 |
+| ~~T6.4~~ | IEC104 非数值类型映射（String/Bytes/Timestamp → 对应 TI；原先 `value_as_f64` 折叠成 0.0）+ SQ 打包 | §5；**done（M6-B，见 §11）** |
 | T6.12 | **S7 测试债（e2e 层）**：u8/i8（`S7Type:67-68` 已有变体）、clock 往返、WORD/INT/DWORD/REAL length 语义、multi-item write、`max_connections`、`idle_timeout_s`（`s7/server.rs:29-30,86-87,116-117,166-167` 已全接线）、两并发/流水线、畸形与半 TPKT。**注**：重叠映射拒绝**已有单测**（`m1.rs:205,250` + `s7/config.rs:268,296`），不在本条。附带**裁决** T/C 区（`S7Area` 只有 Db/Mk/Pe/Pa，`config.rs:31-38` → 实现缺口）与跨 PDU 26 项分片是否做 | §8 |
 | T6.13 | **EIP 测试债**：11 种 CIP 类型读写（`EipTagType` 全映射已在 `eip/config.rs:70-82`）、run/idle header、运行时新建点出现在 tag + input assembly、删除点清零；重复 tag 拒绝**已有单测**（`eip/image.rs:446`），本条只补 e2e 侧启动拒绝 | §9 |
 
@@ -701,3 +701,59 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
   优雅停止退出码 0。
 - 文档同步：`coverage-matrix.md` 对应行改判、`status.md` §6、`verification.md` 证据、
   `config-reference.md` 新增 opcua/iec104 options、`decisions.md` 追加 D69+。
+
+## 11. M6-B — T6.4 IEC104 非数值类型与 SQ 打包（2026-12-15 完成）
+
+**状态**：T6.4 关闭。workspace 测试 181 → **193**；full 档 `--lib` 162 → **164**；
+`just gate-full` EXIT=0（新增 `m6b-e2e`）。新决策 D78。
+
+### 裁决（D78）
+
+`IEC 60870-5-101/104` 的监视方向**没有字符串类型，也没有独立时间值类型**；CP56Time2a 只在
+时标类型（TI 30–40）里作元数据，而本服务器未实现那组类型。因此：
+
+| 模型类型 | 104/101 投影 | 理由 |
+|---|---|---|
+| `bytes`（≤4 字节） | `m_bo_na_1(7)`，小端零扩展到 32 位 BSI | M_BO 是标准里唯一的 32 位不透明容器；数值可逆，长度信息不保留（线级无长度字段） |
+| `bytes`（>4 字节） | BSI=0 + QDS **IV(0x80)** | 无法表示时明示无效，**不截断** |
+| `string` | **加载期拒绝**（`simulator check`） | 协议无字符串监视类型；错误信息建议改用 bytes 或去掉绑定 |
+| `timestamp` | **加载期拒绝**（`simulator check`） | 无独立时间值类型；错误信息指向 CP56Time2a 只在 TI 30–40 作时标 |
+
+SQ 打包：仅监视方向；同 `(CA, TI)` 且 IOA 连续的点合成一帧，`VSQ = 0x80 | N`，首 IOA + N 个
+元素；单元素仍用 SQ=0；`N ≤ 127` 且 `15 + N*elem_len ≤ 255`。GI（COT=20）与变化上送（COT=3）
+共用同一打包器，IOA 不连续（缺口）就另起一帧。变化去抖从 `(f64, QDS)` 改为**编码后的信息
+元素字节**比较：这是主站唯一能观察到的表示，也是 bytes 唯一精确的比较方式。
+
+### 实现
+
+- `sim-core::{iec104_map,iec101_map}`：`default_ti` 返回 `Option<u8>`，`String/Timestamp`
+  为 `None` 并由 `no_monitor_type` 给出可定位的错误；`m_bo_na_1` 接受 `U32/I32/Bytes`。
+- `iec104::asdu`：新增 `VSQ_SEQUENCE`、`sequence_capacity`（240/elem_len 与 127 取小）、
+  `assemble_monitored_sequence`（VSQ 计数、只写首 IOA）。
+- `iec104::server`：`project_element`（含超长 bytes 的 IV 语义）、`send_monitored_set`
+  （按 `(CA,TI)` 分组 → 连续 IOA 成段 → 按容量切帧）、`plan_changes` 改按元素去抖；
+  `value_as_f64` 把 ≤4 字节读成小端 u32。101 的 `monitored_asdu` 复用 `project_element`。
+- 测试：`sim-core` 新增 7 例（104 五例 + 101 两例）；`asdu` 新增 2 例（序列帧 golden 字节、
+  容量上限）；新 e2e `iec104_types` 三例（COT=3 打包、GI 打包、超长 bytes 的 IV）。
+
+### 变异验证（每条新断言都先证明会红）
+
+| 变异 | 预期失败 | 实际 |
+|---|---|---|
+| `send_monitored_set` 强制单元素帧 | 两条打包 e2e | FAILED（找不到 SQ 帧） |
+| `value_as_f64` 的 bytes 分支改成 0.0 | 两条 bytes 断言 | FAILED（读回全 0） |
+| 超长 bytes 不置 IV | 超长用例 | FAILED（QDS=0x00，期望 0x80） |
+| `default_ti` 对 String/Timestamp 仍返回 13 | 两条映射单测 | FAILED（未拒绝） |
+
+### 连带修正
+
+`iec104_flow` 的夹具原先用连续 IOA 11..=14，SQ 后四个点会合成一帧，k=2 的窗口测试就**测不到**
+扣留行为了。夹具改为 11/13/15/17（显式说明理由），继续以四帧验证窗口；打包覆盖由
+`iec104_types` 承担。没有放宽任何断言。
+
+### 仍未做（不在 T6.4 范围）
+
+- 104 时标监视类型（TI 30–40，CP56Time2a 作 SOE 时标）未实现。
+- `bytes` 点即使标 `access: read_write`，`C_BO_NA_1` 写回也会因模型值是字节数组而负确认——
+  104 没有字节数组命令类型；读取方向不受影响。
+- 101 的 SQ 打包未做（本次只做 104；101 仍每帧一个信息对象）。

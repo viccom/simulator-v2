@@ -38,9 +38,12 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Four mapped points: an ungated station interrogation would answer with
-/// ActCon + 4 data frames + ACTTERM (6 I-frames), so a k of 2 or 3 is small
-/// enough to observe the window closing mid-stream.
+/// Four mapped points on **non-consecutive** IOAs: an ungated station
+/// interrogation would answer with ActCon + 4 data frames + ACTTERM (6
+/// I-frames), so a k of 2 or 3 is small enough to observe the window closing
+/// mid-stream. Non-consecutive IOAs are deliberate — these cases are about
+/// frame-level withholding, and consecutive points would now be SQ-packed into
+/// a single frame (T6.4), leaving the window untested.
 fn project(options: &str) -> String {
     format!(
         r#"
@@ -56,13 +59,13 @@ device_types:
           bindings: {{ iec104: {{ ioa: 11, asdu_type: m_me_nc_1 }} }} }}
       - {{ id: b, type: f32, kind: measurement, access: R, owner: source, default: 2.0,
           source: {{ constant: {{ value: 2.0 }} }},
-          bindings: {{ iec104: {{ ioa: 12, asdu_type: m_me_nc_1 }} }} }}
+          bindings: {{ iec104: {{ ioa: 13, asdu_type: m_me_nc_1 }} }} }}
       - {{ id: c, type: f32, kind: measurement, access: R, owner: source, default: 3.0,
           source: {{ constant: {{ value: 3.0 }} }},
-          bindings: {{ iec104: {{ ioa: 13, asdu_type: m_me_nc_1 }} }} }}
+          bindings: {{ iec104: {{ ioa: 15, asdu_type: m_me_nc_1 }} }} }}
       - {{ id: d, type: f32, kind: measurement, access: R, owner: source, default: 4.0,
           source: {{ constant: {{ value: 4.0 }} }},
-          bindings: {{ iec104: {{ ioa: 14, asdu_type: m_me_nc_1 }} }} }}
+          bindings: {{ iec104: {{ ioa: 17, asdu_type: m_me_nc_1 }} }} }}
 devices:
   - {{ id: dev1, type: bench, bindings: {{ iec104: {{ ca: 1, ioa_base: 11 }} }} }}
 drivers:

@@ -117,10 +117,11 @@ impl Iec104Map {
                     .into());
                 }
                 reserve(&mut used, ca, ioa, &pointer)?;
-                let ti = cfg
-                    .asdu_type
-                    .map(Iec104TypeId::id)
-                    .unwrap_or_else(|| default_ti(variable.data_type));
+                let ti = match cfg.asdu_type {
+                    Some(asdu_type) => asdu_type.id(),
+                    None => default_ti(variable.data_type)
+                        .ok_or_else(|| no_monitor_type("iec104", variable.data_type, &pointer))?,
+                };
                 validate_ti(ti, variable.data_type, &pointer)?;
                 points.push(Iec104Point {
                     device: device.id.clone(),
@@ -189,19 +190,38 @@ fn device_binding_base(device: &Device, pointer: &str) -> Result<u32> {
     Ok(cfg.ioa_base.unwrap_or(1).max(1))
 }
 
-fn default_ti(data_type: DataType) -> u8 {
-    if matches!(data_type, DataType::Bool) {
-        1
-    } else {
-        13
+/// Default monitor type for a variable. `None` means the protocol has no
+/// representation for the data type at all (see [`no_monitor_type`]), which is
+/// a load-time error rather than a silent 0.0 on the wire.
+fn default_ti(data_type: DataType) -> Option<u8> {
+    match data_type {
+        DataType::Bool => Some(1),
+        DataType::Bytes => Some(7),
+        DataType::String | DataType::Timestamp => None,
+        _ => Some(13),
     }
+}
+
+fn no_monitor_type(protocol: &str, data_type: DataType, pointer: &str) -> Error {
+    let detail = match data_type {
+        DataType::String => {
+            "has no string type in the monitor direction; model the value as bytes \
+             (m_bo_na_1, up to 4 octets) or drop this binding"
+        }
+        DataType::Timestamp => {
+            "has no standalone timestamp value type; CP56Time2a only tags TI 30..=40, \
+             which this server does not implement"
+        }
+        _ => "has no monitor type for this data type",
+    };
+    ValidationError::new(pointer.to_string(), format!("{protocol} {detail}")).into()
 }
 
 fn validate_ti(ti: u8, data_type: DataType, pointer: &str) -> Result<()> {
     let valid = match ti {
         1 | 3 => matches!(data_type, DataType::Bool),
         5 | 9 | 11 | 13 => data_type.is_numeric(),
-        7 => matches!(data_type, DataType::U32 | DataType::I32),
+        7 => matches!(data_type, DataType::U32 | DataType::I32 | DataType::Bytes),
         _ => false,
     };
     if valid {
@@ -258,5 +278,99 @@ fn allocate(
             return Ok(candidate);
         }
         candidate += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use crate::error::Result;
+    use crate::model::Model;
+
+    /// Load one client-owned variable so non-numeric data types can exist
+    /// without a source (numeric sources refuse them by design).
+    fn load_variable(data_type: &str, variable_bindings: &str) -> Result<Model> {
+        let dir = std::env::temp_dir().join(format!(
+            "sim-core-iec104-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plant.yaml");
+        fs::write(
+            &path,
+            format!(
+                r#"
+version: 1
+plant: {{ id: iec104-types }}
+simulation: {{ tick_ms: 10, clock: virtual, epoch_ms: 0 }}
+rest: {{ enabled: false }}
+device_types:
+  bench:
+    variables:
+      - {{ id: v, type: {data_type}, kind: measurement, access: RW, owner: client,
+          bindings: {{ iec104: {variable_bindings} }} }}
+devices:
+  - {{ id: dev1, type: bench, bindings: {{ iec104: {{ ca: 1, ioa_base: 1 }} }} }}
+"#
+            ),
+        )
+        .unwrap();
+        let model = Model::load(&path);
+        let _ = fs::remove_dir_all(dir);
+        model
+    }
+
+    #[test]
+    fn bytes_default_to_the_bitstring_type() {
+        let model = load_variable("bytes", "{ ioa: 9 }").expect("bytes are projectable");
+        let map = model.iec104.values().next().expect("projection");
+        assert_eq!(map.points[0].ti, 7, "bytes default to M_BO_NA_1");
+        assert_eq!(map.points[0].ioa, 9);
+    }
+
+    #[test]
+    fn bitstring_accepts_bytes_and_32_bit_integers_only() {
+        assert!(
+            load_variable("bytes", "{ ioa: 9, asdu_type: m_bo_na_1 }").is_ok(),
+            "explicit m_bo_na_1 on bytes stays valid"
+        );
+        assert!(
+            load_variable("u16", "{ ioa: 9, asdu_type: m_bo_na_1 }").is_err(),
+            "a 16-bit integer cannot fill a 32-bit bitstring"
+        );
+    }
+
+    #[test]
+    fn string_has_no_monitor_type() {
+        let error = load_variable("string", "{ ioa: 9 }").expect_err("must be rejected");
+        let text = format!("{error}");
+        assert!(text.contains("string"), "message names the type: {text}");
+        assert!(
+            text.contains("no string type"),
+            "message explains the protocol limit: {text}"
+        );
+    }
+
+    #[test]
+    fn timestamp_has_no_standalone_value_type() {
+        let error = load_variable("timestamp", "{ ioa: 9 }").expect_err("must be rejected");
+        let text = format!("{error}");
+        assert!(text.contains("timestamp"), "message names the type: {text}");
+        assert!(
+            text.contains("CP56Time2a"),
+            "message points at the only time representation: {text}"
+        );
+    }
+
+    #[test]
+    fn numeric_defaults_stay_short_float() {
+        let model = load_variable("f32", "{ ioa: 9 }").expect("f32 is projectable");
+        let map = model.iec104.values().next().expect("projection");
+        assert_eq!(map.points[0].ti, 13, "f32 still defaults to M_ME_NC_1");
     }
 }

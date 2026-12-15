@@ -74,4 +74,8 @@ m6a-e2e:
     cargo test -j 2 -p simulator --test opcua_e2e
     cargo test -j 2 -p simulator --test opcua_security_e2e
 
-gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e feature-matrix
+# M6-B: non-numeric projection (bytes -> m_bo_na_1) and SQ=1 packing.
+m6b-e2e:
+    cargo test -j 2 -p simulator --test iec104_types
+
+gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e feature-matrix

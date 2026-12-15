@@ -63,6 +63,11 @@ name = "feature_gates"
 path = "tests/feature_gates.rs"
 
 [[test]]
+name = "iec104_types"
+path = "tests/iec104_types.rs"
+required-features = ["iec104", "lua"]
+
+[[test]]
 name = "iec104_e2e"
 path = "tests/iec104_e2e.rs"
 required-features = ["iec104", "lua"]

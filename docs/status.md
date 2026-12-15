@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（协议覆盖面收口：T6.3/T6.15/T6.11/T6.11a）；M6-B 未开工 |
-| 当前 task | 无进行中项。M6-A 全部任务关闭；M6 backlog 见 `implementation-plan.md` §9（P0 已清空，首项 T6.4） |
-| 下一个动作 | M6-B 起手 **T6.4**（IEC104 非数值类型 String/Bytes/Timestamp 映射 + SQ 打包），其后 §9.2 的 S7/EIP 测试债（T6.12/T6.13） |
+| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（T6.4 done） |
+| 当前 task | 无进行中项。T6.4（IEC104 非数值映射 + SQ 打包）已关闭；M6 backlog 见 `implementation-plan.md` §9（P0/P1 首项已清空，下一项 T6.12） |
+| 下一个动作 | §9.2 的 **T6.12**（S7 e2e 测试债），其后 T6.13（EIP 测试债）→ T6.2/T6.14 → T6.9 |
 | 阻塞 | 无 |
 | 最近代码提交 | M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | `just gate-full` EXIT=0（2026-12-16，含新增 m6a-e2e recipe）； `cargo test -j 2 --workspace` **181 passed / 0 failed**（M6-A 前 149）； full 档 `--lib` **162 passed**；minimal 档测试仍通过；`serialport` 仍不在 default 树内 |
+| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`）；`cargo test -j 2 --workspace` **193 passed / 0 failed**（M6-A 181）；full 档 `--lib` **164 passed**；minimal 档测试仍通过；`serialport` 仍不在 default 树内 |
 
 ## 2. 里程碑
 
@@ -26,6 +26,7 @@
 | M5 其余协议 + 迁移 | done | T5.1–T5.11 完成 + final gate 绿；收口补漏 T5.12/T5.13 亦完成 |
 | M6 backlog 重排 + 覆盖度表 | done | `docs/coverage-matrix.md`（D66–D68），T6.1 作废 |
 | **M6-A 协议覆盖面收口** | **done** | T6.3 IEC104 k 窗口 + t1/t2/t3、T6.15 伪确认码、T6.11 OPC UA 安全面、T6.11a subscription；`m6a-e2e` 入 gate-full；181 passed |
+| **M6-B T6.4 非数值映射 + SQ** | **done** | `bytes(≤4)` → `m_bo_na_1`（超长置 QDS IV）；`string`/`timestamp` 在 check 拒绝（D78）；同 `(CA,TI)` 连续 IOA 打包 `VSQ=0x80\|N`，GI/COT=3 共用；`m6b-e2e` 入 gate-full；193 passed |
 
 ## 3. M1 任务
 
@@ -123,6 +124,16 @@
 - T4.4：`just gate-full` 通过；测试总数 115（sim-core 24、sim-lua 13、simulator 78）；四协议启动 smoke 通过。
 - T4.0 收尾：集成测试改为显式 `[[test]] required-features`（D53），否则 minimal 档三档 build 会绿但测试目标编不过；`feature-matrix` 增加 minimal 档 `clippy --all-targets` 与 `cargo test`；补 `tests/feature_gates.rs` 与 IEC104 控制矩阵 e2e；清理 M4 遗留死代码占位。
 
+### 2026-12-15 / M6-B / T6.4
+
+- 裁决（D78）：`bytes` → `m_bo_na_1`；超长 bytes 置 QDS IV；`string`/`timestamp` 加载期拒绝
+  （协议没有对应监视类型，不再静默 0.0）。SQ=1 仅用于同 `(CA,TI)` 连续 IOA，GI 与 COT=3 共用。
+- 实现：两个 map 的 `default_ti`/`validate_ti`；`asdu::assemble_monitored_sequence` 与
+  `sequence_capacity`；`server::project_element`/`send_monitored_set`，去抖改按元素字节。
+- 测试：sim-core +7、asdu +2、新 e2e `iec104_types` +3；workspace 181 → 193，full `--lib` 164。
+- 变异：关打包 / 关 bytes 映射 / 关 IV / 关拒绝，四处各自变红后恢复。
+- 连带：`iec104_flow` 夹具改非连续 IOA，避免 SQ 把四帧并成一帧后窗口测试失效。
+
 ## 5.1 M5 任务（done）
 
 | Task | 状态 | 证据 |
@@ -191,8 +202,11 @@
   `iec104_flow` 用例。参数键 `options.{t1_ms,t2_ms,t3_ms,k,w}` 在 `sim-core::iec104_flow`
   校验，`simulator check` 即拒绝非法组合（`t2 < t1 < t3`、`k >= 1`、`w <= floor(2k/3)`）。
   未识别 TI 现回 cause 44、非本实例 CA 回 cause 46（T6.15/D72，与 101 面同形态）。
-- IEC104 **仍未做**（T6.4）：非数值类型（String/Bytes/Timestamp）未映射，`value_as_f64`
-  把它们折叠成 0.0；变化上送去抖按 `(f64 值, QDS)` 比较，不做 SQ 打包（每帧一个信息对象）。
+- **IEC104 非数值映射与 SQ 已实现（M6-B / T6.4，D78）**：`bytes(≤4)` → `m_bo_na_1`
+  小端零扩展，>4 字节发 BSI=0 + QDS IV（不截断）；`string`/`timestamp` 在 `simulator check`
+  阶段拒绝（101/104 无字符串/独立时间值监视类型）。同 `(CA,TI)` 连续 IOA 打包为
+  `VSQ=0x80|N`，GI(COT=20) 与变化上送(COT=3) 共用；单元素仍 SQ=0，缺口处拆帧。
+  去抖改为按编码后的信息元素比较。**仍未做**：时标监视类型（TI 30–40）、101 的 SQ。
 - **OPC UA 安全面已实现（M6-A / T6.11）**：`options.security_policies`（none /
   basic128rsa15 / basic256 / basic256sha256）、`anonymous`、`users`、`certificate`/
   `private_key`、`trust_client_certs`（D73）。`users` 与「只有 none」互斥（明文口令门禁）。

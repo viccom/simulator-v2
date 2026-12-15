@@ -74,10 +74,13 @@ pub mod pn {
     pub const NEG: u8 = 0x40;
 }
 
-/// VSQ byte for every frame this codec produces or accepts: SQ packing is not
-/// implemented, so each monitor / command exchange carries exactly one
-/// information object.
+/// VSQ byte for a single-object frame (SQ=0, one information object). Multi-
+/// object monitor frames set SQ=1 and use [`assemble_monitored_sequence`].
 const VSQ_SINGLE: u8 = 0x01;
+
+/// SQ bit in the VSQ byte: when set, only the first information object carries
+/// a 3-byte IOA and the rest are implicit (`IOA + 1`, `IOA + 2`, ...).
+pub const VSQ_SEQUENCE: u8 = 0x80;
 
 /// Quality descriptor byte meaning "everything good" (OV=0, BL/SB/NT/IV clear).
 ///
@@ -173,6 +176,51 @@ pub fn assemble_monitored(ti: u8, cot: u8, ca: u16, ioa: u32, elem: &[u8]) -> Ve
     frame.extend_from_slice(&ioa.to_le_bytes()[..3]);
     frame.extend_from_slice(elem);
     frame[1] = (frame.len() - 2) as u8; // L counts everything past itself
+    frame
+}
+
+/// How many elements of `elem_len` bytes fit in one sequence frame.
+///
+/// The APDU is `15 + N * elem_len` bytes on the wire (`L <= 253`), and the VSQ
+/// count is 7 bits wide; the smaller limit wins.
+#[must_use]
+pub const fn sequence_capacity(elem_len: usize) -> usize {
+    if elem_len == 0 {
+        return 127;
+    }
+    let by_apdu = 240 / elem_len;
+    if by_apdu < 127 {
+        by_apdu
+    } else {
+        127
+    }
+}
+
+/// Lay out a monitor APDU carrying `count` objects of one type under a single
+/// first IOA (`SQ=1`). `elements` is the concatenation of the per-object
+/// element bodies in ascending IOA order; callers chunk by
+/// [`sequence_capacity`].
+#[must_use]
+pub fn assemble_monitored_sequence(
+    ti: u8,
+    cot: u8,
+    ca: u16,
+    first_ioa: u32,
+    count: u8,
+    elements: &[u8],
+) -> Vec<u8> {
+    debug_assert!((2..=127).contains(&count), "SQ needs 2..=127 objects");
+    debug_assert!(
+        15 + elements.len() <= 255,
+        "sequence frame exceeds the 255-byte APDU"
+    );
+    let mut frame = Vec::with_capacity(15 + elements.len());
+    frame.extend_from_slice(&[link::START, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    frame.extend_from_slice(&[ti, VSQ_SEQUENCE | count, cot, 0x00]);
+    frame.extend_from_slice(&ca.to_le_bytes());
+    frame.extend_from_slice(&first_ioa.to_le_bytes()[..3]);
+    frame.extend_from_slice(elements);
+    frame[1] = (frame.len() - 2) as u8;
     frame
 }
 
@@ -1820,5 +1868,45 @@ mod tests {
         };
         assert_eq!(apply_control(sel, 0.0), apply_control(exe, 0.0));
         assert!(sel.select() && !exe.select());
+    }
+
+    #[test]
+    fn sequence_frame_packs_elements_under_one_ioa() {
+        let mut elements = Vec::new();
+        for value in [1.0f32, 2.0, 3.0] {
+            elements.extend_from_slice(&value.to_le_bytes());
+            elements.push(qds_good());
+        }
+        let frame = assemble_monitored_sequence(TI_M_ME_NC, COT_SPONTANEOUS, 1, 10, 3, &elements);
+
+        // [start, L, control*4, TI, VSQ, COT, OA, CA*2, IOA*3, elements*3]
+        assert_eq!(frame[0], link::START);
+        assert_eq!(usize::from(frame[1]) + 2, 15 + elements.len());
+        assert_eq!(frame[6], TI_M_ME_NC);
+        assert_eq!(frame[7], 0x80 | 3, "SQ bit plus the object count");
+        assert_eq!(frame[8], COT_SPONTANEOUS);
+        assert_eq!(
+            &frame[12..15],
+            &[10, 0, 0],
+            "only the first IOA is on the wire"
+        );
+        assert_eq!(&frame[15..], elements.as_slice());
+
+        let mut seq = SeqState::default();
+        let stamped = link::stamp_and_finish(&mut seq, frame);
+        let peeled = peel(&stamped).expect("sequence frame parses");
+        assert_eq!(peeled.vsq, 0x80 | 3);
+        assert_eq!(peeled.body.len(), 3 + elements.len());
+    }
+
+    #[test]
+    fn sequence_capacity_is_bounded_by_the_apdu_length() {
+        assert_eq!(
+            sequence_capacity(1),
+            127,
+            "VSQ caps the count before APDU does"
+        );
+        assert_eq!(sequence_capacity(5), 48, "(255 - 15) / 5 = 48 elements");
+        assert_eq!(sequence_capacity(4), 60);
     }
 }
