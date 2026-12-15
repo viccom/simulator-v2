@@ -19,9 +19,6 @@ tokio.workspace = true
 tokio-stream = { workspace = true, optional = true }
 serialport = { workspace = true, optional = true }
 snap7-server = { workspace = true, optional = true }
-snap7-client = { workspace = true, optional = true }
-plc-comm-slmp = { workspace = true, optional = true }
-omron-fins = { workspace = true, optional = true }
 dlms-cosem-kit = { workspace = true, optional = true }
 ethernetip-logix = { workspace = true, optional = true }
 ethernetip-connections = { workspace = true, optional = true }
@@ -143,10 +140,10 @@ modbus-rtu = ["modbus", "dep:serialport"]
 iec104 = []
 iec101 = ["dep:serialport"]
 pmu = []
-s7 = ["dep:snap7-server", "dep:snap7-client"]
+s7 = ["dep:snap7-server"]
 eip = ["dep:ethernetip-logix", "dep:ethernetip-connections"]
-melsec = ["dep:plc-comm-slmp"]
-fins = ["dep:omron-fins"]
+melsec = []
+fins = []
 dlms = ["dep:dlms-cosem-kit"]
 rest = ["dep:axum", "dep:tokio-stream"]
 lua = ["dep:sim-lua"]
@@ -168,6 +165,9 @@ full = [
 
 [dev-dependencies]
 rust-ethernet-ip = { workspace = true }
+snap7-client = { workspace = true }
+plc-comm-slmp = { workspace = true }
+omron-fins = { workspace = true }
 # Test-only client driver for the DLMS e2e (same crate; dev-deps may enable
 # additional features on top of the runtime dep).
 dlms-cosem-kit = { workspace = true, features = ["client"] }
