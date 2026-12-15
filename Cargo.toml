@@ -32,6 +32,7 @@ ethernetip-connections = { version = "=0.1.1" }
 rust-ethernet-ip = { version = "=1.2.1" }
 plc-comm-slmp = { version = "=5.2.0" }
 omron-fins = { version = "=0.6.0" }
+dlms-cosem-kit = { version = "=0.4.0", default-features = false, features = ["std", "server", "wrapper", "suite0"] }
 sim-core = { path = "crates/sim-core" }
 sim-lua = { path = "crates/sim-lua" }
 

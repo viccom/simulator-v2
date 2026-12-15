@@ -426,6 +426,8 @@ pub fn available_features() -> Vec<&'static str> {
         "melsec",
         #[cfg(feature = "fins")]
         "fins",
+        #[cfg(feature = "dlms")]
+        "dlms",
         #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
         "modbus-rtu",
         #[cfg(feature = "opcua")]

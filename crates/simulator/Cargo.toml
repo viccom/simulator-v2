@@ -22,6 +22,7 @@ snap7-server = { workspace = true, optional = true }
 snap7-client = { workspace = true, optional = true }
 plc-comm-slmp = { workspace = true, optional = true }
 omron-fins = { workspace = true, optional = true }
+dlms-cosem-kit = { workspace = true, optional = true }
 ethernetip-logix = { workspace = true, optional = true }
 ethernetip-connections = { workspace = true, optional = true }
 
@@ -115,6 +116,11 @@ path = "tests/fins_e2e.rs"
 required-features = ["fins"]
 
 [[test]]
+name = "dlms_e2e"
+path = "tests/dlms_e2e.rs"
+required-features = ["dlms"]
+
+[[test]]
 name = "opcua_e2e"
 path = "tests/opcua_e2e.rs"
 required-features = ["opcua", "lua"]
@@ -141,7 +147,7 @@ s7 = ["dep:snap7-server", "dep:snap7-client"]
 eip = ["dep:ethernetip-logix", "dep:ethernetip-connections"]
 melsec = ["dep:plc-comm-slmp"]
 fins = ["dep:omron-fins"]
-dlms = []
+dlms = ["dep:dlms-cosem-kit"]
 rest = ["dep:axum", "dep:tokio-stream"]
 lua = ["dep:sim-lua"]
 full = [
@@ -162,6 +168,9 @@ full = [
 
 [dev-dependencies]
 rust-ethernet-ip = { workspace = true }
+# Test-only client driver for the DLMS e2e (same crate; dev-deps may enable
+# additional features on top of the runtime dep).
+dlms-cosem-kit = { workspace = true, features = ["client"] }
 async-opcua-client = "0.19"
 async-opcua-types = "0.19"
 iec104sim-core = { path = "../../../IEC60870-5-104-Simulator/crates/iec104sim-core" }

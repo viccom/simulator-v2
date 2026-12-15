@@ -1,5 +1,7 @@
 //! Simulator runtime, protocol drivers, and REST service.
 
+#[cfg(feature = "dlms")]
+pub mod dlms;
 pub mod driver;
 #[cfg(feature = "modbus")]
 pub mod driver_modbus;
