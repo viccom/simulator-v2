@@ -68,6 +68,11 @@ path = "tests/iec104_types.rs"
 required-features = ["iec104", "lua"]
 
 [[test]]
+name = "instances_api"
+path = "tests/instances_api.rs"
+required-features = ["modbus", "rest", "lua"]
+
+[[test]]
 name = "iec104_e2e"
 path = "tests/iec104_e2e.rs"
 required-features = ["iec104", "lua"]

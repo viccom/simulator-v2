@@ -5,7 +5,7 @@
 //! every write through the active engine, publishes a fresh snapshot, and
 //! only then acknowledges the request.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
@@ -24,16 +24,45 @@ use sim_lua::runtime::LuaRuntime;
 #[cfg(not(feature = "lua"))]
 use sim_core::scheduler::Scheduler;
 
+/// A request the simulation thread handles between ticks.
+///
+/// Writes are the hot path; `ReloadDevice` is how a caller reaches the engine,
+/// which only the simulation thread may touch (D81).
+pub enum SimulationRequest {
+    Write(WriteRequest),
+    ReloadDevice {
+        device: String,
+        reset_state: bool,
+        ack: Sender<Result<LoadedScript, String>>,
+    },
+}
+
+/// What a device reload actually re-read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedScript {
+    /// Script file name from the device definition.
+    pub script: String,
+    /// Whether the device had to leave `degraded` to accept the new script.
+    pub recovered: bool,
+}
+
 pub struct SimulationState {
     pub model: Arc<Model>,
     snapshot: Arc<RwLock<Snapshot>>,
-    write_tx: Sender<WriteRequest>,
+    request_tx: Sender<SimulationRequest>,
     /// D37/D63: quality reporting for the protocol faces that have no quality
     /// field on the wire. Shared by every reader so one fault warns once.
     quality: crate::projection::QualityWatcher,
     stop: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
     started: Instant,
+    /// RED counters for `GET /metrics` (D81): the unified write path and the
+    /// tick loop, which is what a shared-truth simulator actually has to say
+    /// about itself.
+    writes_ok: AtomicU64,
+    writes_rejected: AtomicU64,
+    ticks: AtomicU64,
+    loop_tick_ms: AtomicU64,
 }
 
 impl SimulationState {
@@ -86,21 +115,80 @@ impl SimulationState {
         source: WriteSource,
     ) -> Result<(), WriteError> {
         let (ack_tx, ack_rx) = mpsc::channel();
-        self.write_tx
-            .send(WriteRequest {
+        self.request_tx
+            .send(SimulationRequest::Write(WriteRequest {
                 device: device.to_string(),
                 variable: variable.to_string(),
                 value,
                 source,
                 ack: Some(ack_tx),
-            })
+            }))
             .map_err(|_| WriteError::Disconnected)?;
-        match ack_rx.recv_timeout(Duration::from_secs(2)) {
+        let result = match ack_rx.recv_timeout(Duration::from_secs(2)) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 Err(WriteError::Rejected("simulation write timeout".to_string()))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(WriteError::Disconnected),
+        };
+        match &result {
+            Ok(()) => {
+                self.writes_ok.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(WriteError::Disconnected) => {}
+            Err(_) => {
+                self.writes_rejected.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        result
+    }
+
+    /// Re-read one device's Lua script on the simulation thread.
+    ///
+    /// `reset_state` picks between keeping `ctx.state` and starting fresh;
+    /// a device in `degraded` recovers either way (the fresh script is the
+    /// operator's declared fix).
+    ///
+    /// # Errors
+    /// [`WriteError::Rejected`] when the device has no script, the file fails
+    /// to load, or the script exports no lifecycle hooks;
+    /// [`WriteError::UnknownDevice`] when the model has no such device.
+    pub fn reload_device(
+        &self,
+        device: &str,
+        reset_state: bool,
+    ) -> Result<LoadedScript, WriteError> {
+        let _ = self
+            .model
+            .devices
+            .get(device)
+            .ok_or_else(|| WriteError::UnknownDevice(device.to_string()))?;
+        let (ack_tx, ack_rx) = mpsc::channel();
+        self.request_tx
+            .send(SimulationRequest::ReloadDevice {
+                device: device.to_string(),
+                reset_state,
+                ack: ack_tx,
+            })
+            .map_err(|_| WriteError::Disconnected)?;
+        match ack_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(loaded)) => Ok(loaded),
+            Ok(Err(error)) => Err(WriteError::Rejected(error)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(WriteError::Rejected("device reload timeout".to_string()))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(WriteError::Disconnected),
+        }
+    }
+
+    /// Counter snapshot for `GET /metrics`.
+    #[must_use]
+    pub fn counters(&self) -> SimulationCounters {
+        SimulationCounters {
+            writes_ok: self.writes_ok.load(Ordering::Relaxed),
+            writes_rejected: self.writes_rejected.load(Ordering::Relaxed),
+            ticks: self.ticks.load(Ordering::Relaxed),
+            degraded_points: self.quality.degraded_points().len() as u64,
         }
     }
 
@@ -120,6 +208,11 @@ impl SimulationState {
         self.started.elapsed().as_secs_f64()
     }
 
+    /// Period the loop actually advances at (GCD of device ticks).
+    pub fn loop_tick_ms(&self) -> u64 {
+        self.loop_tick_ms.load(Ordering::Relaxed)
+    }
+
     pub fn model_version(&self) -> u64 {
         self.model.model_version
     }
@@ -130,6 +223,15 @@ impl SimulationState {
             .write()
             .unwrap_or_else(|error| error.into_inner()) = snapshot;
     }
+}
+
+/// Monotonic counters exposed through `GET /metrics` (D81).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SimulationCounters {
+    pub writes_ok: u64,
+    pub writes_rejected: u64,
+    pub ticks: u64,
+    pub degraded_points: u64,
 }
 
 pub struct SimulationHandle {
@@ -154,21 +256,25 @@ impl SimulationHandle {
             epoch_ms: model.simulation.epoch_ms.unwrap_or(0),
             devices: Default::default(),
         });
-        let (write_tx, write_rx) = mpsc::channel();
+        let (request_tx, request_rx) = mpsc::channel();
         let (start_tx, start_rx) = mpsc::channel();
         let state = Arc::new(SimulationState {
             model: model.clone(),
             snapshot: Arc::new(RwLock::new(initial)),
-            write_tx,
+            request_tx,
             quality: crate::projection::QualityWatcher::new(),
             stop: Arc::new(AtomicBool::new(false)),
             ready: Arc::new(AtomicBool::new(false)),
             started: Instant::now(),
+            writes_ok: AtomicU64::new(0),
+            writes_rejected: AtomicU64::new(0),
+            ticks: AtomicU64::new(0),
+            loop_tick_ms: AtomicU64::new(0),
         });
         let thread_state = state.clone();
         let join = thread::Builder::new()
             .name("simulant-tick".to_string())
-            .spawn(move || simulation_loop(thread_state, write_rx, previous, start_tx))
+            .spawn(move || simulation_loop(thread_state, request_rx, previous, start_tx))
             .map_err(|error| anyhow::anyhow!("spawn simulation thread: {error}"))?;
         match start_rx.recv() {
             Ok(Ok(())) => Ok(Self {
@@ -263,6 +369,31 @@ impl Engine {
         }
     }
 
+    #[cfg(feature = "lua")]
+    fn reload_device(&mut self, device: &str, reset_state: bool) -> Result<LoadedScript, String> {
+        match self {
+            Self::Lua(runtime) => {
+                let script = runtime
+                    .core
+                    .model
+                    .devices
+                    .get(device)
+                    .and_then(|entry| entry.script.clone())
+                    .unwrap_or_default();
+                let recovered = runtime.is_degraded(device);
+                runtime
+                    .reload_device(device, reset_state)
+                    .map_err(|error| error.to_string())?;
+                Ok(LoadedScript { script, recovered })
+            }
+        }
+    }
+
+    #[cfg(not(feature = "lua"))]
+    fn reload_device(&mut self, _device: &str, _reset_state: bool) -> Result<LoadedScript, String> {
+        Err("this build has no Lua engine; device script reload is unavailable".to_string())
+    }
+
     fn reload_if_changed(&mut self) -> Vec<(String, String)> {
         match self {
             #[cfg(feature = "lua")]
@@ -275,7 +406,7 @@ impl Engine {
 
 fn simulation_loop(
     state: Arc<SimulationState>,
-    write_rx: Receiver<WriteRequest>,
+    request_rx: Receiver<SimulationRequest>,
     previous: Option<Snapshot>,
     start_tx: Sender<Result<(), String>>,
 ) {
@@ -292,15 +423,18 @@ fn simulation_loop(
     }
 
     let tick = Duration::from_millis(engine.base_tick_ms().max(1));
+    state
+        .loop_tick_ms
+        .store(tick.as_millis() as u64, Ordering::Relaxed);
     let mut next_tick = Instant::now() + tick;
     let mut last_tick = Instant::now();
     while !state.stop.load(Ordering::SeqCst) {
         let wait = next_tick.saturating_duration_since(Instant::now());
-        match write_rx.recv_timeout(wait) {
+        match request_rx.recv_timeout(wait) {
             Ok(request) => {
-                apply_request(&mut engine, &state, request);
-                while let Ok(request) = write_rx.try_recv() {
-                    apply_request(&mut engine, &state, request);
+                handle_request(&mut engine, &state, request);
+                while let Ok(request) = request_rx.try_recv() {
+                    handle_request(&mut engine, &state, request);
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -310,6 +444,7 @@ fn simulation_loop(
         let now = Instant::now();
         if now >= next_tick {
             let elapsed = now.duration_since(last_tick).as_secs_f64();
+            state.ticks.fetch_add(1, Ordering::Relaxed);
             if let Err(error) = engine.step_real(elapsed) {
                 eprintln!("[simulator] simulation step failed: {error}");
             }
@@ -326,9 +461,34 @@ fn simulation_loop(
     }
 
     state.set_ready(false);
-    while let Ok(request) = write_rx.try_recv() {
-        if let Some(ack) = request.ack {
-            let _ = ack.send(Err(WriteError::Rejected("simulator stopped".to_string())));
+    while let Ok(request) = request_rx.try_recv() {
+        match request {
+            SimulationRequest::Write(write) => {
+                if let Some(ack) = write.ack {
+                    let _ = ack.send(Err(WriteError::Rejected("simulator stopped".to_string())));
+                }
+            }
+            SimulationRequest::ReloadDevice { ack, .. } => {
+                let _ = ack.send(Err("simulator stopped".to_string()));
+            }
+        }
+    }
+}
+
+/// One simulation-thread request: write (hot path) or device script reload.
+fn handle_request(engine: &mut Engine, state: &SimulationState, request: SimulationRequest) {
+    match request {
+        SimulationRequest::Write(write) => apply_request(engine, state, write),
+        SimulationRequest::ReloadDevice {
+            device,
+            reset_state,
+            ack,
+        } => {
+            let outcome = engine.reload_device(&device, reset_state);
+            if outcome.is_ok() {
+                state.publish(engine.snapshot());
+            }
+            let _ = ack.send(outcome);
         }
     }
 }

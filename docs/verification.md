@@ -1292,3 +1292,49 @@ encode 方向（模型→tag）被既有 `eip_e2e` 的 `Temp`（`owner: source`�
 两个用例方向互补，合在一起才覆盖 11 种类型的双向。
 
 vendor 未改动（`git diff vendor/` 为空），`Cargo.lock` 未变动（D42 满足）。
+
+### T6.2 — REST 产品面（metrics / 单实例生命周期 / devices）（M6-B）
+
+`instances_api` 在 **default 档**（modbus+rest+lua 都是默认 feature），所以
+`cargo test --workspace` 计数 193 → **201**；gate-full ok 块 73 → **74**。
+
+```text
+cargo test -j 2 -p simulator --test instances_api -> 9 passed / 0 failed
+cargo test -j 2 --workspace                       -> 201 passed / 0 failed
+just gate                                         -> EXIT=0
+just gate-full                                    -> EXIT=0（74 个 ok 块，0 FAILED）
+```
+
+新增端点（8 条，13 → 21）与钉住它们的用例：
+
+| 端点 | 用例断言 |
+|---|---|
+| `GET /api/v1/drivers` | 与 `config/status` 的 drivers 数组逐字节同源；包含 `enabled:false` 的行（state=stopped、bind=null）；bind 是**实际**地址而非 `:0` |
+| `POST /api/v1/drivers/{id}/stop` | 就地停：被停面不再应答（连接拒绝），**邻居仍服务**——这正是 D65 说 `apply_driver_cfg` 做不到的隔离；`readyz` 503；model_version 不变 |
+| `POST /api/v1/drivers/{id}/start` | 走 rebuild 重绑，响应 `bind` 是新地址，用它 FC4 读回 7；`readyz` 恢复 200 |
+| `POST /api/v1/drivers/{id}/reload` | 运行中/已停都可 reload，同样回实际 bind |
+| 状态门 | 未声明 id 404；`enabled:false` 409（消息含 disabled）；start Running / stop 非Running 409（消息含当前状态） |
+| `GET /api/v1/devices/{id}` | 定义 + 变量（含每变量 `bindings` 键名）；`GET .../values` 与 `/api/v1/values` 同一快照（value=7, quality=good）；未知设备 404 |
+| `POST /api/v1/devices/{id}/reload` | `reset_state:false` 保留 `ctx.state`（计数器续走）；`reset_state:true` 重置（计数器回小值）；改脚本文件后 reload 生效（读回 4242）；坏脚本 400 且设备继续服务旧值 |
+| degraded → reload | fail_threshold=2 让设备 degraded（quality=bad、值冻结）→ 修好文件再 reload → 响应 `recovered:true`，quality 回 good、值恢复 |
+| `GET /metrics` | Prometheus 格式；`simulator_ticks_total` 随时间递增；`simulator_writes_total{result="ok|rejected"}` 精确 1/1；HTTP RED 按路由模板（`/api/v1/values/{device}/{variable}`），未匹配路径合并 `unmatched` 单桶（5 次探测 → 恰好 5） |
+| `GET /metrics`（负向） | 首次抓取不统计自身（0→1 滞后被钉住）；探测路径不产生自己的序列 |
+
+夹具要点：`lua.watch: false` + `fail_threshold: 2`。前者保证脚本 reload 测试**只能**
+经过新端点通过（否则文件 watcher 会自己热加载、测试空转）；后者让 degraded→救回场景
+能在毫秒级完成。
+
+变异验证（5 项，先证明会红再恢复）：
+
+| 变异 | 结果 |
+|---|---|
+| `stop_driver` 改成停整套 driver（模拟 `apply_driver_cfg` 的 D65 行为） | 邻居存活断言红 |
+| reload 请求被 ack 但 engine 不动 | 脚本 reload 3 例红 |
+| Lua `reload_device` 忽略 `reset_state` | reset 用例红（计数器没有回小值） |
+| `recovered` 恒 false | 救回用例红（`recovered:false` vs 期望 true） |
+| HTTP 标签改用请求路径 | cardinality 用例红（`/nope/1` 造出自己的序列） |
+
+文档漂移更正：coverage-matrix §14 三行「v1 有 metrics / 实例管理 / devices 端点」经 v1
+源码核对为不实（v1 `src/rest.rs` 8 条路由、零 metrics 命中），已改判 **v2 独有**；
+`architecture.md` §7.3 重写为 21 条路由 + 诚实边界（无资源侧指标、无鉴权），
+`README.md` 与 `config-reference.md` 的「13 条路由/尚未实现」同步更新。

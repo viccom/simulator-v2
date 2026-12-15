@@ -273,7 +273,8 @@ Lua 运行参数：顶层 `lua` 是默认值，`device.lua` 覆盖。
 | `fail_threshold` | 3 | 连续回调失败达到该次数后进入 degraded |
 | `watch` | true | 是否监听脚本文件变化并热加载 |
 
-进入 degraded 后停止调用 `on_tick`，保持最后值并置 `Bad`，写请求拒绝；配置 reload 或进程重启恢复（`POST /api/v1/devices/{id}/reload` 端点尚未实现，见 §7.3）。
+进入 degraded 后停止调用 `on_tick`，保持最后值并置 `Bad`，写请求拒绝；恢复途径有三条：
+单设备脚本热加载（`POST /api/v1/devices/{id}/reload`，D81）、配置 reload、或进程重启（§7.3）。
 
 ### 5.6 热加载
 
@@ -491,29 +492,56 @@ bindings:
 
 ### 7.3 REST/SSE
 
-已实现（当前 `crates/simulator/src/rest.rs` 的 13 条路由）：
+已实现（`crates/simulator/src/rest.rs`：20 个 `.route` 声明 / 21 条路由）：
 
 - `GET /healthz`、`GET /readyz`（D31：ready 要求模型已加载且 enabled driver 全部 Running）。
 - `GET /api/v1/features`：实际编入且可用的驱动集合。
 - `GET /api/v1/model`：设备、变量、绑定、驱动。
-- `GET /api/v1/devices`：设备列表（**无**单设备详情端点）。
 - `GET /api/v1/values`；`GET /api/v1/values/{device}/{variable}`；
   `PUT /api/v1/values/{device}/{variable}`（写走统一 WriteSource + ack）。
 - `GET /api/v1/values/stream`（SSE）。
-- `PUT /api/v1/drivers/{id}`：返回 `live` 或 `restart-required`（D50）。
 - `POST /api/v1/config/reload`；`GET /api/v1/config/status`。
 - `GET /api/v1/events/stream`（SSE：driver started/stopped/failed、config applied/rejected）。
 
-设计预留、**尚未实现**（转为 M6，见 `docs/implementation-plan.md` §9；不要当成既有能力）：
+按设备寻址（T6.2 / D81）：
 
-- `GET /metrics`（RED/USE 指标面）。
-- `GET /api/v1/drivers`（只读列表；目前只有 `PUT /api/v1/drivers/{id}` 与
-  `GET /api/v1/config/status`）。
-- `POST /api/v1/drivers/{id}/start|stop|reload`：单实例生命周期端点。当前 `DriverManager`
-  也没有对应的公开方法——实例级 stop 只发生在整体 `stop()` 与 reload 回滚路径内。
-- `GET /api/v1/devices/{id}`、`GET /api/v1/devices/{id}/values`（按设备寻址的读面）。
-- `POST /api/v1/devices/{id}/reload`（单设备脚本热加载端点；Lua 侧
-  `reload_device(reset_state)` 原语已存在并被进程内 reload 使用，缺的是 HTTP 入口）。
+- `GET /api/v1/devices`：设备列表。
+- `GET /api/v1/devices/{id}`：单设备定义，比列表多每个变量的绑定键名。
+- `GET /api/v1/devices/{id}/values`：该设备当前值，取自与 `/api/v1/values` 同一份快照。
+- `POST /api/v1/devices/{id}/reload`：重载该设备的 Lua 脚本。请求经模拟线程控制通道
+  下发（engine 只归模拟线程所有，REST 线程不得直接触碰）。`reset_state` 默认 `false`
+  以保留 `ctx.state`；被 degradation 停掉的设备可由一次 reload 救回，响应带 `recovered`。
+  脚本路径取自运行中的模型，改完文件即生效，不必整套 reload 配置。
+
+实例生命周期（T6.2 / D81）：
+
+- `GET /api/v1/drivers`：实例清单，与 `GET /api/v1/config/status` 同源同形状。
+- `PUT /api/v1/drivers/{id}`：返回 `live` 或 `restart-required`（D50）。
+- `POST /api/v1/drivers/{id}/start|stop|reload`：单实例生命周期，**不复用**
+  `apply_driver_cfg`（那会整套 stop + 整套重绑，D50/D65）。`stop` 就地停且不动邻居；
+  `start` 与 `reload` 都走 D48 `rebuild`——因为各驱动对「stop 后再 start」的能力并不一致
+  （modbus 在 `start` 里 `take()` 掉 bind 时建的 listener，S7/EIP 则在 `start` 内重新 bind）。
+  **后果：动态端口（`:0`）重绑后地址会变**，因此响应体回实际 `bind`，调用方必须读它。
+  状态门：未声明 id 回 404；`enabled: false` 回 409 disabled；start 一个 Running 或
+  stop 一个非 Running 回 409 且消息带当前状态。
+
+- `GET /metrics`：Prometheus 文本面（D81）。导出 `simulator_uptime_seconds`、
+  `simulator_model_version`、`simulator_ticks_total`、
+  `simulator_writes_total{result="ok|rejected"}`、`simulator_loop_tick_milliseconds`
+  （循环**实际**周期 = 各设备 tick 的 GCD，不是配置的全局 `tick_ms`）、每驱动
+  `simulator_driver_{enabled,devices,points}`，以及 HTTP RED：
+  `simulator_http_requests_total{route,method,status}` 与
+  `simulator_http_request_duration_milliseconds_total{route}`。
+  标签取 `MatchedPath` 路由模板而非请求路径，未匹配路径合并成一个 `unmatched` 桶——
+  否则任意设备名都会新造一条时间序列（由 `instances_api` 钉住）。
+
+仍未实现（诚实边界，勿当成既有能力）：
+
+- USE 的**资源侧**指标（CPU / RSS / fd 数）：`/metrics` 目前只有 RED + 引擎自身计数。
+- 设备 degraded 位**不**进 `/metrics`。D63 的 `degraded_points()` 只统计「恰好被无质量面
+  读到」的点，当健康度指标会随抓取时机失真；引擎真正的 degraded 位在模拟线程内，
+  需要独立查询通道，另立任务。
+- 抓取端点本身无鉴权（与其余 REST 面一致；认证是 §2.2 的明确非目标）。
 
 `rest.enable_web` 是**保留字段**：schema/配置接受、实现不读取，无任何效果（D62）。关闭
 REST 用 `rest.enabled: false`。

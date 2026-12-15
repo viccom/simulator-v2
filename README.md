@@ -28,9 +28,13 @@
   源码语义钉值 + 投影逐点比对）；原计划的 v1/v2 双进程响应差分已作废（D67），改由
   [docs/coverage-matrix.md](docs/coverage-matrix.md) 回答「v2 覆盖了 v1 的哪些能力」。
   v1 的实现副作用（如 Modbus 独立线程刷存储、比 REST 滞后一拍）**不进基线**。
-- **REST 只有 13 条路由**：`GET /metrics`、`GET /api/v1/drivers`、
-  `POST /api/v1/drivers/{id}/start|stop|reload`、`POST /api/v1/devices/{id}/reload`
-  等尚未实现（D62 → T6.2）；`rest.enable_web` 是无效果的保留字段。
+- **REST 产品面已补齐**（T6.2/D81，21 条路由）：`GET /metrics`（Prometheus 文本，HTTP RED
+  按路由模板打标签）、`GET /api/v1/drivers`、
+  `POST /api/v1/drivers/{id}/start|stop|reload`（单实例生命周期；动态端口重绑后地址会变，
+  响应回实际 `bind`）、`GET /api/v1/devices/{id}[/values]`、
+  `POST /api/v1/devices/{id}/reload`（单设备脚本热加载，`reset_state` 默认 false）。
+  **仍未做**：CPU/RSS/fd 等资源侧指标；REST 面本身无鉴权（认证见
+  `docs/architecture.md` §2.2 非目标）。`rest.enable_web` 仍是无效果的保留字段。
 - 无质量协议面（Modbus/S7/EIP/MELSEC/FINS/PMU/DLMS）不伪造 quality：坏值照读，
   但按点位劣化一次性告警（D37/D63）。
 - IEC104 非数值与 SQ 已补齐（T6.4/D78）：`bytes(≤4)` 走 `m_bo_na_1`（超长置 QDS IV），

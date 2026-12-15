@@ -32,6 +32,38 @@ impl ApplyMode {
     }
 }
 
+/// Failure of a single-instance lifecycle call. Kept separate from
+/// [`DriverError`] because the caller's intent (which instance, in what state)
+/// is what the REST layer has to map onto an HTTP status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriverLifecycleError {
+    /// No driver with this id in the model.
+    Unknown(String),
+    /// Declared but `enabled: false`, so no instance exists to act on.
+    Disabled(String),
+    /// Asked to start a running instance, or stop one that is not running.
+    WrongState {
+        id: String,
+        state: String,
+        wanted: &'static str,
+    },
+    /// The driver refused (socket gone, rebind failed, ...).
+    Driver(String),
+}
+
+impl std::fmt::Display for DriverLifecycleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unknown(id) => write!(f, "unknown driver {id:?}"),
+            Self::Disabled(id) => write!(f, "driver {id:?} is disabled"),
+            Self::WrongState { id, state, wanted } => {
+                write!(f, "driver {id:?} is {state}; call {wanted} first")
+            }
+            Self::Driver(message) => write!(f, "{message}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RuntimeEvent {
     pub event: String,
@@ -201,6 +233,123 @@ impl DriverManager {
             message: Some(mode.as_str().to_string()),
         });
         Ok(mode)
+    }
+
+    /// Look up one driver's status without cloning the whole table.
+    pub fn driver(&self, driver_id: &str) -> Option<DriverStatus> {
+        self.registry
+            .status()
+            .into_iter()
+            .find(|status| status.id == driver_id)
+    }
+
+    /// Stop **one** instance and leave its neighbours alone.
+    ///
+    /// This is deliberately not `apply_driver_cfg(.., enabled: false)`: that
+    /// path runs `apply_model`, which stops the whole set and re-binds every
+    /// driver (D50/D65), so it is not an isolated operation.
+    pub fn stop_driver(&mut self, driver_id: &str) -> Result<DriverStatus, DriverLifecycleError> {
+        let current = self.instance_status(driver_id)?;
+        if current.state != DriverState::Running {
+            return Err(DriverLifecycleError::WrongState {
+                id: driver_id.to_string(),
+                state: current.state.to_string(),
+                wanted: "start",
+            });
+        }
+        let driver = self.driver_or_error(driver_id)?;
+        driver
+            .stop()
+            .map_err(|error| DriverLifecycleError::Driver(error.to_string()))?;
+        let status = driver.status();
+        self.registry.set_status(status.clone());
+        self.events.publish(RuntimeEvent {
+            event: "driver_stopped".to_string(),
+            model_version: self.model.model_version,
+            driver: Some(driver_id.to_string()),
+            message: None,
+        });
+        Ok(status)
+    }
+
+    /// Bring a stopped instance back.
+    ///
+    /// Drivers differ in whether they can re-open their own socket: modbus
+    /// consumes the listener it created at bind time, while S7/EIP bind inside
+    /// `start`. So this goes through `rebuild` (D48) for every driver — which
+    /// means a `:0` bind can come back on a **different** port, and the
+    /// returned status carries the address actually in use.
+    pub fn start_driver(&mut self, driver_id: &str) -> Result<DriverStatus, DriverLifecycleError> {
+        let current = self.instance_status(driver_id)?;
+        if current.state == DriverState::Running {
+            return Err(DriverLifecycleError::WrongState {
+                id: driver_id.to_string(),
+                state: current.state.to_string(),
+                wanted: "stop",
+            });
+        }
+        self.rebuild_driver(driver_id, "driver_started")
+    }
+
+    /// Re-instantiate one instance from the **current in-memory model**: sockets
+    /// reopen and everything a driver reads at bind time (mapping tables,
+    /// certificate files) is re-read. Works whether the instance is running or
+    /// stopped, and — like `start_driver` — may hand back a new dynamic port.
+    ///
+    /// Not a config reload: model edits still arrive through
+    /// `PUT /api/v1/drivers/{id}` or `POST /api/v1/config/reload`.
+    pub fn reload_driver(&mut self, driver_id: &str) -> Result<DriverStatus, DriverLifecycleError> {
+        self.instance_status(driver_id)?;
+        self.rebuild_driver(driver_id, "driver_reloaded")
+    }
+
+    fn rebuild_driver(
+        &mut self,
+        driver_id: &str,
+        event: &str,
+    ) -> Result<DriverStatus, DriverLifecycleError> {
+        // Clone the shared handles first: `driver_or_error` holds a mutable
+        // borrow of `self` for as long as the driver reference lives.
+        let state = self.simulation.state();
+        let model = self.model.clone();
+        let driver = self.driver_or_error(driver_id)?;
+        driver
+            .rebuild(&model, state)
+            .map_err(|error| DriverLifecycleError::Driver(error.to_string()))?;
+        let status = driver.status();
+        self.registry.set_status(status.clone());
+        self.events.publish(RuntimeEvent {
+            event: event.to_string(),
+            model_version: self.model.model_version,
+            driver: Some(driver_id.to_string()),
+            message: status.bind.clone(),
+        });
+        Ok(status)
+    }
+
+    /// Status of a driver that has a live instance, or why it has none.
+    fn instance_status(&self, driver_id: &str) -> Result<DriverStatus, DriverLifecycleError> {
+        if !self.model.drivers.contains_key(driver_id) {
+            return Err(DriverLifecycleError::Unknown(driver_id.to_string()));
+        }
+        self.driver_status()
+            .into_iter()
+            .find(|status| status.id == driver_id)
+            .filter(|_| self.drivers.contains_key(driver_id))
+            .ok_or(DriverLifecycleError::Disabled(driver_id.to_string()))
+    }
+
+    fn driver_or_error(
+        &mut self,
+        driver_id: &str,
+    ) -> Result<&mut (dyn ProtocolDriver + 'static), DriverLifecycleError> {
+        if !self.model.drivers.contains_key(driver_id) {
+            return Err(DriverLifecycleError::Unknown(driver_id.to_string()));
+        }
+        self.drivers
+            .get_mut(driver_id)
+            .map(|driver| &mut **driver)
+            .ok_or(DriverLifecycleError::Disabled(driver_id.to_string()))
     }
 
     pub fn config_status(&self) -> serde_json::Value {

@@ -52,7 +52,7 @@
 | Omron FINS | 覆盖最好 | 仅剩运行时增删点无该协议 e2e |
 | DLMS/COSEM | 接近覆盖 | AARQ 前请求无门控断言、删除点 typed zero 未测 |
 | OPC UA | **接近覆盖（M6-A 后）** | 安全策略/证书/用户账号已实现并有 e2e；subscription 已证实工作（T6.11/T6.11a） |
-| REST / SSE | 接近覆盖 | `/metrics` 与单实例生命周期端点缺（属 v2 产品面，非 v1 基线） |
+| REST / SSE | **覆盖（M6-B / T6.2 后）** | `/metrics`、实例生命周期、devices 端点均有 e2e（v2 独有，v1 无这些端点）；缺资源侧指标（CPU/RSS/fd）与 REST 鉴权（后者是 §2.2 非目标） |
 | Web 控制台 / 日志流 | **不适用** | v1 有内嵌 dashboard 与日志 tail；v2 有意不做（D62、§15.2） |
 
 **优先级判断**：在新定位下，T6.3 / T6.4（IEC104 链路监督与类型）和
@@ -328,9 +328,9 @@ v1 证据：`integration_rest.rs`、`integration_web.rs`。v2 证据：`rest_e2e
 | `/api/v1/drivers/{id}` PUT live/restart-required | 无 | `config_api.rs` | 覆盖（v2 独有） |
 | `/api/v1/config/reload` 事务式 + 失败保旧 | 无 | 有断言（旧模型/旧驱动/旧快照全保） | 覆盖（v2 独有） |
 | `/api/v1/config/status` + `/api/v1/events/stream` | 无 | 有断言 | 覆盖（v2 独有） |
-| **`GET /metrics`** | v1 有 Prometheus 风格指标 | 未实现（`simulation.rs:76` 注释称留作 future face） | **缺口** → T6.2 |
-| **`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start\|stop\|reload`** | v1 有运行期实例管理 | 未实现；且 manager 层 `enabled:false` **不是**单实例停止（D65） | **缺口** → T6.2 |
-| **`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`** | 有 | 未实现 | **缺口** → T6.2 |
+| **`GET /metrics`** | **无**（v1 `src/rest.rs` 全部 8 条路由里没有 metrics，源码零 `metrics` 命中；原表「v1 有 Prometheus 风格指标」是文档漂移） | **已实现**（D81）：Prometheus 文本格式；`simulator_ticks_total`、`simulator_writes_total{result=ok|rejected}`、`simulator_uptime_seconds`、`simulator_model_version`、`simulator_loop_tick_milliseconds`、每驱动 `simulator_driver_{enabled,devices,points}`、HTTP RED `simulator_http_requests_total{route,method,status}` + 时延总和 | 覆盖（T6.2，v2 独有） |
+| **`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start\|stop\|reload`** | **无**（v1 没有运行期实例管理端点；同上属漂移） | **已实现**（D81）：列表与 `config/status` 同源；单实例 `stop` 就地停、`start`/`reload` 走 D48 `rebuild`（动态端口会变，响应回 `bind`）；状态门 404/409 | 覆盖（T6.2，v2 独有） |
+| **`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`** | **无**（v1 只有 `/api/points/{name}` 一族） | **已实现**（D81）：详情来自模型、值来自快照；脚本 reload 经模拟线程控制通道，`reset_state` 默认 false，degraded 设备可被一次 reload 救回 | 覆盖（T6.2，v2 独有） |
 | **内嵌 Web dashboard HTML** | 有 | 不做（见 §15.2） | 不适用 |
 | **日志流实时 tail + 历史回放** | 有 | 不做（v2 日志走 stdout/stderr；SSE 只发值与事件） | 不适用（D62：`rest.enable_web` 保留字段、不读取） |
 | per-point `interval_ms` 多档刷新 | 有（`integration_intervals.rs`） | v2 有 `step.hold_s` 与 per-source `interval_s`（`source.rs:348-372`），形态不同、语义等价；SSE `?interval_ms=` 查询参数无 | 部分 |
@@ -402,7 +402,7 @@ v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存
 | ~~T6.4~~ | IEC104 非数值类型（String/Bytes/Timestamp）+ SQ 打包 | §5 | **done（M6-B，D78）** |
 | T6.12 | S7 测试债补齐（e2e 层）：u8/i8、clock 往返、length 语义、multi-item write、max_connections、idle_timeout_s、两并发/流水线、畸形与半 TPKT；并裁决 T/C 区映射与跨 PDU 26 项分片是否做（这两条是实现缺口） | §8 | P1 |
 | T6.13 | EIP 测试债补齐：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧启动拒绝（校验单测已在 `eip/image.rs:446`） | §9 | P1 |
-| T6.2 | REST /metrics + 单实例生命周期端点 + devices 端点（需新 manager 方法，不复用 apply_driver_cfg） | §14 | P2 |
+| ~~T6.2~~ | REST /metrics + 单实例生命周期端点 + devices 端点（新 manager 方法，不复用 apply_driver_cfg） | §14 | **done（M6-B，D81）** |
 | T6.14 | 帧层/边界补测合集：Modbus 半帧+流水线+qty=0、RTU 8E1 流量、101 未知 FC、MELSEC 畸形帧与重复映射、EIP 重复 tag 拒绝、DLMS 删除 typed-zero、PMU SOC/STAT、per-point interval 多档 | §3,4,6,7,9,10,12,14 | P2 |
 | T6.9 | M5 协议面完整可跑示例 | — | P3 |
 | ~~T6.1~~ | ~~v1/v2 双进程响应差分~~ | §0 | **作废（D67）** |

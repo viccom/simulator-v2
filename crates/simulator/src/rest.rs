@@ -1,11 +1,13 @@
 //! REST, SSE and dynamic configuration projection of the live manager.
 
+use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{MatchedPath, Path, Request, State};
 use axum::http::StatusCode;
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -61,7 +63,10 @@ impl RestServer {
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         self.shutdown = Some(shutdown_tx);
-        let app = router(Arc::new(AppState { manager }));
+        let app = router(Arc::new(AppState {
+            manager,
+            http: Arc::new(Mutex::new(HttpCounters::default())),
+        }));
         self.task = Some(tokio::spawn(async move {
             let served = axum::serve(listener, app).with_graceful_shutdown(async {
                 let _ = shutdown_rx.await;
@@ -92,6 +97,7 @@ impl Drop for RestServer {
 #[derive(Clone)]
 struct AppState {
     manager: Arc<Mutex<DriverManager>>,
+    http: Arc<Mutex<HttpCounters>>,
 }
 
 struct ApiError(StatusCode, String);
@@ -130,6 +136,14 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/readyz", get(readyz))
         .route("/api/v1/features", get(features))
         .route("/api/v1/model", get(model_info))
+        .route("/metrics", get(metrics))
+        .route("/api/v1/devices/{id}", get(device_detail))
+        .route("/api/v1/devices/{id}/values", get(device_values))
+        .route("/api/v1/devices/{id}/reload", post(device_reload))
+        .route("/api/v1/drivers", get(drivers))
+        .route("/api/v1/drivers/{id}/start", post(driver_start))
+        .route("/api/v1/drivers/{id}/stop", post(driver_stop))
+        .route("/api/v1/drivers/{id}/reload", post(driver_reload))
         .route("/api/v1/devices", get(devices))
         .route("/api/v1/values", get(values))
         .route(
@@ -141,6 +155,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/config/reload", post(reload_config))
         .route("/api/v1/config/status", get(config_status))
         .route("/api/v1/events/stream", get(events_stream))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            count_requests,
+        ))
         .with_state(state)
 }
 
@@ -352,6 +370,412 @@ fn values_frame(manager: &DriverManager) -> serde_json::Value {
         "epoch_ms": snapshot.epoch_ms,
         "devices": devices,
     })
+}
+
+/// RED counters for the HTTP face (D81), keyed by the **matched route**
+/// template rather than the request path: `/api/v1/values/dev1/x` must not be
+/// able to mint an unbounded number of label values.
+#[derive(Default)]
+struct HttpCounters {
+    routes: BTreeMap<RouteKey, RouteCounters>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct RouteKey {
+    route: String,
+    method: String,
+    status: u16,
+}
+
+#[derive(Default)]
+struct RouteCounters {
+    count: u64,
+    duration_ms_sum: u64,
+}
+
+async fn count_requests(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let method = request.method().as_str().to_string();
+    // `Router::layer` wraps the endpoints, so routing already ran and
+    // MatchedPath is present in the request extensions. Requests that matched
+    // nothing still come through here, without a MatchedPath, so every
+    // four-oh-four collapses into one "unmatched" bucket rather than one
+    // series per probed path.
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|matched| matched.as_str().to_string())
+        .unwrap_or_else(|| "unmatched".to_string());
+    let started = std::time::Instant::now();
+    let response = next.run(request).await;
+    let key = RouteKey {
+        route,
+        method,
+        status: response.status().as_u16(),
+    };
+    let elapsed = started.elapsed().as_millis() as u64;
+    let mut counters = state.http.lock().unwrap_or_else(|error| error.into_inner());
+    let entry = counters.routes.entry(key).or_default();
+    entry.count += 1;
+    entry.duration_ms_sum += elapsed;
+    response
+}
+
+fn escape_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('"', "\\\"")
+}
+
+const PROM_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+
+#[allow(clippy::too_many_arguments)]
+fn push_metric(
+    out: &mut String,
+    header: &mut String,
+    name: &str,
+    help: &str,
+    kind: &str,
+    labels: &[(&str, String)],
+    value: &str,
+) {
+    if !header.contains(&format!("# TYPE {name} ")) {
+        header.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
+    }
+    let label_text = labels
+        .iter()
+        .map(|(key, value)| format!("{key}=\"{}\"", escape_label(value)))
+        .collect::<Vec<_>>()
+        .join(",");
+    out.push_str(&format!("{name}{{{label_text}}} {value}\n"));
+}
+
+async fn metrics(State(state): State<Arc<AppState>>) -> Response {
+    let (counters, uptime, model_version, tick_ms, statuses) = {
+        let manager = lock_manager(&state);
+        (
+            manager.state().counters(),
+            manager.state().uptime_s(),
+            manager.model_version(),
+            manager.state().loop_tick_ms(),
+            manager.driver_status(),
+        )
+    };
+    let mut header = String::new();
+    let mut body = String::new();
+    let none: [(&str, String); 0] = [];
+    push_metric(
+        &mut body,
+        &mut header,
+        "simulator_uptime_seconds",
+        "Seconds since the simulation loop started",
+        "gauge",
+        &none,
+        &format!("{uptime:.3}"),
+    );
+    push_metric(
+        &mut body,
+        &mut header,
+        "simulator_model_version",
+        "Active model version",
+        "gauge",
+        &none,
+        &model_version.to_string(),
+    );
+    push_metric(
+        &mut body,
+        &mut header,
+        "simulator_ticks_total",
+        "Simulation loop iterations",
+        "counter",
+        &none,
+        &counters.ticks.to_string(),
+    );
+    for (result, value) in [
+        ("ok", counters.writes_ok),
+        ("rejected", counters.writes_rejected),
+    ] {
+        push_metric(
+            &mut body,
+            &mut header,
+            "simulator_writes_total",
+            "Unified-path write requests by outcome",
+            "counter",
+            &[("result", result.to_string())],
+            &value.to_string(),
+        );
+    }
+    // The tick period lets a consumer turn `simulator_ticks_total` into loop
+    // utilisation (expected rate = 1000 / tick_ms). Deliberately absent: the
+    // D63 `degraded_points()` watcher counts only points a *quality-less face*
+    // happened to read, so exposing it as a plant health gauge would overstate
+    // or understate reality depending on scrape timing. The engine's own
+    // degraded flag lives on the simulation thread and needs its own query
+    // path; that is a separate task, not a metric we can fake here.
+    push_metric(
+        &mut body,
+        &mut header,
+        "simulator_loop_tick_milliseconds",
+        "Period the loop advances at (GCD of device ticks)",
+        "gauge",
+        &none,
+        &tick_ms.to_string(),
+    );
+    for status in &statuses {
+        let labels = [
+            ("driver", status.id.clone()),
+            ("protocol", status.protocol.to_string()),
+            ("state", status.state.to_string()),
+        ];
+        for (name, help, value) in [
+            (
+                "simulator_driver_enabled",
+                "Whether the driver is enabled in the model",
+                u8::from(status.enabled).to_string(),
+            ),
+            (
+                "simulator_driver_devices",
+                "Devices this instance projects",
+                status.devices.to_string(),
+            ),
+            (
+                "simulator_driver_points",
+                "Points this instance projects",
+                status.points.to_string(),
+            ),
+        ] {
+            push_metric(&mut body, &mut header, name, help, "gauge", &labels, &value);
+        }
+    }
+    let http = state.http.lock().unwrap_or_else(|error| error.into_inner());
+    for (key, entry) in &http.routes {
+        push_metric(
+            &mut body,
+            &mut header,
+            "simulator_http_requests_total",
+            "HTTP requests by route, method and status",
+            "counter",
+            &[
+                ("route", key.route.clone()),
+                ("method", key.method.clone()),
+                ("status", key.status.to_string()),
+            ],
+            &entry.count.to_string(),
+        );
+        push_metric(
+            &mut body,
+            &mut header,
+            "simulator_http_request_duration_milliseconds_total",
+            "Sum of HTTP request latencies by route",
+            "counter",
+            &[("route", key.route.clone())],
+            &entry.duration_ms_sum.to_string(),
+        );
+    }
+    (
+        [(axum::http::header::CONTENT_TYPE, PROM_CONTENT_TYPE)],
+        format!("{header}{body}"),
+    )
+        .into_response()
+}
+
+async fn drivers(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let manager = lock_manager(&state);
+    let drivers = manager
+        .driver_status()
+        .into_iter()
+        .map(|driver| {
+            json!({
+                "id": driver.id,
+                "protocol": driver.protocol,
+                "enabled": driver.enabled,
+                "state": driver.state.to_string(),
+                "bind": driver.bind,
+                "devices": driver.devices,
+                "points": driver.points,
+                "model_version": driver.model_version,
+                "last_error": driver.last_error,
+                "apply_mode": manager
+                    .apply_modes()
+                    .get(&driver.id)
+                    .map(|mode| mode.as_str()),
+            })
+        })
+        .collect::<Vec<_>>();
+    Json(json!({
+        "model_version": manager.model_version(),
+        "ready": manager.is_ready(),
+        "drivers": drivers,
+    }))
+}
+
+fn lifecycle_error(error: crate::manager::DriverLifecycleError) -> ApiError {
+    match error {
+        crate::manager::DriverLifecycleError::Unknown(_) => ApiError::not_found(error.to_string()),
+        // Declined rather than silently ignored: a disabled driver has no
+        // instance to act on, and a driver that refuses mid-start conflicts
+        // with the state the caller last saw.
+        crate::manager::DriverLifecycleError::Disabled(_)
+        | crate::manager::DriverLifecycleError::WrongState { .. }
+        | crate::manager::DriverLifecycleError::Driver(_) => ApiError::conflict(error.to_string()),
+    }
+}
+
+fn lifecycle_response(
+    driver_id: String,
+    action: &'static str,
+    result: Result<crate::driver::DriverStatus, crate::manager::DriverLifecycleError>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let status = result.map_err(lifecycle_error)?;
+    Ok(Json(json!({
+        "driver": driver_id,
+        "action": action,
+        "state": status.state.to_string(),
+        // The address actually in use: a `:0` bind can come back on a **new**
+        // port after stop/start, so callers must read this instead of reusing
+        // whatever they saw before.
+        "bind": status.bind,
+        "model_version": status.model_version,
+    })))
+}
+
+async fn driver_start(
+    State(state): State<Arc<AppState>>,
+    Path(driver_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mut manager = lock_manager(&state);
+    let result = manager.start_driver(&driver_id);
+    lifecycle_response(driver_id, "start", result)
+}
+
+async fn driver_stop(
+    State(state): State<Arc<AppState>>,
+    Path(driver_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mut manager = lock_manager(&state);
+    let result = manager.stop_driver(&driver_id);
+    lifecycle_response(driver_id, "stop", result)
+}
+
+async fn driver_reload(
+    State(state): State<Arc<AppState>>,
+    Path(driver_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mut manager = lock_manager(&state);
+    let result = manager.reload_driver(&driver_id);
+    lifecycle_response(driver_id, "reload", result)
+}
+
+async fn device_detail(
+    State(state): State<Arc<AppState>>,
+    Path(device_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let manager = lock_manager(&state);
+    let model = manager.model();
+    let device = model
+        .devices
+        .get(&device_id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown device {device_id:?}")))?;
+    let variables = device
+        .variables
+        .iter()
+        .map(|variable| {
+            json!({
+                "id": variable.id,
+                "type": variable.data_type.as_str(),
+                "kind": format!("{:?}", variable.kind).to_lowercase(),
+                "access": match variable.access {
+                    Access::R => "R",
+                    Access::Rw => "RW",
+                },
+                "owner": format!("{:?}", variable.owner).to_lowercase(),
+                "group": variable.group,
+                "unit": variable.unit,
+                "range": variable.range,
+                "precision": variable.precision,
+                "bindings": variable.bindings.keys().collect::<Vec<_>>(),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({
+        "id": device.id,
+        "type": device.device_type,
+        "enabled": device.enabled,
+        "script": device.script,
+        "tick_ms": device.tick_ms,
+        "variables": variables,
+    })))
+}
+
+async fn device_values(
+    State(state): State<Arc<AppState>>,
+    Path(device_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let manager = lock_manager(&state);
+    let snapshot = manager.snapshot();
+    let device = snapshot
+        .device(&device_id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown device {device_id:?}")))?;
+    let mut values = serde_json::Map::new();
+    for (variable_id, value) in device.variable_ids.iter().zip(device.values.iter()) {
+        values.insert(
+            variable_id.clone(),
+            serde_json::to_value(value).expect("DataValue is serializable"),
+        );
+    }
+    Ok(Json(json!({
+        "device": device_id,
+        "model_version": manager.model_version(),
+        "sim_time_s": snapshot.sim_time_s,
+        "epoch_ms": snapshot.epoch_ms,
+        "values": values,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ReloadBody {
+    #[serde(default)]
+    reset_state: bool,
+}
+
+/// Re-read one device's Lua script from disk on the simulation thread.
+///
+/// `reset_state: true` starts the script with a fresh `ctx.state`; the default
+/// keeps the current one (D81). The file is the one the **running** model
+/// names, so this picks up script edits without a full config reload.
+async fn device_reload(
+    State(state): State<Arc<AppState>>,
+    Path(device_id): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // A body-less POST must mean "defaults". `Option<Json<T>>` cannot express
+    // that: axum parses the empty body and rejects it with 400 before the
+    // handler runs, so an unknown device answered 400 instead of 404.
+    let reset_state = if body.is_empty() {
+        false
+    } else {
+        serde_json::from_slice::<ReloadBody>(&body)
+            .map_err(|error| ApiError::bad_request(format!("invalid reload body: {error}")))?
+            .reset_state
+    };
+    let manager = lock_manager(&state);
+    let model_version = manager.model_version();
+    let loaded = manager
+        .state()
+        .reload_device(&device_id, reset_state)
+        .map_err(map_write_error)?;
+    Ok(Json(json!({
+        "device": device_id,
+        "script": loaded.script,
+        "reset_state": reset_state,
+        // True when the device was degraded and the reload cleared it.
+        "recovered": loaded.recovered,
+        "model_version": model_version,
+    })))
 }
 
 fn json_to_value(value: &serde_json::Value, data_type: DataType) -> Result<Value, ApiError> {

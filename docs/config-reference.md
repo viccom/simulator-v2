@@ -276,9 +276,14 @@ drivers:
   live 兼容变更，`bind/protocol/options/transport` 变更返回 `restart-required`。
 - 协议栈参数（`bind`/`protocol`/`transport`/串口参数/`t1_ms`~`w`）改动一律
   `restart-required`；只有 `enabled`/`devices`/`filter` 这类投影选择是 live。
-- 实际可用端点见 `docs/architecture.md` §7.3「已实现」清单；`GET /metrics`、
-  `GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、
-  `POST /api/v1/devices/{id}/reload` 等**尚未实现**（M6，T6.2）。
+- **REST 产品面已补齐**（T6.2/D81，全部端点见 `docs/architecture.md` §7.3）：
+  - `GET /api/v1/drivers` 与 `GET /api/v1/config/status` 同源；
+  - `POST /api/v1/drivers/{id}/stop` 就地停单实例（不动邻居）；`start`/`reload` 走 D48
+    `rebuild`，`:0` 绑定重绑后地址会变，**响应里的 `bind` 才是实际地址**；未声明 id 404、
+    `enabled:false` 与状态不符 409；
+  - `POST /api/v1/devices/{id}/reload` 重载该设备 Lua 脚本（`reset_state` 默认 false 保留
+    `ctx.state`；degraded 设备可被救回，响应带 `recovered`）；
+  - `GET /metrics`：Prometheus 文本，含 HTTP RED（按路由模板打标签）与驱动/写计数。
 
 ## 6.1 质量投影（D37/D63）
 

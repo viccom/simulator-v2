@@ -107,6 +107,23 @@
 | D78 | IEC104/101 非数值投影与 SQ 打包（T6.4）：①`bytes` → `m_bo_na_1`(7)，按小端零扩展到 32 位 BSI（≤4 字节；长度信息不保留，104 线级无长度字段）；>4 字节不截断，发 BSI=0 且 QDS 置 IV(0x80) 表示无效；②`string`/`timestamp` 在 101/104 变量绑定上**加载期拒绝**（`simulator check` 失败），错误信息说明该协议无字符串监视类型、也无独立时间值监视类型；③SQ=1 仅用于监视方向：同一 `(CA, TI)` 且 IOA 连续的点打包为一帧，`VSQ=0x80\|N`、首 IOA + N 个元素，单元素仍用 SQ=0，`N ≤ 127` 且 `15 + N*elem_len ≤ 255`；GI(COT=20) 与变化上送(COT=3) 共用同一打包器；④变化去抖从 `(f64, QDS)` 改为**编码后的信息元素字节**比较 | 规范事实：IEC 60870-5-101/104 监视方向没有字符串类型，也没有独立时间值类型（CP56Time2a 只作为时标类型的元数据，类型 30–40 未实现）。把 String/Timestamp 硬塞进 M_ME/M_BO 会伪造语义；v1 的 `DataType` 根本没有这三种类型，因此拒绝它们不降低覆盖度，只是把「静默 0.0」变成可定位的配置错误。`m_bo_na_1` 是标准里唯一的 32 位不透明容器，≤4 字节零扩展是常见位串约定且数值可逆；超长用 QDS IV 明示无效比截断诚实。SQ 是标准的多信息对象形式，限定同 CA/TI 连续 IOA 才不会把不同语义对象拼错。按编码字节去抖使投影与线级一致（也解决 bytes 无法用 f64 精确比较的问题）。 |
 | D79 | S7 的 **TIMER/COUNTER 区不做模型映射**（`S7Area` 保持 db/mk/pe/pa），但保留 vendored store 的裸读写并补 e2e 断言（`T5` 不 alias `T0`） | 裁决 T6.12 的实现缺口之一。理由：①v1 的 `S7Area` 与 v2 完全相同（`../simulator/src/s7/config.rs:182-190`），加 T/C **不提高对 v1 的覆盖度**，而 D66 把覆盖度定为尺度；②T/C 是 PLC 的执行状态（当前值/预设值 + 时基），不是测量值——把它接到模型点等于让仿真器假装拥有一个它没有的定时器语义，违反 §1「协议驱动只做模型投影」；③真实采集端读 T/C 是为了看**它的**定时器，模拟器只要按元素索引如实存取即可，这已由 store 提供。因此补的是断言而不是实现；若将来有真实需求（例如要仿真 T/C 的走时），必须另立任务并先定义走时语义。顺带修掉真实缺陷：`cpu_state` 从 M5 起被解析后被丢弃（`let _ = cpu_state;`），服务器无论怎么配都只报 store 默认的 STOP——`s7/server.rs` 现在把它写进 store，run/stop 两臂都有断言 |
 | D80 | S7 **跨 PDU 的多 Item 读不由我们实现**，改为断言「客户端分批 + 我们的服务器逐批正确应答」 | 裁决 T6.12 的另一条实现缺口。实测：`snap7-client 0.1.7` 的 `read_multi_vars` 自带 `MAX_ITEMS_PER_PDU = 20` 与按 PDU 大小的装箱（`src/client.rs:370-410`），25 项请求会被客户端切成两批发出；服务器一侧只需对每个 PDU 正确应答。所以"分片"发生在客户端，不是被仿真 PLC 的职责——真实 PLC 本来也不会接受一个装 25 项的 PDU——20 项是 Siemens 侧的上限，分批发出是客户端的职责。我们要证明的是反过来那个风险：服务器只答第一批、把 20..=24 项静默留零。`a_read_beyond_the_pdu_item_limit_is_batched_not_dropped` 用 25 个**互不相同**的 marker 点断言每项都拿到自己的值（变异：让服务器拒绝 `items.len() > 1` → 该用例变红）。未新增依赖，未改 vendor 代码语义（只在 vendor 侧做过变异实验，之后逐字节还原，`git diff vendor/` 为空） |
+| D81 | T6.2 REST 产品面：新增 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start`+`stop`+`reload`、`GET /api/v1/devices/{id}`、`.../values`、`POST .../reload`。**单实例生命周期走 manager 新方法**，绝不复用 `apply_driver_cfg`
+（后者经 `apply_model` 整套 stop + 整套重绑，D50/D65，不是隔离操作）。`stop` 就地
+`driver.stop()` 并回写 registry；`start`/`reload` **统一走 D48 `rebuild`**：实测各驱动对
+「stop 之后再 start」的能力并不一致——modbus 在 `start` 里 `take()` 掉 bind 时创建的
+listener，二次 `start` 直接 `NotRunning`；S7/EIP 在 `start` 内重新 bind。只有 `rebuild`
+对全部 11 个驱动成立，代价是**动态端口重绑后地址会变**，所以响应体必须回 `bind`，
+让调用方读实际地址而不是复用旧值。状态门：start 一个 Running、stop 一个非 Running 都回
+409 且消息带当前状态；未声明的 id 回 404；`enabled: false` 回 409 disabled。
+设备脚本 reload 经**新增的模拟线程控制通道** `SimulationRequest::ReloadDevice`：engine
+只归模拟线程所有，REST 线程不得直接触碰；`reset_state` 默认 false 以保留 `ctx.state`。
+`/metrics` 用 Prometheus 文本格式，HTTP RED **按 `MatchedPath` 路由模板**打标签而不是按
+请求路径——否则任意设备名都能新造一条时间序列（由
+`unknown_paths_cannot_mint_metric_series` 钉住）。故意**不**导出 D63 的
+`degraded_points()`：它只统计「恰好被无质量面读到」的点，当健康度指标会随抓取时机失真；
+引擎自己的 degraded 位在模拟线程内，需要独立查询通道，另立任务。
+ | 覆盖表 §14 把这三条写成「v1 有」是**文档漂移**：v1 `src/rest.rs` 实际只有 8 条路由（`/`、`/api/status`、`/api/points` CRUD、`/api/values`、两个 stream），既无 metrics 也无实例/设备管理，v1 README 同样没有。因此 T6.2 是 v2 产品面补齐（依据 AGENTS.md §3 可观测性门禁），不是 v1 parity；本任务同步改写了那三行的 v1 列。
+ |
 
 ## 6. 新歧义的默认裁决顺序
 

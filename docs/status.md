@@ -7,12 +7,14 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（T6.4、T6.12、T6.13 done） |
-| 当前 task | 无进行中项。T6.4 / T6.12 / T6.13 已关闭（§9.2 P1 全部清空）；backlog 见 `implementation-plan.md` §9 |
-| 下一个动作 | §9.3 的 **T6.2**（REST 产品面：`/metrics`、单实例生命周期端点、devices 端点）或 **T6.14**（帧层边界补测合集）→ §9.4 的 T6.9（示例） |
+| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（T6.4、T6.12、T6.13、T6.2 done） |
+| 当前 task | 无进行中项。T6.4 / T6.12 / T6.13 / T6.2 已关闭（§9.2 P1 全清 + T6.2 REST 产品面）；backlog 见
+  `implementation-plan.md` §9 |
+| 下一个动作 | §9.3 剩余 **T6.14**（帧层边界补测合集）→ §9.4 的 T6.9（示例）；`/metrics` 资源侧指标
+  （CPU/RSS/fd）与设备 degraded 位上报已记入 `architecture.md` §7.3 诚实边界，另立任务 |
 | 阻塞 | 无 |
 | 最近代码提交 | M6-B：`6a3bc3d` EIP T6.13 测试债；`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，**73** 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **193 passed / 0 failed**（默认档；S7 13 条 + EIP 4 条新测试在 full 档）；full 档 `--lib` **164 passed**；full 档 S7 三套 14 passed、EIP 四套 5 passed（eip_e2e 1 + eip_types 1 + eip_rebuild 1 + eip_io 2）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
+| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，**74** 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **201 passed / 0 failed**（默认档；S7 13 条 + EIP 4 条新测试在 full 档）；full 档 `--lib` **164 passed**；full 档 S7 三套 14 passed、EIP 四套 5 passed（eip_e2e 1 + eip_types 1 + eip_rebuild 1 + eip_io 2）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
 
 ## 2. 里程碑
 
@@ -29,6 +31,7 @@
 | **M6-B T6.4 非数值映射 + SQ** | **done** | `bytes(≤4)` → `m_bo_na_1`（超长置 QDS IV）；`string`/`timestamp` 在 check 拒绝（D78）；同 `(CA,TI)` 连续 IOA 打包 `VSQ=0x80\|N`，GI/COT=3 共用；`m6b-e2e` 入 gate-full；193 passed |
 | **M6-B T6.12 S7 测试债** | **done** | 13 条 e2e 补齐 u8/i8、length 语义、multi-item、25 项分批、RTC、T/C 索引、连接数/空闲超时/并发/流水线/畸形帧；修 `cpu_state` 不上报缺陷；D79（T/C 不做模型映射）+ D80（分片属客户端） |
 | **M6-B T6.13 EIP 测试债** | **done** | 11 种 CIP 类型 round-trip（`eip_types`）、run/idle 两态（`eip_io`）、空表 rebuild 清两面（`eip_rebuild`）；`m6b-e2e` 增至 6 套，73 个 ok 块 |
+| **M6-B T6.2 REST 产品面** | **done** | 新增 8 条路由（13→21）：`GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`；manager 新增单实例生命周期方法（stop 就地、start/reload 走 rebuild）；模拟线程控制通道 + reload_device；D81；`instances_api` 9 例（default 档） |
 
 ## 3. M1 任务
 
@@ -126,6 +129,24 @@
 - T4.4：`just gate-full` 通过；测试总数 115（sim-core 24、sim-lua 13、simulator 78）；四协议启动 smoke 通过。
 - T4.0 收尾：集成测试改为显式 `[[test]] required-features`（D53），否则 minimal 档三档 build 会绿但测试目标编不过；`feature-matrix` 增加 minimal 档 `clippy --all-targets` 与 `cargo test`；补 `tests/feature_gates.rs` 与 IEC104 控制矩阵 e2e；清理 M4 遗留死代码占位。
 
+### 2026-12-15 / M6-B / T6.2
+
+- 新增 REST 8 条路由（13→21）：metrics、drivers 列表、单实例 start/stop/reload、
+  设备详情/值/脚本 reload。coverage-matrix §14 三条「v1 有」经查 v1 源码为**文档漂移**
+  （v1 rest.rs 仅 8 条路由、零 metrics 命中），已改判 v2 独有。
+- manager 新增 `stop_driver`/`start_driver`/`reload_driver`（D81，不复用 apply_driver_cfg）；
+  stop 就地，start/reload 统一走 rebuild（各驱动 stop→start 能力不一致，实测 modbus 会
+  NotRunning）。
+- 模拟线程新增控制通道 `SimulationRequest::ReloadDevice` + `reload_device()`（D81）；
+  `SimulationState` 顺手补了 writes/ticks 计数器供 /metrics 用。
+- 测试 `instances_api` 9 例（default 档，modbus+rest+lua）：单实例隔离（D65 实证）、
+  状态门 404/409、设备读写、脚本 reload（watch:false 保证非空转）、degraded→reload 救回、
+  /metrics 计数递增与路由模板标签（未匹配路径合并 unmatched 桶）。
+- 变异 5 项：stop 传染全 set / reload 空转 / reset_state 忽略 / recovered 恒 false /
+  标签改请求路径——各自变红后恢复。
+- 故意不做：资源侧指标（CPU/RSS/fd）、degraded 位进 /metrics（D63 watcher 会失真）、
+  REST 鉴权（§2.2 非目标）——已写进 architecture §7.3 诚实边界。
+
 ### 2026-12-15 / M6-B / T6.13
 
 - 补 3 套 4 条 EIP e2e：`eip_types`（11 种 CIP 原子类型 round-trip）、`eip_io`
@@ -214,6 +235,11 @@
 - RTU 的 3.5 字符间隔计时在 pty 上不可验证，改用定长探测 + 读超时（D58）；真机粘帧风险待物理环回验证。
 - M4 动态 driver PUT 是进程内重建；磁盘配置仍以 `POST /config/reload` 为准，不回写 PUT 到源文件。
 - 物理 RTU/101 串口环回不可达；M3+ 串口测试用 `socat` pty，Windows COM 可选/SKIP。
+- **PMU e2e stop→restart 偶发 `Address already in use`**（2026-12-15 实测 1/3 次）：
+  `pmu/server.rs` 的 `stop()` 把 runtime drop 交给后台线程（join 不等待），`stop()` 返回时
+  端口**不保证**已释放，测试里紧接着的 `start()` 可能撞上未关完的 socket。属 M5 遗留竞态，
+  非 T6.2 引入（T6.2 未触碰 pmu；同日两次 gate 该用例均绿、单跑 3/3 绿）。修法是让 stop
+  等 join 完成或记录句柄待重用——属 PMU 驱动任务，不在 T6.2 范围。
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。
 - `simulator` 已有 `check` 与 `run`；`run` 支持 Ctrl-C/SIGTERM 优雅停止，示例使用 `1502/4840/2404/28080`。
 - 热加载仍是 `reload_if_changed` 轮询式检测；`simulator run` 已每 tick 主动调用。

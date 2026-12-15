@@ -565,7 +565,7 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 
 | 项 | 内容 | 来源 |
 |---|---|---|
-| T6.2 | REST 补齐 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start\|stop\|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`。单实例端点需要**新的 manager 方法**，不能复用 `apply_driver_cfg`（会整套重绑，D65） | §14、D62 |
+| ~~T6.2~~ | REST 补齐 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start\|stop\|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`。单实例端点用**新的 manager 方法**（不复用 `apply_driver_cfg`，D65） | §14、D62；**done（M6-B，见 §11.4，D81）** |
 | T6.14 | 帧层/边界补测合集：Modbus 半帧重组 + 流水线双响应 + qty=0 两个 rmodbus 偏离锁定；RTU **8E1 实际流量**（参数校验已有，e2e 只跑 8N1）；IEC101 未知 FC → FC=15（`session.rs:308` 已实现）与同 IOA 不同 TI 不重复发送；MELSEC/FINS 畸形半帧隔离与运行时增删点的本面 e2e（重叠/错配校验已有单测：`melsec/server.rs:656`、`fins/server.rs:838`）；DLMS 删除点返回 typed zero；PMU SOC/FRACSEC 递增 + STAT=0 断言；per-point `interval_ms` 多档刷新对齐 v1 `integration_intervals.rs` 语义 | §3,4,6,7,9,10,12,14 |
 
 ### 9.4 P3 — 交付物打磨
@@ -818,3 +818,43 @@ image 单测与该 e2e 共同覆盖。
 rebuild 跳过 `sync_tags`（旧 tag 残留）→ `eip_rebuild` 红；跳过 `clear_input_assemblies`
 （旧 assembly 字节残留）→ 该用例红。`eip_io` 的有效性由 true/false 两态互证（只改选项、
 不改断言，两态必须各自成立）。vendor 未改动，`Cargo.lock` 未变动。
+
+
+## 11.4 T6.2 — REST 产品面补齐（2026-12-15 完成）
+
+**状态**：T6.2 关闭。新增 8 条 REST 路由（13 → 21）；新增 `instances_api` 9 例（default 档）；
+`cargo test --workspace` 193 → **201**；`just gate-full` EXIT=0，ok 块 73 → **74**。决策 D81。
+
+**文档漂移更正**：coverage-matrix §14 三条「v1 有」（metrics / 实例管理 / devices 端点）经
+v1 源码核对为**不实**——v1 `src/rest.rs` 只有 8 条路由，全仓零 `metrics` 命中。已改判
+「v2 独有」，D81 里留了核对记录。
+
+**实现**
+
+| 块 | 内容 |
+|---|---|
+| manager | `stop_driver`（就地 stop + registry 回写）、`start_driver` / `reload_driver`（统一走 D48 `rebuild`），`DriverLifecycleError::{Unknown,Disabled,WrongState,Driver}`；**不复用** `apply_driver_cfg`（D65） |
+| simulation | `SimulationRequest::{Write,ReloadDevice}` 控制通道 + `reload_device()`；`LoadedScript{script,recovered}`；`SimulationCounters{writes_ok,writes_rejected,ticks}` |
+| rest | 8 个新 handler + `count_requests` 中间件（按 `MatchedPath` 路由模板打标签） |
+
+**语义要点（实测得出，非假设）**
+
+- 各驱动「stop 后再 start」能力不一致：modbus 在 `start` 里 `take()` 掉 bind 时建的
+  listener，二次 `start` 返回 `NotRunning`；S7/EIP 在 `start` 内重新 bind。因此
+  `start`/`reload` **统一走 rebuild**，代价是 `:0` 端口会变——响应体回实际 `bind`，
+  测试断言调用方必须读它。
+- axum 的外层 layer 对未匹配路径也会执行且无 `MatchedPath`，所以 404 全部并入一个
+  `unmatched` 桶（probe 实测 `labels=["unmatched"]`），不会按探测路径造时间序列。
+- `Option<Json<T>>` 无法表达「空 body 取默认值」（axum 对空 body 直接 400，且先于
+  handler 跑，未知设备会答 400 而非 404）——reload 端点改收 `Bytes` 手工解析。
+- Lua 的文件 watcher 默认开：测试夹具必须 `lua.watch: false`，否则热加载会让 reload
+  端点测试空转通过。
+
+**变异验证（5 项，先证明会红再恢复）**：stop 传染整套（D65 场景）→ 隔离用例红；
+reload 空转（请求被 ack 但 engine 不动）→ 3 例红；`reset_state` 被忽略 → reset 用例红；
+`recovered` 恒 false → 救回用例红；HTTP 标签改用请求路径 → cardinality 用例红
+（`/nope/1` 造出自己的序列）。
+
+**诚实边界（写进 architecture §7.3）**：`/metrics` 只有 RED + 引擎计数，无 CPU/RSS/fd；
+D63 的 `degraded_points()` 不作为健康度指标导出（只统计恰好被无质量面读到的点）；
+REST 无鉴权（§2.2 非目标）。
