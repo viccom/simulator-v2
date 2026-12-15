@@ -202,9 +202,19 @@ async fn rest_exposes_features_model_devices_values_and_health() {
         !compiled.iter().any(|feature| feature == "eip"),
         "{compiled:?}"
     );
+    #[cfg(feature = "melsec")]
+    assert!(
+        compiled.iter().any(|feature| feature == "melsec"),
+        "{compiled:?}"
+    );
+    #[cfg(not(feature = "melsec"))]
+    assert!(
+        !compiled.iter().any(|feature| feature == "melsec"),
+        "{compiled:?}"
+    );
     // Protocols still reserved in the feature matrix but not registered, so they
     // must never show up here even in the `full` build.
-    for reserved in ["melsec", "fins", "dlms"] {
+    for reserved in ["fins", "dlms"] {
         assert!(
             !compiled.iter().any(|feature| feature == reserved),
             "features endpoint advertised unimplemented protocol {reserved:?}"

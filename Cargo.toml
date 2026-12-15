@@ -30,6 +30,7 @@ snap7-client = { version = "=0.1.7" }
 ethernetip-logix = { version = "=0.1.1" }
 ethernetip-connections = { version = "=0.1.1" }
 rust-ethernet-ip = { version = "=1.2.1" }
+plc-comm-slmp = { version = "=5.2.0" }
 sim-core = { path = "crates/sim-core" }
 sim-lua = { path = "crates/sim-lua" }
 

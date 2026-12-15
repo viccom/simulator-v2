@@ -20,6 +20,7 @@ tokio-stream = { workspace = true, optional = true }
 serialport = { workspace = true, optional = true }
 snap7-server = { workspace = true, optional = true }
 snap7-client = { workspace = true, optional = true }
+plc-comm-slmp = { workspace = true, optional = true }
 ethernetip-logix = { workspace = true, optional = true }
 ethernetip-connections = { workspace = true, optional = true }
 
@@ -103,6 +104,11 @@ path = "tests/eip_e2e.rs"
 required-features = ["eip"]
 
 [[test]]
+name = "melsec_e2e"
+path = "tests/melsec_e2e.rs"
+required-features = ["melsec"]
+
+[[test]]
 name = "opcua_e2e"
 path = "tests/opcua_e2e.rs"
 required-features = ["opcua", "lua"]
@@ -127,7 +133,7 @@ iec101 = ["dep:serialport"]
 pmu = []
 s7 = ["dep:snap7-server", "dep:snap7-client"]
 eip = ["dep:ethernetip-logix", "dep:ethernetip-connections"]
-melsec = []
+melsec = ["dep:plc-comm-slmp"]
 fins = []
 dlms = []
 rest = ["dep:axum", "dep:tokio-stream"]
