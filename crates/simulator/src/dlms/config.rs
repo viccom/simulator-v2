@@ -5,9 +5,9 @@
 //! The object list is a protocol-side table (the same shape as PMU's
 //! channel list and the PLC vendor mappings): each COSEM object names a
 //! shared point, or carries a static string. Point existence is
-//! deliberately **not** checked at load time — REST CRUD can add or
-//! remove points while the server runs; the store resolves names on
-//! every access and reads zero (with a one-time warning) when a point is
+//! deliberately **not** checked at load time — the object table is protocol
+//! config and outlives any single model revision, so the store resolves names
+//! on every access and reads `Null` (with a one-time warning) when a point is
 //! missing.
 //!
 //! Opt-in: an absent section or `bind: "off"` disables the server, so no

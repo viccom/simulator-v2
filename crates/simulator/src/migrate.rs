@@ -57,6 +57,141 @@ fn bindings_from_point(point: &Mapping) -> Mapping {
     bindings
 }
 
+/// The ASDU type the v2 projections infer for a point that does not name one,
+/// as the `_type_id` strings the bindings accept. Mirrors `default_ti` in
+/// `sim_core::iec104_map` / `sim_core::iec101_map` (private there): bool is
+/// M_SP_NA_1, bytes is M_BO_NA_1, string and timestamp have no monitor type at
+/// all, and every other data type defaults to M_ME_NC_1. Only used to make the
+/// collision message name what each point would claim, so the mapping has to
+/// stay in step with those two functions.
+fn inferred_ti_name(data_type: &str) -> Option<&'static str> {
+    match data_type {
+        "bool" => Some("m_sp_na_1"),
+        "bytes" => Some("m_bo_na_1"),
+        "string" | "timestamp" => None,
+        _ => Some("m_me_nc_1"),
+    }
+}
+
+/// True when the v1 section actually produces a v2 driver for that companion.
+/// Mirrors the 104/101 driver-emission conditions in [`migrate`]: v1 defaults the
+/// 104 bind on when the section is absent, and 101 needs a serial device. (Modbus
+/// is likewise defaulted on in v1, but it is not an IEC companion, so this
+/// function is never consulted for it.)
+fn face_is_created(config: &Mapping, protocol: &str) -> bool {
+    let section = config
+        .get(Value::from(protocol))
+        .and_then(Value::as_mapping);
+    let bind = match protocol {
+        "iec104" => Some(
+            section
+                .and_then(|m| m.get(Value::from("bind")))
+                .and_then(Value::as_str)
+                .unwrap_or("0.0.0.0:2404"),
+        ),
+        "iec101" => section
+            .and_then(|m| m.get(Value::from("serial")))
+            .and_then(Value::as_str),
+        _ => None,
+    };
+    bind.is_some_and(|bind| enabled(Some(bind)))
+}
+
+/// v2 claims one variable per `(ca, ioa)` on a companion, and its migration
+/// emits one variable per v2 device, so two v1 points cannot share an IOA on the
+/// same companion the way v1 allows. Rather than emitting a plant that
+/// `simulator check` then refuses, fail here and name both points.
+///
+/// The key is the IOA **alone**, deliberately not v1's `(ca, ioa, type id)`:
+/// sharing an IOA with different ASDU types is the case v1 accepts and v2
+/// rejects, so keying on v1's identity would miss exactly the inputs that break.
+/// The check only fires when the pair really reaches a built projection (the
+/// driver for that companion must be created), and the message says which v2
+/// rule is in play instead of pretending the input is malformed.
+fn check_iec_ioa_exclusivity(config: &Mapping, points_list: &[Value]) -> Result<(), String> {
+    for (protocol, ca) in [
+        ("iec104", iec104_default_ca(config)),
+        ("iec101", iec101_default_ca(config)),
+    ] {
+        if !face_is_created(config, protocol) {
+            continue;
+        }
+        let mut claimed: std::collections::BTreeMap<u64, (String, String)> =
+            std::collections::BTreeMap::new();
+        for point_value in points_list {
+            let Some(point) = point_value.as_mapping() else {
+                continue;
+            };
+            let Some(binding) = point.get(Value::from(protocol)).and_then(Value::as_mapping) else {
+                continue;
+            };
+            let Some(name) = point.get(Value::from("name")).and_then(Value::as_str) else {
+                continue;
+            };
+            // Only an explicit ioa can collide: the projections auto-allocate the
+            // rest into free slots. Values outside the 24-bit address space are left
+            // to the loader, which rejects them (`iec104_map.rs:112`) — skipping them
+            // here also avoids narrowing a u64 into a smaller key and inventing a
+            // collision between two addresses that merely agree after truncation.
+            let Some(ioa) = binding
+                .get(Value::from("ioa"))
+                .and_then(Value::as_u64)
+                .filter(|ioa| (1..=0x00FF_FFFF).contains(ioa))
+            else {
+                continue;
+            };
+            let data_type = point
+                .get(Value::from("data_type"))
+                .and_then(Value::as_str)
+                .unwrap_or("f64");
+            let ti = binding
+                .get(Value::from("asdu_type"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| inferred_ti_name(data_type).map(str::to_string))
+                .unwrap_or_else(|| format!("<{data_type}>"));
+            if let Some((previous, previous_ti)) =
+                claimed.insert(ioa, (name.to_string(), ti.clone()))
+            {
+                // Each name is printed next to the type it would claim, so the
+                // pair order cannot be misread.
+                let v1_note = if previous_ti == ti {
+                    String::new()
+                } else {
+                    "; v1 allows one IOA per ASDU type, v2 does not".to_string()
+                };
+                return Err(format!(
+                    "v2 maps at most one variable per ({protocol} ca={ca}, ioa): point \
+                     {previous:?} ({previous_ti}) and point {name:?} ({ti}) both claim \
+                     {protocol} ioa {ioa}{v1_note}. Give the two points different \
+                     {protocol} IOAs before migrating."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// v1's `iec104.default_ca`, which v2 carries on the migrated device.
+fn iec104_default_ca(config: &Mapping) -> u64 {
+    config
+        .get(Value::from("iec104"))
+        .and_then(Value::as_mapping)
+        .and_then(|m| m.get(Value::from("default_ca")))
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+}
+
+/// v1's `iec101.ca`, which v2 carries on the migrated device.
+fn iec101_default_ca(config: &Mapping) -> u64 {
+    config
+        .get(Value::from("iec101"))
+        .and_then(Value::as_mapping)
+        .and_then(|m| m.get(Value::from("ca")))
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+}
+
 /// Rewrite one v1 point's source into the v2 shape
 /// (`source.script.expr` → `source.expr`).
 fn source_from_point(point: &Mapping) -> Option<Mapping> {
@@ -181,18 +316,9 @@ pub fn migrate(config: &Mapping, points: &Mapping) -> Result<Mapping, String> {
         .and_then(|m| m.get(Value::from("default_unit_id")))
         .and_then(Value::as_u64)
         .unwrap_or(1) as u8;
-    let iec104_default_ca = config
-        .get(Value::from("iec104"))
-        .and_then(Value::as_mapping)
-        .and_then(|m| m.get(Value::from("default_ca")))
-        .and_then(Value::as_u64)
-        .unwrap_or(1);
-    let iec101_default_ca = config
-        .get(Value::from("iec101"))
-        .and_then(Value::as_mapping)
-        .and_then(|m| m.get(Value::from("ca")))
-        .and_then(Value::as_u64)
-        .unwrap_or(1);
+    let iec104_default_ca = iec104_default_ca(config);
+    let iec101_default_ca = iec101_default_ca(config);
+    check_iec_ioa_exclusivity(config, points_list)?;
 
     // Devices: one per v1 point, one device type per point (v2 bindings live
     // at the type level, so a shared type would make every device project

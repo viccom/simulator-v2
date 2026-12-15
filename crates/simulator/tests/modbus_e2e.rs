@@ -294,3 +294,211 @@ fn modbus_rebuild_replaces_projection_and_reports_new_model_version() {
     assert_eq!(read_holding(&mut stream, 1, 0, 2), vec![0, (-5i16) as u16]);
     assert_eq!(read_holding(&mut stream, 2, 0, 1), vec![0]);
 }
+
+/// True when nothing arrives within `wait`. TCP is a byte stream, so these
+/// cases are about the server *not* answering early or twice — a naive
+/// implementation that hands the whole read buffer to the parser "answers"
+/// partial frames using leftovers from the previous one.
+fn silent(stream: &mut TcpStream, wait: Duration) -> bool {
+    stream.set_read_timeout(Some(wait)).unwrap();
+    let mut byte = [0u8; 1];
+    matches!(
+        stream.read(&mut byte),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::WouldBlock
+                || error.kind() == std::io::ErrorKind::TimedOut
+    )
+}
+
+fn fc03(transaction: u16, unit: u8, address: u16, quantity: u16) -> Vec<u8> {
+    request(transaction, unit, 3, address, &quantity.to_be_bytes())
+}
+
+/// T6.14: MBAP-level framing — a split frame waits for its tail, a coalesced
+/// pair gets exactly two responses, and stale bytes never complete a frame.
+#[test]
+fn modbus_tcp_reassembles_split_frames_and_answers_pipelined_pairs() {
+    let harness = Harness::new("framing", 8);
+    let mut stream = harness.connect();
+
+    // 1) One request split across two writes.
+    let frame = fc03(7, 1, 0, 1);
+    stream.write_all(&frame[..7]).unwrap();
+    assert!(
+        silent(&mut stream, Duration::from_millis(300)),
+        "the server answered a partial frame instead of waiting for its tail"
+    );
+    stream.write_all(&frame[7..]).unwrap();
+    let mut header = [0u8; 7];
+    stream.read_exact(&mut header).unwrap();
+    let len = u16::from_be_bytes([header[4], header[5]]) as usize;
+    let mut body = vec![0u8; len - 1];
+    stream.read_exact(&mut body).unwrap();
+    assert_eq!(u16::from_be_bytes([header[0], header[1]]), 7, "txn echoed");
+    assert_eq!(
+        body[0], 0x03,
+        "normal FC3 reply, not an exception: {body:02x?}"
+    );
+
+    // 2) Two complete requests in a single write: both answered, nothing extra.
+    let mut both = fc03(1, 1, 0, 1);
+    both.extend_from_slice(&fc03(2, 1, 0, 1));
+    stream.write_all(&both).unwrap();
+    for expected in [1u16, 2] {
+        let mut head = [0u8; 7];
+        stream.read_exact(&mut head).unwrap();
+        let l = u16::from_be_bytes([head[4], head[5]]) as usize;
+        let mut rest = vec![0u8; l - 1];
+        stream.read_exact(&mut rest).unwrap();
+        assert_eq!(
+            u16::from_be_bytes([head[0], head[1]]),
+            expected,
+            "pipelined responses must keep their transaction ids"
+        );
+    }
+    assert!(
+        silent(&mut stream, Duration::from_millis(200)),
+        "a pipelined pair produced an extra response"
+    );
+
+    // 3) Stale bytes must not complete the next frame: send only the MBAP
+    // prefix of a *different* request and require silence, then the tail.
+    let next = fc03(4, 1, 0, 1);
+    stream.write_all(&next[..4]).unwrap();
+    assert!(
+        silent(&mut stream, Duration::from_millis(300)),
+        "the server built a frame out of leftovers from earlier reads"
+    );
+    stream.write_all(&next[4..]).unwrap();
+    let mut head = [0u8; 7];
+    stream.read_exact(&mut head).unwrap();
+    let l = u16::from_be_bytes([head[4], head[5]]) as usize;
+    let mut rest = vec![0u8; l - 1];
+    stream.read_exact(&mut rest).unwrap();
+    assert_eq!(u16::from_be_bytes([head[0], head[1]]), 4);
+    assert!(
+        silent(&mut stream, Duration::from_millis(200)),
+        "completing a frame also produced a duplicate"
+    );
+}
+
+/// T6.14: qty=0 boundary. v1 pinned rmodbus's two deviations (FC03 answered
+/// normally with zero data bytes; FC16 echoed the request). v2 owns its frame
+/// layer and refuses both with Illegal Data Value, which is what
+/// MB-spec 1.1b3/6.2b3 require. Locked here so the difference is deliberate,
+/// not a regression.
+#[test]
+fn modbus_tcp_refuses_zero_quantity_on_every_bulk_function() {
+    let harness = Harness::new("qty0", 8);
+    let mut stream = harness.connect();
+
+    // FC3 qty=0 -> exception 0x03 (v1/rmodbus: normal reply, 0 data bytes).
+    let response = roundtrip(&mut stream, &fc03(3, 1, 0, 0));
+    assert_eq!(response[1], 0x83, "FC3 must be negated: {response:02x?}");
+    assert_eq!(response[2], 0x03, "Illegal Data Value");
+
+    // FC4 qty=0.
+    let response = roundtrip(&mut stream, &request(4, 1, 4, 0, &[0x00, 0x00]));
+    assert_eq!(response[1], 0x84);
+    assert_eq!(response[2], 0x03);
+
+    // FC1/FC2 qty=0.
+    for function in [1u8, 2] {
+        let response = roundtrip(&mut stream, &request(5, 1, function, 0, &[0x00, 0x00]));
+        assert_eq!(
+            response[1],
+            function | 0x80,
+            "FC{function}: {response:02x?}"
+        );
+        assert_eq!(response[2], 0x03);
+    }
+
+    // FC16 qty=0 with a zero byte count. v1 echoed the request instead; a
+    // zero-length write can only be an error.
+    let response = roundtrip(&mut stream, &request(6, 1, 16, 0, &[0x00, 0x00, 0x00]));
+    assert_eq!(response[1], 0x90, "FC16 must be negated: {response:02x?}");
+    assert_eq!(response[2], 0x03);
+
+    // FC15 qty=0 likewise.
+    let response = roundtrip(&mut stream, &request(7, 1, 15, 0, &[0x00, 0x00, 0x00]));
+    assert_eq!(response[1], 0x8F);
+    assert_eq!(response[2], 0x03);
+
+    // The same connection still serves a legal read afterwards: refusing a
+    // malformed request must not cost the session anything.
+    assert_eq!(read_holding(&mut stream, 1, 0, 1), vec![0]);
+}
+
+/// T6.14: the projection must refuse a numeric variable hung on a bit-bearing
+/// address space. v1 pinned this in `config.rs` plus a unit test; v2 had the
+/// check in `modbus_map.rs` with no assertion anywhere, so a regression would
+/// have shipped a face where `u16 @ coil 0` silently aliases two coils.
+#[test]
+fn modbus_refuses_numeric_variables_on_bit_address_spaces() {
+    for kind in ["coil", "discrete_input"] {
+        let dir = temp_dir(&format!("bit-kind-{kind}"));
+        let path = dir.join("plant.yaml");
+        fs::write(
+            &path,
+            format!(
+                r#"
+version: 1
+plant: {{ id: bit-bench }}
+simulation: {{ tick_ms: 20, clock: virtual, epoch_ms: 0 }}
+rest: {{ enabled: false }}
+device_types:
+  bench:
+    variables:
+      - {{ id: value, type: u16, kind: measurement, access: R, owner: source, default: 1,
+          source: {{ constant: {{ value: 1 }} }},
+          bindings: {{ modbus: {{ kind: {kind}, address: 0 }} }} }}
+devices:
+  - {{ id: dev1, type: bench }}
+drivers:
+  mb1:
+    protocol: modbus
+    bind: "127.0.0.1:0"
+    devices: [dev1]
+"#
+            ),
+        )
+        .unwrap();
+        let error = Model::load(&path).expect_err("{kind} must reject a u16 variable");
+        assert!(
+            error.to_string().contains("variables must be bool"),
+            "{kind}: {error}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // The same binding on a bool variable is the supported shape, so the
+    // rejection above is about the type/kind pairing and not a blanket ban.
+    let dir = temp_dir("bit-kind-ok");
+    let path = dir.join("plant.yaml");
+    fs::write(
+        &path,
+        r#"
+version: 1
+plant: { id: bit-bench }
+simulation: { tick_ms: 20, clock: virtual, epoch_ms: 0 }
+rest: { enabled: false }
+device_types:
+  bench:
+    variables:
+      - { id: flag, type: bool, kind: measurement, access: R, owner: source, default: true,
+          source: { constant: { value: true } },
+          bindings: { modbus: { kind: coil, address: 0 } } }
+devices:
+  - { id: dev1, type: bench }
+drivers:
+  mb1:
+    protocol: modbus
+    bind: "127.0.0.1:0"
+    devices: [dev1]
+"#,
+    )
+    .unwrap();
+    let model = Arc::new(Model::load(&path).expect("bool on coil must load"));
+    assert_eq!(model.modbus_points(), 1);
+    let _ = fs::remove_dir_all(dir);
+}

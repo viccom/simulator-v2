@@ -7,14 +7,15 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（T6.4、T6.12、T6.13、T6.2 done） |
-| 当前 task | 无进行中项。T6.4 / T6.12 / T6.13 / T6.2 已关闭（§9.2 P1 全清 + T6.2 REST 产品面）；backlog 见
-  `implementation-plan.md` §9 |
-| 下一个动作 | §9.3 剩余 **T6.14**（帧层边界补测合集）→ §9.4 的 T6.9（示例）；`/metrics` 资源侧指标
-  （CPU/RSS/fd）与设备 degraded 位上报已记入 `architecture.md` §7.3 诚实边界，另立任务 |
+| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（P1 与 P2 已全清：T6.4、T6.12、T6.13、T6.2、T6.14 done） |
+| 当前 task | 无进行中项。T6.4 / T6.12 / T6.13 / T6.2 / T6.14 已关闭（§9.2 P1 全清 + §9.3 P2 全清）；
+  backlog 只剩 §9.4 的 T6.9（M5 协议面可跑示例，P3），见 `implementation-plan.md` §9 |
+| 下一个动作 | §9.4 的 **T6.9**（M5 协议面完整可跑示例，现仅 `examples/plant.example.yaml`）→ M6-B 收口。
+  `/metrics` 资源侧指标（CPU/RSS/fd）、设备 degraded 位上报、SSE `?interval_ms=` 周期参数已分别记入
+  `architecture.md` §7.3 与 `coverage-matrix.md` §14 / §16 末注，另立任务 |
 | 阻塞 | 无 |
 | 最近代码提交 | M6-B：`3a286be` REST T6.2 产品面；`6a3bc3d` EIP T6.13 测试债；`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，**74** 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **201 passed / 0 failed**（默认档；S7 13 条 + EIP 4 条新测试在 full 档）；full 档 `--lib` **164 passed**；full 档 S7 三套 14 passed、EIP 四套 5 passed（eip_e2e 1 + eip_types 1 + eip_rebuild 1 + eip_io 2）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
+| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，**78** 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **216 passed / 0 failed**（默认档 32 个 ok 块；本轮另 9 条用例在 full / modbus-rtu 档）；full 档 `--lib` **164 passed**；`m6b-e2e` 由 6 套增至 9 套（+`intervals`、`dlms_lifecycle`、`mapping_guardrails`）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
 
 ## 2. 里程碑
 
@@ -31,6 +32,7 @@
 | **M6-B T6.4 非数值映射 + SQ** | **done** | `bytes(≤4)` → `m_bo_na_1`（超长置 QDS IV）；`string`/`timestamp` 在 check 拒绝（D78）；同 `(CA,TI)` 连续 IOA 打包 `VSQ=0x80\|N`，GI/COT=3 共用；`m6b-e2e` 入 gate-full；193 passed |
 | **M6-B T6.12 S7 测试债** | **done** | 13 条 e2e 补齐 u8/i8、length 语义、multi-item、25 项分批、RTC、T/C 索引、连接数/空闲超时/并发/流水线/畸形帧；修 `cpu_state` 不上报缺陷；D79（T/C 不做模型映射）+ D80（分片属客户端） |
 | **M6-B T6.13 EIP 测试债** | **done** | 11 种 CIP 类型 round-trip（`eip_types`）、run/idle 两态（`eip_io`）、空表 rebuild 清两面（`eip_rebuild`）；`m6b-e2e` 增至 6 套，73 个 ok 块 |
+| **M6-B T6.14 帧层/边界补测** | **done** | 24 条用例跨 8 文件（默认档 201→216）：Modbus 半帧/流水线/qty=0 + coil 类型校验、RTU 8E1 流量、`interval_ms` 虚拟时钟精确节拍、DLMS 对象全周期 + AARQ 前门控、MELSEC/FINS 缩界拒绝、S7/MELSEC/EIP `bind` 期映射守卫；更正覆盖表 5 条误判 + 7 面升「覆盖」；**D82**（migrate 不再产出自相矛盾的 plant）+ **D83**（DLMS 删点读 Null，注释谎言已改） |
 | **M6-B T6.2 REST 产品面** | **done** | 新增 8 条路由（13→21）：`GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`；manager 新增单实例生命周期方法（stop 就地、start/reload 走 rebuild）；模拟线程控制通道 + reload_device；D81；`instances_api` 9 例（default 档） |
 
 ## 3. M1 任务
@@ -128,6 +130,34 @@
 - T4.3：IEC104 CA/IOA/TI、STARTDT/STOPDT、GI、COT3、45–51、select/execute、QDS/CP56、重连；第三方 `iec104sim-core` master 对测通过。
 - T4.4：`just gate-full` 通过；测试总数 115（sim-core 24、sim-lua 13、simulator 78）；四协议启动 smoke 通过。
 - T4.0 收尾：集成测试改为显式 `[[test]] required-features`（D53），否则 minimal 档三档 build 会绿但测试目标编不过；`feature-matrix` 增加 minimal 档 `clippy --all-targets` 与 `cargo test`；补 `tests/feature_gates.rs` 与 IEC104 控制矩阵 e2e；清理 M4 遗留死代码占位。
+
+### 2026-12-15 / M6-B / T6.14
+
+- 帧层/边界补测合集关闭：新增 **24** 条用例跨 8 个测试文件（默认档 201 → **216**，
+  另 9 条在 full / modbus-rtu 档）。新目标 `intervals`、`dlms_lifecycle`、
+  `mapping_guardrails` 已入 `just m6b-e2e`；Modbus/MELSEC/FINS 用例搭已有 recipe。
+- 覆盖表逐条重判（§2/§3/§4/§6/§7/§8/§9/§10/§11/§12/§14/§16）：Modbus TCP、Modbus RTU、
+  IEC101、PMU、MELSEC、FINS、DLMS 七面由「接近覆盖」升为**覆盖**。
+- **本表原判定有 5 条是错的**（能力早已断言，只是登记在单测里而非 e2e 文件）：
+  101 未知 FC→FC=15（`session.rs:803-806`，M5 起）、PMU STAT=0 与 SOC/FRACSEC 严格增量
+  （`pmu_e2e.rs:343/350-357/427`）、MELSEC 畸形/半帧隔离（`melsec_e2e.rs:256-272`）。
+- **两条真实破坏**（不是测试债）：① `migrate` 会产出 `check` 拒收的 plant（v1 允许同 IOA
+  不同 TI，v2 键是 `(ca,ioa)`）→ 改为生成前失败并点名两点（**D82**），已确认无 v1 生产点表
+  使用该形态；② `dlms/store.rs`、`dlms/config.rs` 文件头仍在描述 v1 的 typed-zero 类型记忆，
+  而 v2 代码里那份缓存根本不存在 → 按实测行为改写注释，删点读 `Null` 的差异裁决为 **D83**
+  （v2 的 Model 不可变，删除后无处可推类型；猜类型即谎报对象形状）。
+- 实测并钉住：AARQ 之前的格式良好 GET/SET 回 `d8 01 01`（operation-not-possible，与 v1 同义），
+  判别性用「未知 tag → `d8 02 02`」对照证明；MELSEC/FINS 缩界后**拒绝**而非静默回 `[0]`
+  （extent 固定化变异正好复现该泄漏）；`bind` 期重叠/重复映射拒绝补到 S7/MELSEC/EIP 三面入口，
+  并配正对照 `well_formed_tables_still_bind`。
+- `interval_ms` 改在虚拟时钟上精确钉拍（v1 是起进程 + 3.6 s 墙钟统计）；顺带实测到一个**调度
+  启动相位**现象（混拍设备首个源间隔多一拍，之后逐拍精确），已写入 `architecture.md` §5.3 并由
+  用例钉住，不在测试任务里顺手改调度语义。
+- 变异验证 21 项：20 项使红 + **1 项等价变异存活并已证明等价**（缺省 `interval_ms` 改常量 10：
+  `ceil(10/tick)*tick == tick` 恒成立）+ 1 项判别性对照；`vendor/`、`Cargo.lock` 全程未变动。
+- 诚实边界：pty 不承载校验位（8E1 只证能开/宣告/往返）；RTU t3.5 维持 D58；PmuSim 仍 SKIP；
+  `modbus_map.rs:195` 的 binding 级 bool 校验经单射性证明**不可达**（冗余分支，非缺测）；
+  SSE `?interval_ms=` 周期参数 v2 无（本环境无消费者，记为已声明缺口）。
 
 ### 2026-12-15 / M6-B / T6.2
 
@@ -227,8 +257,9 @@
 
 - M5 已收口。**2026-12-16 覆盖度审查补充的缺口**（详见 `docs/coverage-matrix.md`）：
   OPC UA 安全面（策略/证书/账号）与 subscription 零测试（§13 → T6.11/T6.11a）；
-  S7 的 T/C 区不可映射 + 跨 PDU 多 Item 未分片（§8）；DLMS 缺 AARQ 前请求路径（§12）；
-  EIP/MELSEC/DLMS 的「运行时增删点」在各自协议上无断言（通用 rebuild 机制存在）。
+  S7 的 T/C 区不可映射 + 跨 PDU 多 Item 未分片（§8 → 已由 D79/D80 裁决关闭）；DLMS 缺 AARQ 前请求
+  路径（§12 → T6.14 已实测断言 `d8 01 01`）；EIP/MELSEC/DLMS 的「运行时增删点」在各自协议上无断言
+  （通用 rebuild 机制存在 → T6.13/T6.14 已补 EIP/MELSEC/FINS/DLMS 四面本面 e2e）。
   跨设备因果、历史数据、完整 61850/companion、Web 大屏、云、多租户、认证体系仍未立项。
 - `PmuSim` 第三方互操作未跑（不在工作区，`SIM_PMUSIM_DIR` 未设置）；PMU 自构帧 e2e 已实跑。
 - RTU 未做：主站（只做从站）、Modbus ASCII、广播地址 0、串口热插拔自动重连（打不开即 `Failed`，靠 restart 恢复）。

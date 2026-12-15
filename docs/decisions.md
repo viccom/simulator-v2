@@ -124,6 +124,10 @@ listener，二次 `start` 直接 `NotRunning`；S7/EIP 在 `start` 内重新 bin
 引擎自己的 degraded 位在模拟线程内，需要独立查询通道，另立任务。
  | 覆盖表 §14 把这三条写成「v1 有」是**文档漂移**：v1 `src/rest.rs` 实际只有 8 条路由（`/`、`/api/status`、`/api/points` CRUD、`/api/values`、两个 stream），既无 metrics 也无实例/设备管理，v1 README 同样没有。因此 T6.2 是 v2 产品面补齐（依据 AGENTS.md §3 可观测性门禁），不是 v1 parity；本任务同步改写了那三行的 v1 列。
  |
+| D82 | **v2 的 IEC101/104 一个 `(ca, ioa)` 只允许一个变量**（与 v1 的 `(ca, ioa, ti)` 不同），并让 `simulator migrate` 在**生成前**拒绝这类 v1 点表，而不是产出一份 `check` 拒收的 plant | 这是 T6.14 期间实测到的**用户可见破坏**：v1 允许同一 IOA 挂不同 ASDU 类型（`simulator/src/config.rs:1238` 的键含 ti，且有专门的 Windows 串口 e2e），v2 投影键是 `(ca, ioa)` 且加载期拒绝；于是 `migrate` 成功 → `check` 报 `duplicate iec101 ioa`。**不选**「把 v2 键扩成 `(ca, ioa, ti)`」：①无任何 v1 生产点表使用该形态（`configs/*.yaml` 扫描：101/104 全部 ioa 唯一，同 ioa 不同 ti = 0 例），扩键换不来真实覆盖；②它把「一个 IOA 到底是哪个对象」的不确定性推给上位机——同一个 IOA 既可能是 M_SP 又可能是 M_ME，GI 会回两条同址不同型的信息，工业现场把它当作点表错误更合适；③改动面远超测试收益：`iec101_map`/`iec104_map` 的 `reserve`/`index`、`iec104/server.rs` 的 `last_sent: BTreeMap<(u16,u32),Vec<u8>>` 与 `plan_changes` 去重键、101 `session.rs` 的同类键、SQ=1 打包的 `(CA,TI)` 连续段判定都要一起改。**选**「migrate 早失败 + 点名两点」：最小、可逆、可测试，且把 v2 规则写进错误信息而不是假装输入非法。检查键故意用 **ioa 单独**而非 v1 的 `(ioa, ti)`——否则恰好漏掉「v1 合法、v2 非法」这一唯一会破坏迁移的情形。`face_is_created` 镜像 migrate 自己的驱动生成条件，因此 104 `bind: off` 时不会误报（变异验证：去掉该门 → 对应用例红）。真正的双点同址需求若要支持，应作为独立设计项（含上位机侧语义确认），不在测试收尾任务里顺手做。 |
+
+| D83 | DLMS **不实现 v1 的 `last_types` 类型记忆**：点被删除后该对象读 `Data::Null`（v1 读 typed zero），并把这条差异与「永不 serve 旧值」一起钉进 `dlms_lifecycle` | 裁决 T6.14 的实现差异。v1 能记住类型是因为它的点表在服务器运行期间**原地增删**（`SharedPoints` + REST CRUD），缓存与真相同源；v2 的 `Model` 不可变，模型变更是整体换一份 `Arc<Model>`，`DlmsStore` 手里只有「当前 model + 驱动自己的对象表」，点删除后**没有任何地方**还能推出它原来的类型。此时猜一个类型会在网线上谎报对象的形状（COSEM 类型是对象定义的一部分），而 `Null` 在 IEC 62056 里就是「本属性当前无值」。v1 那条测试真正守的性质是**删除后不得读到旧值**，v2 的 `Null` 同样满足并且更弱假设。附带更正：`dlms/store.rs` 与 `dlms/config.rs` 的文件头当时仍写着 v1 的「读到 zero / 若曾见过类型则读 typed zero」——那是移植时留下的**注释说谎**，已按实际行为改写（`mod.rs` 里同样残留的 `SharedPoints` 措辞一并改）。 |
+
 
 ## 6. 新歧义的默认裁决顺序
 

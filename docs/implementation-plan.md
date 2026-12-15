@@ -566,7 +566,7 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 | 项 | 内容 | 来源 |
 |---|---|---|
 | ~~T6.2~~ | REST 补齐 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start\|stop\|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`。单实例端点用**新的 manager 方法**（不复用 `apply_driver_cfg`，D65） | §14、D62；**done（M6-B，见 §11.4，D81）** |
-| T6.14 | 帧层/边界补测合集：Modbus 半帧重组 + 流水线双响应 + qty=0 两个 rmodbus 偏离锁定；RTU **8E1 实际流量**（参数校验已有，e2e 只跑 8N1）；IEC101 未知 FC → FC=15（`session.rs:308` 已实现）与同 IOA 不同 TI 不重复发送；MELSEC/FINS 畸形半帧隔离与运行时增删点的本面 e2e（重叠/错配校验已有单测：`melsec/server.rs:656`、`fins/server.rs:838`）；DLMS 删除点返回 typed zero；PMU SOC/FRACSEC 递增 + STAT=0 断言；per-point `interval_ms` 多档刷新对齐 v1 `integration_intervals.rs` 语义 | §3,4,6,7,9,10,12,14 |
+| ~~T6.14~~ | 帧层/边界补测合集：Modbus 半帧重组 + 流水线双响应 + qty=0 两个 rmodbus 偏离锁定；RTU **8E1 实际流量**（参数校验已有，e2e 只跑 8N1）；IEC101 未知 FC → FC=15（`session.rs:308` 已实现）与同 IOA 不同 TI 不重复发送；MELSEC/FINS 畸形半帧隔离与运行时增删点的本面 e2e（重叠/错配校验已有单测：`melsec/server.rs:656`、`fins/server.rs:838`）；DLMS 删除点返回 typed zero；PMU SOC/FRACSEC 递增 + STAT=0 断言；per-point `interval_ms` 多档刷新对齐 v1 `integration_intervals.rs` 语义 | §3,4,6,7,9,10,12,14 | **done（M6-B，见 §11.5，D82/D83）** |
 
 ### 9.4 P3 — 交付物打磨
 
@@ -858,3 +858,109 @@ reload 空转（请求被 ack 但 engine 不动）→ 3 例红；`reset_state` �
 **诚实边界（写进 architecture §7.3）**：`/metrics` 只有 RED + 引擎计数，无 CPU/RSS/fd；
 D63 的 `degraded_points()` 不作为健康度指标导出（只统计恰好被无质量面读到的点）；
 REST 无鉴权（§2.2 非目标）。
+
+## 11.5 T6.14 — 帧层/边界补测合集（2026-12-15 完成）
+
+**状态**：T6.14 关闭。新增 **24** 条用例、跨 8 个测试文件；`cargo test -j 2 --workspace`
+默认档 **216 passed / 0 failed**；`just gate-full` EXIT=0。新增决策 D82、D83。
+本表 §2/§3/§4/§6/§7/§8/§9/§10/§11/§12/§14/§16 的判定已逐条按 v2 源码与测试重判（下表）。
+
+这一项不是「一次补一堆测试」：合集里 **5 条本表原判定是错的**（能力早已断言，只是登记在
+单测而非 e2e 文件），**2 条暴露真实破坏**（migrate 产出自相矛盾的配置、DLMS 源码头注释与
+代码相反）。只按原计划补测而不回头核表，这两类问题都会被「已覆盖」字样继续盖住。
+
+### 11.5.1 新增用例
+
+| 文件 | 用例 | 钉住的行为 |
+|---|---|---|
+| `sim-core/tests/intervals.rs`（新） | 7 例 | `interval_ms` 多档节拍：同设备 fast/slow/未标注三点逐拍钉值；向上取整到设备 tick 的**规则**（30→40、50→60、10→100）；缺省=设备 tick；混拍设备的 gcd 环路；两条校验（非 source 拥有者被拒、范围 10..=60000） |
+| `modbus_e2e.rs` | +3（5→8） | 半帧期间**静默**、补齐只答一次、两请求粘包→两条应答且 txn 各自配对、只发 MBAP 前缀不产生脏字节；FC01–04/15/16 的 qty=0 一律异常 0x03（v1/rmodbus 的回空/回显被有意改掉并钉住）；coil/discrete 挂 `u16` 在 `Model::load` 被拒（两种 kind）而 bool 正常 |
+| `modbus_rtu_e2e.rs` | +1（2→3） | 夹具参数化后按 **9600 8E1** 开面：status 回显校验位、FC3/FC4 应答字节级等同 8N1、FC6 写入达模型 |
+| `dlms_lifecycle.rs`（新） | 2 例 | 对象表随模型 缺失→建点→删点 全周期：`Null` → 带类型值（`LongUnsigned(7)`，来自 `default`）→ SET 77 可见 → 删点后既非 77 也非猜型而是 `Null`；AARQ 前发格式良好的 GET/SET → 实测 `d8 01 01`（operation-not-possible），随后真实关联仍成功 |
+| `melsec_e2e.rs` / `fins_e2e.rs` | 各 +1 | 撤掉一个地址（该区仍留其他映射 = **真实缩界**）后：缩界外**拒绝**而非回 `[0]`、邻位照常投影、写仍回模型；FINS 两个栈都验（TCP `11:03` + UDP 失败） |
+| `mapping_guardrails.rs`（新） | 4 例 | S7 / MELSEC / EIP 的重叠、重复 tag、重复点、错位类型经**各自的 `bind`**（部署入口）拒绝，并断言错误消息点名规则；附**正对照**：良构表必须 bind 成功 |
+| `migration.rs` | +5（4→9） | D82：migrate 对「同 IOA 双点」在**生成前**失败并点名两点；104 面 `bind: off` 时**不得**误报；显式 `asdu_type` 不同同样要拒；IOA 互不相同 / 自动分配仍须成功且产物可加载；越界 IOA 交回 loader 而非被预检查截断成假冲突 |
+
+### 11.5.2 本表改判（原判定 → 现判定）
+
+| 位置 | 原判 | 现判 | 依据 |
+|---|---|---|---|
+| §3 半帧/流水线、§3 qty=0 | 部分 | 覆盖（T6.14） | 新增 2 例 |
+| §3 coil 类型校验 | 部分 → T6.14 | 覆盖（T6.14） | 新增 1 例；并证明 `modbus_map.rs:195` 的**第二道校验不可达**（见 11.5.4） |
+| §4 8E1 实际流量 | 部分 | 覆盖（环境受限部分已声明） | 新增 1 例 |
+| §6 未知 FC → FC=15 | 部分（"测试无"） | 覆盖 | **原判定错**：`iec101/session.rs:803-806` 自 M5 就有断言，本表只看了 e2e 文件 |
+| §6 同 IOA 不同 TI | 部分 | 不适用（D82） | v2 模型在加载期拒绝该形态 |
+| §7 SOC/FRACSEC、§7 STAT=0、§7 帧间变化率 | 部分 | 覆盖 | **原判定错**：`pmu_e2e.rs:343,350-357,427` 早已逐帧断言（25 fps 档恰好 40 000 µs、100 fps 档恰好 10 000 µs，均为等值而非范围） |
+| §8 S7 重叠映射拒绝 | 覆盖（补 e2e → T6.14） | 覆盖（T6.14） | 断言入口从「起 server 后验端口不监听」改为 `bind`：失败即证明未打开 socket（D31 同一机制），更强 |
+| §9 EIP 重复 tag 启动拒绝 | 覆盖（补 e2e 归 T6.14） | 覆盖（T6.14） | `mapping_guardrails` |
+| §10 MELSEC 增删点 / 畸形半帧 | 部分 | 覆盖（T6.14） | 前者新增；后者**原判定错**：`melsec_e2e.rs:256-272` 早有断言 |
+| §11 FINS 增删点 | 部分（缺本面 e2e） | 覆盖（T6.14） | `fins_rebuild_…` |
+| §12 AARQ 前拒绝 | **缺口** | 覆盖（T6.14） | 实测线上字节，判别性用未知 tag→`d8 02 02` 反证 |
+| §12 删点 | 部分 → T6.14 | 覆盖（含偏离裁决 D83） | 实测行为是 `Null`，非 typed zero |
+| §14 per-point `interval_ms` | 部分 | 覆盖（T6.14） | `intervals.rs` 7 例（虚拟时钟，精确而非统计） |
+| §14 SSE `?interval_ms=` | 合并在上行 | 部分（已裁决不做） | 拆成独立行，见 11.5.3 |
+
+### 11.5.3 两条真实破坏（不是测试债）
+
+1. **migrate 产出自相矛盾的 plant**（D82）。实测：v1 允许同一 101/104 IOA 挂不同 ASDU 类型
+   （`simulator/src/config.rs:1238` 的键含 ti），v2 投影键是 `(ca, ioa)` 并在加载期拒绝
+   （`iec101_map.rs:235`）。于是 `migrate` 成功 → `check` 报 `duplicate iec101 ioa`。
+   裁决**不把 v2 键扩成 `(ca, ioa, ti)`**：无任何 v1 生产点表用该形态（扫描 `configs/*.yaml`：
+   同 ioa 不同 ti = 0 例），扩键把「一个 IOA 是哪个对象」的不确定性推给上位机，且要连动
+   两张 map 的 `reserve`/`index`、`iec104/server.rs` 的 `last_sent` 去重键、101 `session.rs`
+   同类键与 SQ 连续段判定。改为 **migrate 生成前失败 + 点名两点**，检查键故意只用 IOA
+   （若沿用 v1 的 `(ioa, ti)` 恰好会漏掉唯一会破坏迁移的情形）。
+2. **DLMS 源码头注释与代码相反**（D83）。`dlms/store.rs` 与 `dlms/config.rs` 的文件头都写着
+   「若曾见过该点类型则读 typed zero」，但 v2 的 store **没有** v1 的 `last_types` 缓存——
+   注释描述的是被丢掉的行为。已按实际行为改写，并把差异钉进 `dlms_lifecycle`：v1 原地增删点表
+   故能缓存类型，v2 换整份不可变 `Model`，删除后无处可推；猜类型会在网线上谎报对象形状。
+   v1 那条测试真正保护的是「永不 serve 旧值」，`Null` 同样满足。
+
+### 11.5.4 变异验证（21 项：20 项使红 + 1 项等价变异存活；另 2 项对照）
+
+每条新断言都先证明会红再恢复。下表按被改动的实现点列出（A–R 为本轮逐条执行，
+编号即执行顺序；MUT 全部逐字节还原）。
+
+| # | 变异 | 结果 |
+|---|---|---|
+| A | 去掉 `interval_ms` 向设备 tick 的向上取整（`div_ceil` 直传） | `interval_ms_is_rounded_up…` 红：30 ms 在 20 ms tick 上不再变 40 ms |
+| B | `due()` 的 `>= interval - 1e-9` 改成严格 `>` | **4 例**红（节拍整体退化到下一拍） |
+| C | 让节拍门永不开（源每拍都刷） | 3 例红 |
+| D | `Scheduler` 环路周期取 `max(tick)` 而非 gcd | 混拍用例红 |
+| E | 缺省 `interval_ms` 从 `device.tick_ms` 改为常量 10 | **存活——已证明是等价变异**：`tick_ms` 亦被校验在 `10..=60000`（`validate.rs:74`），而 `ceil(10/tick)*tick == tick` 恒成立，故与「缺省=设备 tick」在任意合法配置下逐拍同值。记录而不编造断言 |
+| F | 放宽 `interval_ms` 合法范围到 `1..=600000` | 范围校验用例红 |
+| G | 让未知 DLMS 点猜一个类型（`known_type(...).or(Some(U32))`） | 红：回 `DoubleLongUnsigned(0)` 而非 `Null`——正是 D83 拒绝的谎报形状 |
+| H | DLMS store 冻结建点（模拟投影不跟模型变） | 红：`Null` vs `LongUnsigned(7)` |
+| I | MELSEC device extent 固定为 4096（不随表收缩） | 红，输出正是泄漏形态 `Ok([0])` |
+| J | FINS area extent 固定为 4096 | 红：TCP 回 `(0,0)` 而非 `(0x11,0x03)` |
+| K | 去掉 migrate 的 IOA 预检查 | **3 例**红 |
+| L | 去掉 `face_is_created` 门（协议关掉也检查） | 「104 `off` 不得误报」用例红 |
+| M | 去掉 coil/discrete 的变量级 bool 校验 | `modbus_refuses_numeric_variables…` 红 |
+| N/O/P | 三处 `bind` 里把 `validate_maps`/`validate_mappings` 的结果改为忽略（去掉 `?`） | S7 / MELSEC / EIP 三个 guardrail 用例**分别**变红，且正对照 `well_formed_tables_still_bind` 仍绿（证明不是夹具加载失败蒙对） |
+| Q | 把 `iec104_map::default_ti` 的 bool 从 1 改成 3（模拟镜像漂移） | migrate 的 TI 镜像守卫用例红（`bool must default to M_SP_NA_1`）——保证错误信息里的类型名不会与真实投影脱钩 |
+| R | migrate 预检查把 IOA 截断成 `u32` 且不做范围过滤 | `migrate_leaves_out_of_range_ioas_to_the_loader` 红，并**复现出假冲突**：`ioa 4294967303`(=2³²+7) 与 `ioa 7` 被报成同址 |
+| 前程 | Modbus `probe_frame` 允许用半帧应答 | 半帧/流水线用例红（前一程已做，属同一提交） |
+| 前程 | 还原 rmodbus 的 qty=0 行为（读回空、写回显） | qty=0 用例红，输出正是 v1 形态 `[01, 03, 00]` |
+| 前程 | `sim-core/transport.rs` 忽略配置的 parity | 8E1 用例红（status 行回到 `9600 8N1`） |
+
+**两项对照**（不是变异，但同样是「证明断言有判别力」）：AARQ 前探针换成未知 APDU tag →
+断言红（`d8 02 02` ≠ `d8 01 01`），证明该用例区分「未关联」与「报文不合法」；
+`well_formed_tables_still_bind` 作为 guardrails 的正对照。
+
+`vendor/` 与 `Cargo.lock` 全程未变动（D42：本轮零新依赖）；每次变异后逐字节还原，
+最终 `git diff` 只含本任务的改动，`rg MUTANT crates/` 为空。
+
+### 11.5.5 诚实边界
+
+- **pty 不承载串口校验位**：8E1 用例证明的是「该配置能打开、能对外宣告、能按同一帧格式往返」，
+  不是偶校验位在线路上的真实增删。v1 对 com0com 的说明同样如此，真机结论未变。
+- **RTU 的 3.5 字符间隔**仍按定长探测 + 读超时（D58），物理环回不存在本机，维持原判。
+- **PmuSim 互操作**仍 SKIP（本机无该第三方主站）。
+- **`modbus_map.rs:195` 的 binding 级 bool 校验不可达**：`ModbusDataType → DataType` 是单射
+  （`modbus_map.rs:73-82`），且 `:180` 已强制 binding 声明型与变量型相等，故「bool 变量 + 非 bool
+  声明型」会在 `:180` 先被拒、`kind.is_bit()` 时变量必为 bool ⇒ `data_type` 必为 Bool。
+  这是**冗余分支**而非缺测，未为它写永不为真的断言。
+- **EIP 的编码方向（model→tag）由 `eip_e2e` 覆盖，不由 `eip_types` 覆盖**（沿 §11.3 的说明，未改判）。
+- **SSE `?interval_ms=` 查询参数 v2 无**（值流固定 200 ms）：已核对本环境无消费者
+  （`hmi-studio-v2` 全仓零 `interval_ms`，其 `src/lib/sse.ts` 连的是 rs-iot，非本模拟器），
+  且 v2 有意不做内嵌 dashboard（D62），故记为已声明缺口，不在本任务顺手加端点。

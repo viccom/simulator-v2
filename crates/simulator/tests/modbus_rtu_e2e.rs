@@ -43,7 +43,7 @@ fn temp_dir(name: &str) -> PathBuf {
 /// point the RTU face at a path that does not
 /// exist — the only way to exercise "a driver that cannot open its port must not
 /// take the process down" without a physical line.
-fn write_project_at(dir: &Path, rtu_bind: &str) -> PathBuf {
+fn write_project_at(dir: &Path, rtu_bind: &str, parity: &str) -> PathBuf {
     let path = dir.join("plant.yaml");
     fs::write(
         &path,
@@ -93,8 +93,9 @@ drivers:
     protocol: modbus
     bind: {rtu_bind}
     devices: [dev1]
-    options: { transport: rtu, baud: 9600, data_bits: 8, stop_bits: 1, parity: none }
-"#.replace("{rtu_bind}", rtu_bind),
+    options: { transport: rtu, baud: 9600, data_bits: 8, stop_bits: 1, parity: {parity} }
+"#.replace("{rtu_bind}", rtu_bind)
+            .replace("{parity}", parity),
     )
     .unwrap();
     path
@@ -293,7 +294,7 @@ fn modbus_rtu_projects_the_model_and_coexists_with_tcp() {
     let pty = spawn_pty_pair(&dir);
     let slave_link = &pty.slave;
     let master_link = &pty.master;
-    let path = write_project_at(&dir, &format!("\"{}\"", slave_link.display()));
+    let path = write_project_at(&dir, &format!("\"{}\"", slave_link.display()), "none");
 
     let model = Model::load(&path).expect("tcp + rtu faces on one device must load");
     assert_eq!(model.drivers.len(), 2, "both faces configured");
@@ -497,7 +498,7 @@ fn modbus_rtu_projects_the_model_and_coexists_with_tcp() {
 fn rtu_face_joins_the_driver_manager_and_requires_restart() {
     let dir = temp_dir("lifecycle");
     let pty = spawn_pty_pair(&dir);
-    let path = write_project_at(&dir, &format!("\"{}\"", pty.slave.display()));
+    let path = write_project_at(&dir, &format!("\"{}\"", pty.slave.display()), "none");
     let model = std::sync::Arc::new(Model::load(&path).expect("tcp + rtu faces must load"));
 
     let mut manager = DriverManager::start(model).expect("manager starts both modbus faces");
@@ -614,5 +615,68 @@ fn rtu_face_joins_the_driver_manager_and_requires_restart() {
     .expect("restart must re-open the freed serial device");
     assert!(reopened.is_ready());
     drop(reopened);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// T6.14: the RTU face served over an explicit **8E1** frame. The config chain
+/// (`parity: even` → `SerialLink` → `serialport::set_parity`) and the startup
+/// description are exercised here with real request/response traffic, not just
+/// parameter validation.
+///
+/// Honest scope note: a `socat` pty does not carry parity bits, so this cannot
+/// prove "mismatched parity fails" — v1 said the same about its com0com pair
+/// (`integration_rtu.rs` phase 2). What is proven is that an 8E1 slave opens,
+/// advertises 8E1, and round-trips frames byte-identically to 8N1.
+#[test]
+fn modbus_rtu_serves_traffic_over_an_8e1_frame() {
+    let dir = temp_dir("rtu-8e1");
+    let pty = spawn_pty_pair(&dir);
+    let path = write_project_at(&dir, &format!("\"{}\"", pty.slave.display()), "even");
+
+    let model = Model::load(&path).expect("8e1 fixture must load");
+    let mut sim = SimulationHandle::new(std::sync::Arc::new(model.clone())).expect("simulation");
+    let state = sim.state();
+
+    let mut rtu = ModbusRtuServer::bind(&model, "mb_rtu").expect("bind rtu driver");
+    rtu.start(DriverCtx {
+        state: state.clone(),
+    })
+    .expect("open the pty as an 8E1 RTU slave");
+
+    // The link description the operator sees at startup must say 8E1.
+    let bind = rtu.status().bind.expect("status bind");
+    assert!(
+        bind.contains("9600 8E1"),
+        "status must advertise the configured frame: {bind}"
+    );
+
+    // Same pinned frames as the 8N1 case: parity is transparent to the PDU and
+    // the CRC, so any drift in the config chain would show up as a mismatch.
+    let mut master = RtuMaster::open(&pty.master);
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        master.exchange(&[0x01, 0x03, 0x00, 0x00, 0x00, 0x02, 0xC4, 0x0B], 9),
+        vec![0x01, 0x03, 0x04, 0x3F, 0xC0, 0x00, 0x00, 0xF6, 0x1B],
+        "FC3 f32 read over 8E1"
+    );
+    assert_eq!(
+        master.exchange(&[0x01, 0x04, 0x00, 0x00, 0x00, 0x01, 0x31, 0xCA], 7),
+        vec![0x01, 0x04, 0x02, 0x00, 0x15, 0x78, 0xFF],
+        "FC4 read over 8E1"
+    );
+    // And a write still lands in the model over the 8E1 face.
+    assert_eq!(
+        master.exchange(&[0x01, 0x06, 0x00, 0x04, 0x00, 0x2A, 0x49, 0xD4], 8),
+        vec![0x01, 0x06, 0x00, 0x04, 0x00, 0x2A, 0x49, 0xD4],
+        "FC6 echo over 8E1"
+    );
+    assert_eq!(
+        state.value("dev1", "setpoint").map(|v| v.value),
+        Some(Value::UInt(42)),
+        "the 8E1 write must reach the model"
+    );
+
+    let _ = rtu.stop();
+    sim.stop();
     let _ = fs::remove_dir_all(dir);
 }

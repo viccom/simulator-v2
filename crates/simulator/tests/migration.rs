@@ -410,3 +410,189 @@ points:
     sim_core::model::Model::load(&path).expect("migrated opcua security must load");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// T6.14 / D82: v1 lets two points share an IOA when their ASDU types differ;
+/// v2 claims one variable per `(ca, ioa)` and rejects the pair at load. Before
+/// this check, `migrate` happily emitted a plant that `simulator check` then
+/// refused — a migration that produces an unloadable config. It must fail with a
+/// message naming both points instead.
+#[test]
+fn migrate_refuses_two_points_sharing_one_iec101_ioa() {
+    // The exact shape v1's `iec101_same_ioa_different_ti_cache_e2e` uses: a bool
+    // (M_SP) and an f32 (M_ME) at the same IOA.
+    let config = r#"
+update_ms: 200
+rest: { bind: "off" }
+modbus: { bind: "off" }
+opcua: { endpoint: "off" }
+iec104: { bind: "off" }
+iec101: { serial: "/dev/pts/9", ca: 1 }
+"#;
+    let points = r#"
+points:
+  - { name: bit_at_10, data_type: bool, iec101: { ioa: 10 }, source: { constant: { value: 1 } } }
+  - { name: word_at_10, data_type: f32, iec101: { ioa: 10 }, source: { constant: { value: 1.5 } } }
+"#;
+    let error = simulator::migrate::migrate_str(config, points).expect_err("must refuse");
+    assert!(
+        error.contains("iec101") && error.contains("ioa 10"),
+        "error must name the companion and IOA: {error}"
+    );
+    assert!(
+        error.contains("bit_at_10") && error.contains("word_at_10"),
+        "error must name both points: {error}"
+    );
+}
+
+/// The 104 companion is checked the same way, and only when a 104 driver is
+/// actually going to be built: a plant whose 104 section is `off` never creates
+/// the projection, so its IOAs are not the simulator's business.
+#[test]
+fn migrate_refuses_shared_iec104_ioa_only_when_the_face_is_built() {
+    let points = r#"
+points:
+  - { name: bit_at_7, data_type: bool, iec104: { ioa: 7 }, source: { constant: { value: 1 } } }
+  - { name: word_at_7, data_type: f32, iec104: { ioa: 7 }, source: { constant: { value: 2 } } }
+"#;
+    let on = r#"
+update_ms: 200
+rest: { bind: "off" }
+modbus: { bind: "off" }
+opcua: { endpoint: "off" }
+iec104: { bind: "127.0.0.1:2404" }
+"#;
+    let error = simulator::migrate::migrate_str(on, points).expect_err("must refuse");
+    assert!(error.contains("iec104"), "{error}");
+
+    // The same point table with 104 disabled migrates: nothing claims the IOA.
+    let off = on.replace("127.0.0.1:2404", "off");
+    let yaml = simulator::migrate::migrate_str(&off, points).expect("disabled face must migrate");
+    assert!(
+        !yaml.contains("iec104_main"),
+        "a disabled 104 section must not create a driver:\n{yaml}"
+    );
+}
+
+/// Explicit `asdu_type` participates in v1's identity, so two points that differ
+/// only in the declared type are still one IOA in v2 and must be refused.
+#[test]
+fn migrate_refuses_shared_ioa_even_with_distinct_explicit_asdu_types() {
+    let config = r#"
+update_ms: 200
+rest: { bind: "off" }
+modbus: { bind: "off" }
+opcua: { endpoint: "off" }
+iec104: { bind: "127.0.0.1:2404" }
+"#;
+    let points = r#"
+points:
+  - { name: a, data_type: bool, iec104: { ioa: 7, asdu_type: m_sp_na_1 } }
+  - { name: b, data_type: bool, iec104: { ioa: 7, asdu_type: m_ps_na_1 } }
+"#;
+    let error = simulator::migrate::migrate_str(config, points).expect_err("must refuse");
+    assert!(
+        error.contains("ioa 7"),
+        "the collision must be named by IOA: {error}"
+    );
+}
+
+/// Auto-allocated IOAs (no explicit `ioa:`) cannot collide by construction, and
+/// distinct IOAs must migrate untouched — the check is narrow on purpose.
+#[test]
+fn migrate_still_accepts_disjoint_ioas_and_auto_allocation() {
+    let config = r#"
+update_ms: 200
+rest: { bind: "off" }
+modbus: { bind: "off" }
+opcua: { endpoint: "off" }
+iec104: { bind: "127.0.0.1:2404" }
+"#;
+    let points = r#"
+points:
+  - { name: a, data_type: bool, iec104: { ioa: 7 } }
+  - { name: b, data_type: f32, iec104: { ioa: 8 } }
+  - { name: auto1, data_type: bool, iec104: {} }
+  - { name: auto2, data_type: f32, iec104: {} }
+"#;
+    let yaml = simulator::migrate::migrate_str(config, points).expect("disjoint IOAs must migrate");
+    let dir = temp_dir("disjoint-ioa");
+    let path = dir.join("plant.yaml");
+    std::fs::write(&path, &yaml).unwrap();
+    let model = Model::load(&path).expect("the migrated plant must load");
+
+    // Guard for the rejection message: `migrate` mirrors the projections'
+    // inferred ASDU type so it can name what each point claims. That mirror is
+    // only honest if it tracks `iec104_map::default_ti`, so pin it here against
+    // the real projection rather than against the mirror itself.
+    let projection = model.iec104_map("iec104_main").expect("iec104 projection");
+
+    let ti_of = |name: &str| {
+        projection
+            .points
+            .iter()
+            .find(|point| point.variable == name)
+            .unwrap_or_else(|| panic!("{name} missing from the projection"))
+            .ti
+    };
+    assert_eq!(ti_of("a"), 1, "bool must default to M_SP_NA_1");
+    assert_eq!(ti_of("b"), 13, "f32 must default to M_ME_NC_1");
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The IOA pre-check is deliberately narrower than the loader. Out-of-range
+/// addresses belong to the loader, which bounds the 24-bit space
+/// (`iec104_map.rs:112`), and the pre-check must **not** duplicate that job by
+/// narrowing addresses into a smaller key: IOA `2^32 + 7` and IOA `7` are
+/// different numbers that would look identical once truncated to 32 bits. The
+/// check skips anything outside the address space and leaves both to `check`.
+#[test]
+fn migrate_leaves_out_of_range_ioas_to_the_loader() {
+    let config = r#"
+update_ms: 200
+rest: { bind: "off" }
+modbus: { bind: "off" }
+opcua: { endpoint: "off" }
+iec104: { bind: "127.0.0.1:2404" }
+"#;
+    // 4_294_967_303 == 2^32 + 7, i.e. the value that truncates onto ioa 7.
+    let points = r#"
+points:
+  - { name: a, data_type: bool, iec104: { ioa: 4294967303 } }
+  - { name: b, data_type: f32, iec104: { ioa: 7 } }
+"#;
+    let yaml = simulator::migrate::migrate_str(config, points)
+        .expect("migration does not range-check ioas; that is the loader's job");
+    // Both addresses must be copied out verbatim: the guard must neither reject
+    // the pair nor quietly drop one of them.
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let mut claimed: Vec<u64> = parsed["device_types"]
+        .as_mapping()
+        .expect("device_types")
+        .values()
+        .filter_map(|device_type| device_type["variables"][0]["bindings"]["iec104"]["ioa"].as_u64())
+        .collect();
+    claimed.sort_unstable();
+    assert_eq!(
+        claimed,
+        vec![7, 4_294_967_303],
+        "both IOAs must survive the rewrite"
+    );
+
+    let dir = temp_dir("big-ioa");
+    let path = dir.join("plant.yaml");
+    std::fs::write(&path, &yaml).unwrap();
+    let error = Model::load(&path).expect_err("the out-of-range ioa must be refused at load");
+    let message = error.to_string();
+    // The rejection must name the offending number (a range/type problem on
+    // point `a`), and must not be the pre-check talking about two points.
+    assert!(
+        message.contains("4294967303"),
+        "the loader must name the out-of-range ioa: {message}"
+    );
+    assert!(
+        !message.contains("at most one variable per") && !message.contains("duplicate"),
+        "this must be a range rejection, not an invented collision: {message}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

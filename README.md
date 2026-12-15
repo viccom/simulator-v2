@@ -2,7 +2,7 @@
 
 工业协议仿真器 v2：以**设备对象**而不是**扁平点表**为第一实体，用每台设备一份 Lua 脚本表达点位因果，并保持实时、轻量的定位。
 
-当前阶段：**M1–M5、M6-A 完成，M6-B 进行中（T6.4/T6.12/T6.13 done）**：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库；M5 final gate 与 M6-A（IEC104 链路监督 + 伪确认码、OPC UA 安全面 + 订阅）gate 均通过。已初始化本地 git（`main`，无 remote）。
+当前阶段：**M1–M5、M6-A 完成，M6-B 进行中（P1/P2 全清：T6.4/T6.12/T6.13/T6.2/T6.14 done）**：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库；M5 final gate 与 M6-A（IEC104 链路监督 + 伪确认码、OPC UA 安全面 + 订阅）gate 均通过。已初始化本地 git（`main`，无 remote）。
 
 - 架构设计：[docs/architecture.md](docs/architecture.md)
 - 配置参考：[docs/config-reference.md](docs/config-reference.md)
@@ -90,6 +90,11 @@ IEC104/101 IOA、PMU 通道引用、`interval_ms`、`source.script.expr → sour
 逐点保留；协议段的缺省端口按 v1 补齐（Modbus 502、104 2404、REST 8080）。
 无 source 的点按 v1 语义成为客户端可写（`owner: client`/`RW`）。
 随机源的值流不追求逐值一致（v1 用 thread_rng，v2 用种子流）。
+
+v1 允许两个 point 共用同一个 IEC101/104 IOA（只要 ASDU 类型不同），v2 的投影是「一个
+`(ca, ioa)` 只对应一个变量」（D82）。这类点表会让 `migrate` **在生成前失败**并点名冲突的两个
+point，而不是产出一份 `simulator check` 随即拒收的 plant；改法是把两点分到不同 IOA。
+扫描 v1 自带点表确认：没有任何生产配置用到该形态。
 
 ## 设备类型库
 

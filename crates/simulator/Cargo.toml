@@ -148,6 +148,11 @@ path = "tests/eip_e2e.rs"
 required-features = ["eip"]
 
 [[test]]
+name = "mapping_guardrails"
+path = "tests/mapping_guardrails.rs"
+required-features = ["s7", "eip", "melsec"]
+
+[[test]]
 name = "melsec_e2e"
 path = "tests/melsec_e2e.rs"
 required-features = ["melsec"]
@@ -156,6 +161,11 @@ required-features = ["melsec"]
 name = "fins_e2e"
 path = "tests/fins_e2e.rs"
 required-features = ["fins"]
+
+[[test]]
+name = "dlms_lifecycle"
+path = "tests/dlms_lifecycle.rs"
+required-features = ["dlms"]
 
 [[test]]
 name = "dlms_e2e"

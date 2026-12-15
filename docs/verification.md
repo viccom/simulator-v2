@@ -1338,3 +1338,86 @@ just gate-full                                    -> EXIT=0（74 个 ok 块，0 
 源码核对为不实（v1 `src/rest.rs` 8 条路由、零 metrics 命中），已改判 **v2 独有**；
 `architecture.md` §7.3 重写为 21 条路由 + 诚实边界（无资源侧指标、无鉴权），
 `README.md` 与 `config-reference.md` 的「13 条路由/尚未实现」同步更新。
+### T6.14 — 帧层/边界补测合集（M6-B）
+
+**已验证**（默认档，2026-12-15）：
+
+```
+$ cargo test -j 2 --workspace
+-> 216 passed / 0 failed，32 个 `test result: ok` 块
+```
+
+T6.14 新增 **24** 条用例（默认档 201 → 216 即 +15：`intervals` 7 + `modbus_e2e` 新增 3 +
+`migration` 新增 5；另 9 条在 full / modbus-rtu 档：`dlms_lifecycle` 2、`mapping_guardrails` 4、
+`melsec_e2e` 1、`fins_e2e` 1、`modbus_rtu_e2e` 1）。逐档实测：
+
+```
+$ cargo test -j 2 -p sim-core --test intervals                       -> 7 passed
+$ cargo test -j 2 -p simulator --test modbus_e2e                     -> 8 passed（默认档，原 5）
+$ cargo test -j 2 -p simulator --test migration                      -> 9 passed（原 4）
+$ cargo test -j 2 -p simulator --features modbus-rtu --test modbus_rtu_e2e   -> 3 passed（原 2）
+$ cargo test -j 2 -p simulator --features full --test dlms_lifecycle  -> 2 passed（新文件）
+$ cargo test -j 2 -p simulator --features full --test mapping_guardrails -> 4 passed（新文件）
+$ cargo test -j 2 -p simulator --features full --test melsec_e2e      -> 3 passed（原 2）
+$ cargo test -j 2 -p simulator --features full --test fins_e2e        -> 3 passed（原 2）
+```
+
+新测试目标全部登记进 `just m6b-e2e`（`intervals`、`dlms_lifecycle`、`mapping_guardrails`，recipe 由 6 套增至 9 套）；
+Modbus / MELSEC / FINS 的用例搭已有的 `m3-e2e` / `m5-e2e`，不重复列。
+
+**AARQ 前的实测字节**（`--nocapture`，非推断）：
+
+```
+PROBE read:  reply [00, 01, 00, 01, 00, 10, 00, 03, d8, 01, 01]
+PROBE write: reply [00, 01, 00, 01, 00, 10, 00, 03, d8, 01, 01]
+```
+
+`d8` = ExceptionResponse，`(01, 01)` = state-error *service-not-allowed* + service-error
+*operation-not-possible*——与 v1 断言的 `operation-not-possible` 同义。**判别性**由对照证明：
+把探针的 APDU tag 换成未知值后服务器回 `d8 02 02`（service-unknown），断言随即变红，
+所以「拿到任何异常」不可能蒙过这条用例。
+
+**migrate 的用户可见破坏与修复**（D82，先复现再修）：
+
+```
+# 修复前：migrate 成功，产物却过不了自己的校验
+$ simulator migrate /tmp/mig101/v1.yaml /tmp/mig101/points.yaml --out v2.yaml   -> ok
+$ simulator check v2.yaml
+  error: /devices/word_at_10/variables/word_at_10: duplicate iec101 ioa
+
+# 修复后：生成前失败，且不留半成品
+$ cargo run --bin simulator -- migrate /tmp/mig101/v1.yaml /tmp/mig101/points.yaml --out /tmp/mig101/v2b.yaml
+error: migrate: v2 maps at most one variable per (iec101 ca=1, ioa): point "bit_at_10" (m_sp_na_1)
+and point "word_at_10" (m_me_nc_1) both claim iec101 ioa 10; v1 allows one IOA per ASDU type,
+v2 does not. Give the two points different iec101 IOAs before migrating.
+$ echo $?   -> 1        # 且 v2b.yaml 不存在（未写半成品）
+```
+
+扫描 v1 全部生产点表确认影响面：`configs/{points-100,config-100,iot-demo-config,iot-demo-points}.yaml`
+里 101/104 的 IOA **全部唯一**（同 ioa 不同 ti = 0 例），因此该拒绝不会挡住任何真实迁移。
+
+**覆盖表改判的证据来源**——本轮有 5 行的原判定是错的（能力早已断言，只是登记在单测里），
+每条都重新读了源码位置而非沿用旧结论：
+
+| 更正 | 实际断言位置 |
+|---|---|
+| §6 101 未知 FC → FC=15 | `iec101/session.rs:803-806`（M5 起，`376ffad`） |
+| §7 PMU STAT=0 | `pmu_e2e.rs:343`，对窗口内**每帧**断言 + `:360-368` 断言触发帧**恰好 1** |
+| §7 PMU SOC/FRACSEC 递增 | `pmu_e2e.rs:350-357`（25 fps → 严格 40 000 µs）与 `:427`（100 fps → 严格 10 000 µs） |
+| §7 PMU 帧间变化率 / fps 生效 | 同一处：间隔不是墙钟计时，而是从帧内 `SOC/FRACSEC` 算出的**逐帧等值**断言（`:415-420` 另有 600 ms 窗口帧数 ≥ 40） |
+| §10 MELSEC 畸形/半帧隔离 | `melsec_e2e.rs:256-272` |
+
+**修掉的文档/注释谎言（不是代码缺陷）**：`dlms/store.rs`、`dlms/config.rs` 的文件头仍写着 v1 的
+「曾见过类型则读 typed zero」，而 v2 的 store **没有**那份 `last_types` 缓存；`dlms/mod.rs` 里还残留
+v1 的 `SharedPoints` 措辞。三处已按实测行为改写，行为本身不变（裁决 D83）。
+
+**变异验证**：21 项（20 项使红 + 1 项等价变异存活并已证明等价），逐项台账见 `implementation-plan.md` §11.5.4。含 S7/MELSEC/EIP 三处 `bind` 校验被忽略时各自单独变红、extent 不缩时
+输出正是静默零值泄漏 `Ok([0])` / `(0,0)`、DLMS 猜类型时回 `DoubleLongUnsigned(0)`），
+1 项**等价变异存活并已证明等价**（缺省 `interval_ms` 改成常量 10：`tick_ms` 亦被校验在
+`10..=60000`，`ceil(10/tick)*tick == tick` 恒成立），1 项**判别性对照**（AARQ 前探针换未知 tag
+→ 断言红）。`guardrails` 另附**正对照** `well_formed_tables_still_bind`，确保三例拒绝不是因为
+夹具本身加载失败而蒙对。
+
+**诚实边界**：pty 不承载串口校验位（8E1 只证能开/能宣告/能往返）；RTU 的 3.5 字符间隔维持 D58 的
+定长探测；PmuSim 互操作仍 SKIP；`modbus_map.rs:195` 的 binding 级 bool 校验经单射性证明**不可达**，
+未为它写永不为真的断言；SSE `?interval_ms=` 周期参数 v2 无（已核对本环境无消费者，记为已声明缺口）。

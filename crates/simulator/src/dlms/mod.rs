@@ -4,7 +4,7 @@
 //!
 //! The protocol engine is `dlms-cosem-kit` (MIT OR Apache-2.0); this
 //! module owns the tokio listener, the COSEM object mapping onto
-//! `SharedPoints`, and the security configuration. See
+//! the model variables, and the security configuration. See
 //! `docs/protocol-coverage.md` for the supported service/class matrix.
 //!
 //! Deliberately out of scope in this POC: HDLC/P1 transports, short-name

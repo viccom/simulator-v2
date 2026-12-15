@@ -26,6 +26,22 @@ fn temp_dir(name: &str) -> PathBuf {
 
 use std::fs;
 
+fn tcp_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("pick a tcp port")
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn udp_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .expect("pick a udp port")
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
 fn write_project(dir: &Path, udp: u16, tcp: u16, word_order: &str) -> PathBuf {
     let path = dir.join("plant.yaml");
     fs::write(
@@ -401,6 +417,155 @@ async fn fins_high_low_word_order_reverses_32bit_values() {
         .write(MemoryArea::DM, 210, &[0x4000, 0x0000])
         .expect("write DM210 raw words");
     wait_value(&sim.state(), "dm_fset", Value::Float(2.0)).await;
+
+    slave.stop().expect("stop fins");
+    sim.stop();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The bench project with one removable far DM mapping (`dm_far` at DM 300).
+/// Ports are explicit rather than `:0` because FINS reports the *configured*
+/// bind, and `rebuild` re-listens: reusing one port across the handover is the
+/// address-reuse race already documented for the PMU face.
+fn project_text(udp: u16, tcp: u16, with_far: bool) -> String {
+    let far_variable = if with_far {
+        "      - { id: dm_far, type: u16, kind: measurement, access: R, owner: source, default: 5150,\n\
+         \x20         source: { constant: { value: 5150 } } }"
+    } else {
+        ""
+    };
+    let far_mapping = if with_far {
+        "        - { point: dev1.dm_far, area: DM, address: 300, type: u16 }"
+    } else {
+        ""
+    };
+    format!(
+        r#"
+version: 1
+plant: {{ id: fins-bench }}
+simulation: {{ tick_ms: 20, clock: virtual, epoch_ms: 0 }}
+rest: {{ enabled: false }}
+device_types:
+  bench:
+    variables:
+      - {{ id: dm_u16, type: u16, kind: measurement, access: R, owner: source, default: 4660,
+          source: {{ constant: {{ value: 4660 }} }} }}
+{far_variable}
+      - {{ id: cio_cmd, type: bool, kind: control, access: RW, owner: client, default: false }}
+devices:
+  - {{ id: dev1, type: bench }}
+drivers:
+  fins1:
+    protocol: fins
+    bind: "127.0.0.1:{udp}"
+    devices: [dev1]
+    options:
+      tcp_bind: "127.0.0.1:{tcp}"
+      node: 1
+      word_order: low_high
+      mappings:
+        - {{ point: dev1.dm_u16, area: DM, address: 100, type: u16 }}
+{far_mapping}
+        - {{ point: dev1.cio_cmd, area: CIO, address: 1, bit: 3, type: bool }}
+"#
+    )
+}
+
+/// T6.14: the FINS image is a projection too, so a rebuild must re-derive each
+/// area extent from the new mapping table. Dropping DM 300 while DM stays
+/// mapped is the case where a stale extent would leak: the address would answer
+/// `[0]` instead of the standard 11:03 (first element outside the extent), and a
+/// client could not tell "this node has no DM300" from "DM300 is genuinely zero".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fins_rebuild_removes_points_and_shrinks_the_area_extent() {
+    let dir = temp_dir("rebuild");
+
+    let udp1 = udp_port();
+    let tcp1 = tcp_port();
+    let path = dir.join("rev1.yaml");
+    fs::write(&path, project_text(udp1, tcp1, true)).unwrap();
+    let model = Arc::new(Model::load(&path).expect("load rev 1"));
+    let mut sim = SimulationHandle::new(model.clone()).expect("sim");
+    let mut slave = FinsServer::bind(&model, "fins1").expect("bind fins");
+    slave
+        .start(DriverCtx { state: sim.state() })
+        .expect("start fins");
+    let before = slave.status().points;
+    assert!(
+        slave
+            .status()
+            .bind
+            .as_deref()
+            .is_some_and(|bind| bind.contains("tcp=")),
+        "status must name both sockets: {:?}",
+        slave.status().bind
+    );
+
+    let mut tcp = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], tcp1))).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(tcp_read_dm(&mut tcp, 100, 0x41), 4660);
+    assert_eq!(tcp_read_dm(&mut tcp, 300, 0x42), 5150);
+    drop(tcp);
+
+    // Rev 2: DM 300 is gone; DM itself is still mapped.
+    let udp2 = udp_port();
+    let tcp2 = tcp_port();
+    let candidate_path = dir.join("rev2.yaml");
+    fs::write(&candidate_path, project_text(udp2, tcp2, false)).unwrap();
+    let mut candidate = Model::load(&candidate_path).expect("load rev 2");
+    candidate.model_version = 2;
+    slave
+        .rebuild(&candidate, sim.state())
+        .expect("rebuild fins projection");
+
+    assert_eq!(slave.status().model_version, 2);
+    assert_eq!(
+        slave.status().state,
+        simulator::driver::DriverState::Running,
+        "the rebuilt face must be serving"
+    );
+    assert!(
+        slave.status().points < before,
+        "the rebuilt table must map fewer points: {} -> {}",
+        before,
+        slave.status().points
+    );
+
+    let mut tcp = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], tcp2))).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    // Outside the new extent: the standard address error, not a zero.
+    assert_eq!(
+        fins_error(
+            &mut tcp,
+            0x01,
+            0x01,
+            0x50,
+            &[0x82, 0x01, 0x2C, 0x00, 0x00, 0x01]
+        ),
+        (0x11, 0x03),
+        "DM300 must be refused once its mapping is gone"
+    );
+    // Inside it: the surviving DM word still projects the model.
+    assert_eq!(tcp_read_dm(&mut tcp, 100, 0x51), 4660);
+
+    // The UDP face follows the same table: a fresh client still reads DM100 and
+    // the surviving CIO bit write still reaches the model.
+    let client = Client::new(ClientConfig::new(Ipv4Addr::LOCALHOST, 1, 1).with_port(udp2))
+        .expect("fins udp client");
+    assert_eq!(
+        client.read(MemoryArea::DM, 100, 1).unwrap(),
+        [4660],
+        "the UDP face must serve the surviving DM word"
+    );
+    client
+        .write_bit(MemoryArea::CIO, 1, 3, true)
+        .expect("CIO1 bit 3 write");
+    wait_value(&sim.state(), "cio_cmd", Value::Bool(true)).await;
+    // And DM300 is refused over UDP as well.
+    assert!(
+        client.read(MemoryArea::DM, 300, 1).is_err(),
+        "the UDP face must refuse the removed address too"
+    );
 
     slave.stop().expect("stop fins");
     sim.stop();

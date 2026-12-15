@@ -224,6 +224,13 @@ DataValue {
 3. **执行脚本**：调用 `on_tick(ctx, dt)`；脚本只能读冻结快照，写集合先缓冲。
 4. **原子提交**：把脚本写集合与源结果合并后一次性提交。`script_override` 覆盖同拍的 source 值；脚本未显式设置 quality 时继承该变量上一拍的 quality，source 写入默认 `Good`；`script_writable` 允许脚本回写 `owner: client` 变量。
 
+**混拍设备的首拍相位**（T6.14 实测，`intervals.rs` 已钉住）：共享环路周期取各设备 `tick_ms` 的 gcd，
+但 `Scheduler` 从 t=0 起算「设备何时到期」，而 `SourceRuntime` 从**它第一次真正被调用**的时刻起算
+`interval_ms`。当环路周期细于某个设备的 tick 时，这两个网格差一拍，于是该设备的**第一个**源间隔会被拉长
+一个环路步（例：10 ms 环路 + 100 ms 设备 ⇒ 第二次刷新落在 190 ms 而非 100 ms），此后逐拍精确。
+值本身永不会错，只是启动时最多晚一个设备 tick；单设备植物看不到此现象（环路周期 == 设备 tick）。
+改这一行为属于调度语义变更，不在测试收尾任务里顺手做。
+
 客户端写在 tick 之间立即写入模型（读回立刻可见），脚本在下一个 tick 看到。`on_write` 在写路径上同步执行，返回 `true/false` 决定协议正/负确认；它更新 `ctx.state`，接受的值由宿主写入模型，不直接改变 tick 快照。`on_init` 的 `ctx:set` 在首拍前提交；`on_start/on_stop` 不写模型，只做生命周期副作用。
 
 默认单线程执行，保证确定性。未来若按设备分片并行，跨设备读取语义必须重新定义；v2.0 不做。
@@ -499,7 +506,9 @@ bindings:
 - `GET /api/v1/model`：设备、变量、绑定、驱动。
 - `GET /api/v1/values`；`GET /api/v1/values/{device}/{variable}`；
   `PUT /api/v1/values/{device}/{variable}`（写走统一 WriteSource + ack）。
-- `GET /api/v1/values/stream`（SSE）。
+- `GET /api/v1/values/stream`（SSE）：帧周期**固定 200 ms**（`rest.rs:317`），无客户端可调周期参数。
+  v1 有 `?interval_ms=`（clamp 200..=10000、缺省 1000）；v2 不做，因为本环境无消费者且 v2 有意不做
+  内嵌 dashboard（D62）——已登记为产品面缺口，见 coverage-matrix §14。
 - `POST /api/v1/config/reload`；`GET /api/v1/config/status`。
 - `GET /api/v1/events/stream`（SSE：driver started/stopped/failed、config applied/rejected）。
 

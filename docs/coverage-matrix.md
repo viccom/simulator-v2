@@ -41,26 +41,27 @@
 
 | 协议 / 面 | 判定 | 未闭环项 |
 |---|---|---|
-| Modbus TCP | 接近覆盖 | 帧层边界、qty=0 偏离、coil 类型校验未测（地址空间反而**宽于** v1） |
-| Modbus RTU | 接近覆盖 | 8E1 实际流量未测（参数校验有） |
+| Modbus TCP | **覆盖（M6-B / T6.14 后）** | 无（qty=0 与 v1 的偏离已锁为有意行为；地址空间反而**宽于** v1） |
+| Modbus RTU | **覆盖（M6-B / T6.14 后）** | 仅剩环境限制：pty 不承载校验位（8E1 只证能开/能宣告/能往返），3.5 字符间隔真机待验 |
 | IEC 60870-5-104 | **接近覆盖（M6-A/M6-B 后）** | 时标类型（TI 30–40）与 101 的 SQ 未做；链路监督、伪确认码、bytes 投影与 SQ 打包已覆盖（T6.3/T6.15/T6.4） |
-| IEC 60870-5-101 | 接近覆盖 | 未知 FC 未测 |
-| PMU (GB/T 26865.2) | 接近覆盖 | SOC/FRACSEC 递增未测；PmuSim 互操作 SKIP |
-| S7comm | **覆盖（M6-B / T6.12 后）** | 类型/length/多 Item/连接数/空闲超时/并发/流水线/畸形帧均有 e2e；T/C 与跨 PDU 分片经 D79/D80 裁决关闭；顺带修 `cpu_state` 不上报的缺陷 |
-| EtherNet/IP | **覆盖（M6-B / T6.13 后）** | 11 种 CIP 类型 round-trip、run/idle 两态、空表 rebuild（= 删点极限）均有 e2e；重复 tag 拒绝已有单测（e2e 侧归 T6.14） |
-| MELSEC MC | 接近覆盖 | 畸形/半帧隔离、运行时增删点无 e2e（重叠校验已有单测） |
-| Omron FINS | 覆盖最好 | 仅剩运行时增删点无该协议 e2e |
-| DLMS/COSEM | 接近覆盖 | AARQ 前请求无门控断言、删除点 typed zero 未测 |
+| IEC 60870-5-101 | **覆盖（M6-B / T6.14 后）** | 仅剩环境限制：物理串口环回不存在（pty 已实跑）。「同 IOA 不同 TI」不再是缺口而是**模型不容纳**（D82） |
+| PMU (GB/T 26865.2) | **覆盖（M6-B / T6.14 后）** | 仅剩 PmuSim 第三方主站互操作 SKIP（本机无该工具） |
+| S7comm | **覆盖（M6-B / T6.12+T6.14 后）** | 无（T/C 与跨 PDU 分片经 D79/D80 裁决关闭；重叠映射的启动拒绝已断言到 `bind`） |
+| EtherNet/IP | **覆盖（M6-B / T6.13+T6.14 后）** | 无（编码方向 model→tag 由 `eip_e2e` 覆盖，`eip_types` 未覆盖，见 §11.3 的诚实说明） |
+| MELSEC MC | **覆盖（M6-B / T6.14 后）** | 无 |
+| Omron FINS | **覆盖（M6-B / T6.14 后）** | 无 |
+| DLMS/COSEM | **覆盖（M6-B / T6.14 后）** | 无（AARQ 前门控已实测断言；删点读 `Null` 与 v1 typed zero 的差异经 D83 裁决） |
 | OPC UA | **接近覆盖（M6-A 后）** | 安全策略/证书/用户账号已实现并有 e2e；subscription 已证实工作（T6.11/T6.11a） |
-| REST / SSE | **覆盖（M6-B / T6.2 后）** | `/metrics`、实例生命周期、devices 端点均有 e2e（v2 独有，v1 无这些端点）；缺资源侧指标（CPU/RSS/fd）与 REST 鉴权（后者是 §2.2 非目标） |
+| REST / SSE | **覆盖（M6-B / T6.2+T6.14 后）** | 缺资源侧指标（CPU/RSS/fd）、REST 鉴权（§2.2 非目标）、以及 v1 的 SSE `?interval_ms=` 周期查询参数（v2 固定 200 ms，已裁决不做，见 §14） |
 | Web 控制台 / 日志流 | **不适用** | v1 有内嵌 dashboard 与日志 tail；v2 有意不做（D62、§15.2） |
 
-**优先级判断**：在新定位下，T6.3 / T6.4（IEC104 链路监督与类型）和
-新提的 T6.11（OPC UA 安全面：策略/证书/账号）是**协议正确性缺口**，
-排在其余 M6 项之前；S7/EIP 的「部分」是**测试债**（实现已在），补测便宜、收益直接。
+**优先级判断（M6-B 收口后）**：本表已无「实现缺口」类判定；剩余项只有**环境限制**（串口校验位、
+PmuSim、物理 t3.5）与**已裁决不做的产品面**（SSE 周期参数、Web dashboard、鉴权）。因此 M6-B 只剩
+T6.9（M5 协议面的可跑示例，P3）。
 
-**2026-12-16 M6-A 更新**：T6.3、T6.11、T6.11a 与 T6.15（新增，见 §5）已实现并出证据，
-对应行改判如下；剩余缺口主要是 T6.4（104 非数值类型 / SQ 打包）与 §8/§9 的测试债。
+**2026-12-16 M6-A 更新（历史条目）**：T6.3、T6.11、T6.11a 与 T6.15（新增，见 §5）已实现并出证据，
+对应行改判如下；当时的剩余缺口是 T6.4（104 非数值类型 / SQ 打包）与 §8/§9 的测试债——
+这两项随后在 M6-B 关闭（T6.4→D78、T6.12→D79/D80、T6.13），当前判定以上方表格为准。
 
 ## 3. Modbus TCP
 
@@ -78,9 +79,9 @@ v1 证据：`../simulator/tests/integration_modbus_full.rs`、`integration_modbu
 | 异常 0x02 / 0x04（越界、只读写） | 有（0x01/0x03/0x02） | `modbus_maps_unknown_address_and_rejected_write_to_exceptions` | 覆盖 |
 | 连接数上限 | 有 | `modbus_connection_limit_closes_extra_connections` | 覆盖 |
 | rebuild 换投影 | 无 | `modbus_rebuild_replaces_projection_and_reports_new_model_version` | 覆盖（v2 独有） |
-| TCP 半帧重组 / 流水线双响应 / 无脏字节 | `integration_framing.rs` | **实现有**：`driver_modbus.rs:297` `probe_frame` 按 MBAP length 判断不足即等待；测试无 | 部分 |
-| qty=0 边界行为锁定（FC03 返空、FC16 echo 两个 rmodbus 偏离） | v1 显式钉死 | 实现分支在（`driver_modbus.rs:373,412,504`），测试无 | 部分 |
-| 启动拒绝「数值型点位挂 coil/discrete」 | 有（v1 `config.rs:1297` + 单测 `numeric_coil_or_discrete_rejected`） | **实现有**：`modbus_map.rs:172`（变量级）与 `:195`（binding 级）两道校验；**全仓无断言这两条消息的测试** | 部分 → T6.14 |
+| TCP 半帧重组 / 流水线双响应 / 无脏字节 | `integration_framing.rs` | **已断言**（T6.14）：`modbus_tcp_reassembles_split_frames_and_answers_pipelined_pairs` — 半帧期间**静默**（`silent()` 探针，证明不是靠超时兜底），补齐后只答一次；两请求粘包 → 恰好两条应答且 txn id 各自配对；只发 MBAP 前缀后静默（旧实现会以 `length=0` 误判帧完整并回异常码，即脏字节）；同一连接随后仍正常服务 | 覆盖（T6.14） |
+| qty=0 边界行为锁定（FC03 返空、FC16 echo 两个 rmodbus 偏离） | v1 显式钉死 | **已断言**（T6.14）：`modbus_tcp_refuses_zero_quantity_on_every_bulk_function` — FC01/02/03/04 与 FC15/16 的 qty=0 一律异常码 0x03，连接继续服务。v1/rmodbus 对读返空响应、对写回显请求；该偏离被**有意改掉并钉住**（变异：还原 rmodbus 行为 → 断言红，输出正是 v1 的 `[01, 03, 00]` 空数据帧） | 覆盖（T6.14，含行为偏离裁决） |
+| 启动拒绝「数值型点位挂 coil/discrete」 | 有（v1 `config.rs:1297` + 单测 `numeric_coil_or_discrete_rejected`） | **已断言**（T6.14）：`modbus_refuses_numeric_variables_on_bit_address_spaces` — coil 与 discrete_input 两种 kind 下 `u16` 变量都在 `Model::load` 被拒（消息 `variables must be bool`），同址 bool 变量则正常加载并计入点数。变异：关掉该分支 → 用例红。**注**：`modbus_map.rs:195` 的 binding 级第二道校验经证明**不可达**——`ModbusDataType` 到模型类型是单射，`:180` 的相等性检查与 `:172` 的变量级检查已覆盖同一情形，因此无测试可断言它（不是缺测，是冗余分支） | 覆盖（T6.14） |
 | 地址上界 | v1 自限 `0..=9999`（v1 `config.rs:1332`，是它自己的 storage bank 大小） | v2 校验到**完整 16 位 Modbus 地址空间** `0..=65535`（`modbus_map.rs:205,224`）→ **覆盖面比 v1 更大**，v1 的 9999 限制不是 Modbus 规范限制，不进基线（D66） | 不适用（v2 超出） |
 
 ## 4. Modbus RTU
@@ -96,7 +97,7 @@ v1 证据：`../simulator/tests/integration_rtu.rs`。v2 证据：`modbus_rtu_e2
 | 串口参数校验（check 阶段拒绝非法值） | 无 | schema + check 有（baud 白名单、data/stop/parity 域） | 覆盖（v2 独有） |
 | TCP 面 + RTU 面同设备共存、跨面可见 | 无 | 有断言（D56/D57 重叠规则修正） | 覆盖（v2 独有） |
 | stop 释放串口可 restart | 无 | `rtu_face_joins_the_driver_manager_and_requires_restart` | 覆盖 |
-| **8E1 偶校验实际流量复放**（第二阶段带 sine/输入读/写读回） | 有 | 参数能配、check 通过；**e2e 只用 8N1** | 部分 |
+| **8E1 偶校验实际流量复放**（第二阶段带 sine/输入读/写读回） | 有 | **已断言**（T6.14）：`modbus_rtu_serves_traffic_over_an_8e1_frame` — 夹具参数化后按 `9600 8E1` 开面，status 行回显校验位，FC3/FC4 的**字节级应答与 8N1 完全一致**（钉死帧），FC6 写入到达模型（setpoint=42）。诚实边界同 v1：`socat` pty 不承载校验位，故本例证明的是「8E1 能打开、能对外宣告、能按同一帧格式往返」，不是偶校验位在线路上的真实增删；真机 com0com 结论同 v1 未变 | 覆盖（T6.14，环境受限部分已声明） |
 | 3.5 字符间隔（t3.5）帧界定 | 有 | pty 上不可验证，改定长探测 + 读超时（D58） | 缺口（环境限制，真机待验） |
 
 ## 5. IEC 60870-5-104
@@ -152,8 +153,8 @@ v1 证据：`integration_iec101.rs`。v2 证据：`iec101_e2e.rs`（socat pty �
 | 控制方向执行 + 负确认（COT=0x47） | 有 | 有断言 | 覆盖 |
 | foreign address 静默 / foreign-CA 负确认 | 有 | 有断言（`iec101_e2e.rs:454,470`） | 覆盖 |
 | 坏帧丢弃 | 有 | 有断言 | 覆盖 |
-| **未知 FC → FC=15 应答** | 有 | **实现有**：`session.rs:308` `_ => FC_RESP_NOT_IMPL`；测试无 | 部分 |
-| 同 IOA 不同 TI 不重复发送 | 有 | 去重键含 TI（`pending_selects: (u32, u8)` 同形态），无该场景断言 | 部分 |
+| **未知 FC → FC=15 应答** | 有 | **已有断言**（T6.14 核对时更正本表）：`iec101/session.rs` 的 `session_rejects_unsupported_function_codes` 断 `session.rs:803-806`，用 `PRM|6` 收到 `Frame::Fixed { c: FC_RESP_NOT_IMPL }`。本行原写「测试无」是**漏判**——该断言自 M5（`376ffad`）就在，只是登记在单测而非 e2e 文件里 | 覆盖 |
+| 同 IOA 不同 TI 不重复发送 | 有（`iec101_same_ioa_different_ti_cache_e2e`，且仅在有 COM 串口对时跑） | **v2 在加载期就拒绝这种点表**：投影键是 `(ca, ioa)`（`iec101_map.rs:235`、`iec104_map.rs:139`），一个 IOA 只能是一个对象。因此不存在「同 IOA 不同 TI 重复发送」这条运行时行为可测；v1 的该场景本身在有串口对的机器之外一律 SKIP。裁决与理由见 **D82**，`migrate` 侧的早失败由 `migration.rs` 4 例钉住 | 不适用（D82：模型不容纳该形态） |
 | 非平衡从站不做 t1/t2/t3（master 职责） | v1 明示 | 与 v1 同语义（照搬，不自己发明） | 不适用 |
 
 ## 7. PMU（GB/T 26865.2）
@@ -171,9 +172,9 @@ v1 证据：`integration_pmu.rs`、`integration_pmu_interop.rs`。v2 证据：`p
 | 两步 CFG-2 速率下载 + PERIOD-0 NACK | 有 | 有断言 | 覆盖 |
 | 占位地址 CFG 查询应答 | 有 | 有断言 | 覆盖 |
 | 管理+数据双管道 | 有 | 有断言（`status().bind` 报告两路地址） | 覆盖 |
-| **SOC/FRACSEC 递增** | 有 | **实现有**：codec 填时间戳；e2e 未断言跨帧递增 | 部分 |
-| **STAT=0 明确断言** | 有 | 常量 `STAT_TRIGGER` 在测试中用于触发位，无「无触发时 STAT=0」断言 | 部分 |
-| 帧间变化率 / fps 生效（100fps 10ms 步进） | 有 | fps 与 PERIOD 下载有断言；逐毫秒间隔未测 | 部分 |
+| **SOC/FRACSEC 递增** | 有 | **已有断言**（T6.14 核对时更正本表）：`pmu_e2e.rs:350-358` 取每帧 `SOC`(偏移 12) 与 `FRACSEC`(16)，断言 `soc > 0` 并把 `soc*1e6 + fracsec` 组装成微秒，对**每一帧**断言严格增量：初建 25 fps 面为 40 000 µs（`:355`），速率下载后回到 100 fps 面为 10 000 µs（`:427`）——两处都是等值断言，不是范围 | 覆盖 |
+| **STAT=0 明确断言** | 有 | **已有断言**（T6.14 核对时更正本表）：`pmu_e2e.rs:343` 对采集窗口内**每一帧**断言 `u16_at(f, 20) == 0`（STAT clean），随后 `:360-368` 在触发后的另一批帧里统计带 `0x0800` 的帧数并断言**恰好 1**（one-shot 语义：不清零就会一直带位） | 覆盖 |
+| 帧间变化率 / fps 生效（100fps 10ms 步进） | 有 | **已有断言**（T6.14 核对时更正本表，同上两行的同一个漏判）：`pmu_e2e.rs:427` 对速率下载后 100 fps 流的**每一帧**断言 `SOC/FRACSEC` 增量**恰好 10 000 µs**（初建 25 fps 档在 `:355` 断言恰好 40 000 µs），且 `:415-420` 同时断言 600 ms 窗口内帧数 ≥ 40。「逐毫秒间隔未测」不成立——间隔不是靠墙钟计时，而是从帧内时标算出的等值断言 | 覆盖 |
 | **PmuSim 第三方主站互操作** | env-gated | `SIM_PMUSIM_DIR` 未设置、PmuSim 不在工作区 | **SKIP**（自构帧 e2e 已实跑，不影响自证正确性） |
 
 ## 8. S7comm
@@ -198,7 +199,7 @@ v1 证据：`integration_s7.rs`。v2 证据：`s7_e2e.rs`（snap7-client，vendo
 | **`idle_timeout_s` 关静默连接** | 有 | **已断言**：`s7_lifecycle::a_silent_connection_is_closed_on_the_idle_timeout`（`idle_timeout_s: 1`）— 握手后静默的连接被关，之后新客户端仍能读到模型值（服务器没被拖死） | 覆盖（T6.12） |
 | 两并发客户端 / 流水线双请求 | 有 | **已断言**：`two_clients_read_the_same_truth_at_once`（A 写 → 模型 → B 读到同值）与 `pipelined_requests_are_answered_in_order`（两个**不同**请求在收到任何应答前发出，应答按 pdu_ref 3/4 配对且载荷各自正确） | 覆盖（T6.12） |
 | 畸形 / 半 TPKT 隔离 | 有 | **已断言**：`malformed_frames_are_refused_without_harming_the_neighbour` — 半 TPKT（声明 0xFF 只发 4 字节）只杀自己；S7 magic 非 0x32 被就地拒绝（error_class/code = 0x81/0x04）且同一连接随后仍能正常读；已建立的客户端与新连接都不受影响 | 覆盖（T6.12） |
-| 重叠映射拒绝启动 | 有 | **两层都已测**：驱动间重叠 `m1.rs:205` `model_rejects_driver_overlap_and_off`、按面分组 `m1.rs:250`；DB 区间重叠 + 错位 + duplicate 由 `s7/config.rs:268,296` 单测覆盖。仅缺**该协议 e2e**（真起 server 后验端口不监听） | 覆盖（补 e2e → T6.14） |
+| 重叠映射拒绝启动 | 有 | **已断言到入口**（T6.14）：`mapping_guardrails::s7_bind_refuses_overlapping_and_duplicate_mappings` 经 `S7Server::bind`（部署实际调用的入口）覆盖 DB 字节重叠与 M 位重叠，并断言错误消息点名规则。形态与原计划不同、且更强：校验发生在 `bind`，因此**根本不会走到 listen**，无需再去验「端口不监听」——失败即证明没有任何 socket 被打开（这也正是 D31 让 `simulator check` 不碰端口的机制）。原单测 `s7/config.rs:268,296` 仍在，变异（忽略 `server.rs:112` 的校验结果）验证会红 | 覆盖（T6.14） |
 | PLC RUN/STOP 状态影响 SZL（0x29/0x28） | 有 | **已断言 + 修掉真实缺陷**：`cpu_state` 自 M5 起被解析后丢弃（`let _ = cpu_state;`），无论怎么配都只报 store 默认的 STOP。现在写进 store，`the_cpu_state_option_reaches_the_plc_status` 两臂都断言，`plc_control_commands_move_the_reported_cpu_state` 断言 0x29/0x28 跨连接改变上报状态 | 覆盖（T6.12） |
 
 **T6.12 已清（M6-B）**：本表 S7 的"部分"条目全部补上 e2e 断言，唯一动实现的地方是修 `cpu_state` 被丢弃的缺陷。
@@ -224,7 +225,7 @@ v1 证据：`integration_eip.rs`。v2 证据：`eip_e2e.rs`。
 | 第二显式客户端 | 有 | 有断言（`client2.read_tag("Temp")`） | 覆盖 |
 | **运行时表替换出现在 tag + input assembly** | 有 | **已断言（更强形态）**：`eip_rebuild` 把映射表换成空后，tag 面对旧 tag 名返回错误（不再有实例可解析），assembly 面由 `clear_input_assemblies` 清零 —— 投影语义由 rebuild 整体保证，与 104/S7 的既有形态一致 | 覆盖（T6.13） |
 | **删除点清零 tag 与 input-assembly 字节** | 有 | **已断言**：同 `eip_rebuild`（空表 = 全部点删除的极限情形；单点删除同路径：映射里没有该点即按 missing 走清零分支，`sync_tags` 对缺失点显式写 0） | 覆盖（T6.13） |
-| **重复 tag 映射拒绝启动** | 有 | **实现 + 单测都有**：`eip/config.rs:207` `overlaps`，`eip/image.rs:446` `mappings_validator_catches_overlap_and_bad_assembly`（断言重叠被拒）。缺 e2e 侧的启动拒绝 | 覆盖（补 e2e 归 T6.14） |
+| **重复 tag 映射拒绝启动** | 有 | **已断言到入口**（T6.14）：`mapping_guardrails::eip_bind_refuses_duplicate_tags_and_overlapping_assemblies` 经 `EipServer::bind`（部署实际调用的入口，`DriverManager`/`simulator check` 都走它）覆盖三种形态——重复 tag 名、一点两 tag、assembly 内同偏移重叠，各自断言错误消息关键词。变异：把 `server.rs:128` 的校验结果改为忽略 → 该用例红。单测 `eip/image.rs:446` 仍在 | 覆盖（T6.14） |
 
 ## 10. MELSEC MC（3E/4E）
 
@@ -238,9 +239,9 @@ v1 证据：`integration_melsec.rs`。v2 证据：`melsec_e2e.rs`。
 | 写 D / M 经 REST | 有 | 有断言 | 覆盖 |
 | 错误码（out-of-range / unknown-command / short-write） | 有（裸 3E 帧） | 有断言（走 `plc-comm-slmp` 客户端） | 覆盖 |
 | **`word_order: high_low`** | 有 | `melsec_high_low_word_order_reverses_32bit_values`（T5.12 本轮补，读写双向 + 裸字） | 覆盖 |
-| 运行时建点 / 删除清零且邻位存活 | 有 | `rebuild` 换投影**已在 Modbus / OPC UA / IEC104 三面 e2e 验证**（`modbus_e2e.rs:282`、`opcua_e2e.rs:315`、`iec104_e2e.rs:482`，后者还断言旧 IOA 不残留）；**MELSEC 本面无** | 部分（机制已证，缺本面 e2e） |
-| **畸形 / 半帧不影响已建立客户端** | 有 | 无断言 | 部分 |
-| **重复映射拒绝启动** | 有 | **配置层 + 协议层都已测**：`m1.rs:205`（驱动间重叠）、`melsec/server.rs:656` `mappings_validator_catches_overlap_and_misplacement`（D/W 重叠 + 位/词错配）。缺本面 e2e | 覆盖（补 e2e → T6.14） |
+| 运行时建点 / 删除清零且邻位存活 | 有 | **本面已断言**（T6.14）：`melsec_rebuild_removes_points_and_shrinks_the_device_extent` — 撤掉 D300（D 区仍留 D100/D101，故是**真实缩界** 301→101 而非整区消失），断言新监听器对 D300 **拒绝**而不是回 `[0]`、邻位 D100/D101 与 W/M 照常投影、写 M30 仍回到模型。变异：把 extent 固定为 4096（不随表收缩）→ 红，且失败输出正是泄漏形态 `Ok([0])` | 覆盖（T6.14） |
+| **畸形 / 半帧不影响已建立客户端** | 有 | **已有断言**（T6.14 核对时更正本表）：`melsec_e2e.rs:256-272` — 一条 `DE AD BE EF` 垃圾连接与一条「只发 4 字节 3E 头就 EOF」的半帧连接各自隔离，随后既有客户端读 D100 仍得 4660 | 覆盖 |
+| **重复映射拒绝启动** | 有 | **已断言到入口**（T6.14）：`mapping_guardrails::melsec_bind_refuses_overlapping_and_misplaced_mappings` 经 `MelsecServer::bind` 覆盖 u32 与 u16 的 D 区重叠（消息含 `overlap`）与「词设备挂 bool」（消息含 `is word but type bool`）。变异：去掉 `server.rs:136` 的校验生效 → 红。原单测 `melsec/server.rs:656` 仍在 | 覆盖（T6.14） |
 
 ## 11. Omron FINS
 
@@ -257,7 +258,7 @@ v1 证据：`integration_fins.rs`。v2 证据：`fins_e2e.rs`。
 | 两位写被拒则无部分更新 | 有 | 有断言 | 覆盖 |
 | 畸形帧回错误且连接可用 / UDP 坏数据报隔离 | 有 | 有断言 | 覆盖 |
 | `word_order: high_low` | 有 | `fins_high_low_word_order_reverses_32bit_values`（T5.12） | 覆盖 |
-| 运行时建点 / 删除 | 有 | 同 MELSEC：`rebuild` 机制已在 Modbus/OPC UA/104 三面 e2e 证明，**FINS 本面无** | 部分（缺本面 e2e） |
+| 运行时建点 / 删除 | 有 | **本面已断言**（T6.14）：`fins_rebuild_removes_points_and_shrinks_the_area_extent` — 撤掉 DM300（DM 区仍留 DM100，故是真实缩界），**两个栈都验**：TCP 侧断言标准地址错误 `(0x11, 0x03)`，UDP 侧断言同一地址读失败而 DM100 仍可读、CIO1.3 写仍回到模型。变异：把 area extent 固定为 4096 → 红（TCP 回 `(0,0)` 即静默零值泄漏） | 覆盖（T6.14） |
 
 FINS 是与 v1 对齐度最高的一个面。
 
@@ -282,9 +283,9 @@ v1 证据：`integration_dlms.rs`。v2 证据：`dlms_e2e.rs`（dlms-cosem-kit�
 | LOW 密码接受 / 错密码拒绝 | 有 | `low_level_password_authentication` | 覆盖 |
 | HLS-GMAC + AES-GCM suite0 的读/SET/block transfer | 有 | `hls_gmac_aes_gcm_association` | 覆盖 |
 | ramp 点在两次读之间变化 | 有 | 有断言 | 覆盖 |
-| REST 建点出现（typed zero）/ 写可见 | 有 | 有断言 | 覆盖 |
-| **AARQ 之前发 GET/SET 的拒绝** | 有（v1 断言 `operation-not-possible`） | v2 未见显式 association 状态门控，行为由 `dlms-cosem-kit` 内部状态机决定，亦无断言 | **缺口**（库层行为需实测）→ T6.14 |
-| **删除点返回 typed zero 且永不 serve 旧值** | 有 | 建点侧有断言，删除侧无 | 部分 → T6.14 |
+| REST 建点出现（typed zero）/ 写可见 | 有 | **v2 无点级 REST CRUD**，同等状态经 `DriverManager::reload_config` 换模型达到并由 `dlms_lifecycle::dlms_object_table_follows_model_create_and_delete` 断言：建点后对象从 `Null` 变为带类型的值。此处 v2 比 v1 断言**更强**——v1 看到 typed *零* 只因它的点没声明 default，v2 新变量的值来自模型的 `default: 7`（证明值真的来自模型，而不是未初始化字段），且类型是点的 u16（`LongUnsigned`）而非邻位寄存器的 u32 | 覆盖（T6.14，形态差异已说明） |
+| **AARQ 之前发 GET/SET 的拒绝** | 有（v1 断言 `operation-not-possible`） | **已实测并断言**（T6.14）：`dlms_refuses_xdlms_services_before_aarq` 用库自己的 `Wpdu::encode` 发出**格式良好**的 read(0x05) 与 write(0x06) 请求但不做 AARQ，服务器回 `[.., d8, 01, 01]` = ExceptionResponse(state-error 1 service-not-allowed, service-error 1 **operation-not-possible**)——与 v1 同一语义，门控确实在 `dlms-cosem-kit` 内部，本用例是对**实际线上字节**的断言而非推断。判别性已验证：同一条连接若换成未知 APDU tag，回的是 `d8 02 02`（service-unknown），断言因此能区分「因为未关联而拒绝」与「因为报文不合法而拒绝」；随后真实关联仍成功，证明探针没有打断服务 | 覆盖（T6.14） |
+| **删除点返回 typed zero 且永不 serve 旧值** | 有 | **删除侧已断言**（T6.14）：同一用例先 SET 77 再删点，断言读回**既不是旧值 77 也不是猜测的类型**，而是 `DataBuf::Null`。v1 的 typed zero 依赖其 `last_types` 缓存，而 v1 能缓存是因为点表在服务器运行期原地增删；v2 的 `Model` 不可变、变更即整体换一份，删除后**无处**再推出该点类型——猜类型会在网线上谎报对象形状，故 `Null`（本属性当前无值）是诚实答案，且它同样满足 v1 那条测试真正保护的性质：**永不 serve 旧值**。裁决见 **D83**（顺带更正了 `dlms/store.rs`、`dlms/config.rs` 里仍在描述 v1 行为的文件头注释）。变异：让 `known_type` 为一个未知点猜 `U32` → 用例红 | 覆盖（T6.14，含行为偏离裁决 D83） |
 
 ## 13. OPC UA
 
@@ -322,7 +323,7 @@ v1 证据：`integration_rest.rs`、`integration_web.rs`。v2 证据：`rest_e2e
 |---|---|---|---|
 | values 快照读 | 有 | `rest_exposes_features_model_devices_values_and_health` | 覆盖 |
 | 写 + 模型校验 | 有 | `rest_write_uses_model_validation_and_sse_is_live` | 覆盖 |
-| SSE 值流实时 | 有 | 有断言 | 覆盖 |
+| SSE 值流实时 | 有（周期可由客户端 `?interval_ms=` 指定，clamp 200..=10000，缺省 1000） | 有断言（`rest_e2e.rs` 的 `event: values` 帧），但**周期不可调**：`values_stream` 固定 200 ms（`rest.rs:317`），无查询参数。本环境无消费者依赖该参数（v2 有意不做内嵌 dashboard，D62；`hmi-studio-v2` 全仓零 `interval_ms` 命中），且固定 200 ms 比 v1 缺省 1000 ms 更快，故记为**已声明的产品面缺口**而非补测项 | 部分（缺查询参数，已裁决不做） |
 | health / readyz | 部分 | 有断言，且 readyz 反映 enabled driver 全 Running | 覆盖 |
 | features 报告**实际编入** | 无 | 有断言（编译期裁剪，不硬编码全集） | 覆盖（v2 独有） |
 | `/api/v1/drivers/{id}` PUT live/restart-required | 无 | `config_api.rs` | 覆盖（v2 独有） |
@@ -333,7 +334,7 @@ v1 证据：`integration_rest.rs`、`integration_web.rs`。v2 证据：`rest_e2e
 | **`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`** | **无**（v1 只有 `/api/points/{name}` 一族） | **已实现**（D81）：详情来自模型、值来自快照；脚本 reload 经模拟线程控制通道，`reset_state` 默认 false，degraded 设备可被一次 reload 救回 | 覆盖（T6.2，v2 独有） |
 | **内嵌 Web dashboard HTML** | 有 | 不做（见 §15.2） | 不适用 |
 | **日志流实时 tail + 历史回放** | 有 | 不做（v2 日志走 stdout/stderr；SSE 只发值与事件） | 不适用（D62：`rest.enable_web` 保留字段、不读取） |
-| per-point `interval_ms` 多档刷新 | 有（`integration_intervals.rs`） | v2 有 `step.hold_s` 与 per-source `interval_s`（`source.rs:348-372`），形态不同、语义等价；SSE `?interval_ms=` 查询参数无 | 部分 |
+| per-point `interval_ms` 多档刷新 | 有（`integration_intervals.rs`，靠起进程 + 3.6 s 墙钟轮询 REST 统计变化次数） | **已断言**（T6.14）：`sim-core/tests/intervals.rs` 7 例，改在**虚拟时钟**上直接驱动 `Scheduler`，因此节拍是**精确值**而非统计区间 —— 同一设备上 fast(20ms)/slow(200ms)/未标注三种点逐拍钉死数值与变化次数；`interval_ms` 向上取整到设备 tick 的**规则本身**在 `Runtime::new` 处断言（30→40、50→60、10→100），因为虚拟网格上取不取整不可观测（50 与 60 都需要 3 个 20 ms 拍），这点已写进测试注释；缺省=设备 tick、混拍设备的 gcd 环路周期、以及**两条校验**（非 source 拥有者被拒、范围 10..=60000）也都有断言。变异验证 5 项（去 round-up / 去 epsilon / 拆节拍门 / 环路取 max 而非 gcd / 放宽范围）各自使对应用例变红；**一项变异存活并已说明**：把缺省 `interval_ms` 从 `device.tick_ms` 改成常量 10 不会变红，因为 tick 也被校验在 `10..=60000`，而 `ceil(10/tick)*tick == tick` 恒成立——该变异是**等价变异**，不是缺测。剩余差异（保留为缺口）：v1 的 SSE `?interval_ms=` 查询参数 v2 无（v2 值流固定 200 ms），见下一行 | 覆盖（T6.14） |
 
 ## 15. v2 超出 v1 的能力（无 v1 对照物）
 
@@ -391,7 +392,9 @@ v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存
 按新定位重排：**协议正确性缺口 > 测试债 > 产品面补齐**。
 
 **M6-A（2026-12-16）已关闭全部 P0**：T6.3、T6.15、T6.11、T6.11a（证据见 `docs/verification.md`）。
-剩余最高优先项是 T6.4（IEC104 非数值类型与 SQ 打包），其次是 §8/§9 的 S7/EIP 测试债。
+**M6-B（2026-12-15 起）已关闭 P1 与 P2**：T6.4（D78）、T6.12（D79/D80）、T6.13、T6.2（D81）、T6.14（D82/D83）。
+本表除下表标注外已无「实现缺口」；剩余未闭环项集中在**环境限制**（串口校验位、PmuSim、物理 t3.5）与
+**已裁决不做的产品面**（SSE 周期参数、Web dashboard、REST 鉴权），逐条见 §16 末注。仅 T6.9（示例，P3）未做。
 
 | backlog | 内容 | 本表来源 | 优先级 |
 |---|---|---|---|
@@ -400,9 +403,18 @@ v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存
 | ~~T6.11~~ | OPC UA 安全面：security_policies + 证书/私钥 + users（含 anonymous:false、错密码拒绝、未预信任证书拒绝）+ 加密会话读写 e2e。按 D42 核实后未新增依赖（Cargo.lock 未变动） | §13 | **done（M6-A）** |
 | ~~T6.11a~~ | OPC UA subscription/monitored item e2e：已证实 read callback 被装成 sampler（D75），断言要求多个互异样本而非单次初值回显；顺带修掉 D74 的 pki 目录冲突 | §13 | **done（M6-A）** |
 | ~~T6.4~~ | IEC104 非数值类型（String/Bytes/Timestamp）+ SQ 打包 | §5 | **done（M6-B，D78）** |
-| T6.12 | S7 测试债补齐（e2e 层）：u8/i8、clock 往返、length 语义、multi-item write、max_connections、idle_timeout_s、两并发/流水线、畸形与半 TPKT；并裁决 T/C 区映射与跨 PDU 26 项分片是否做（这两条是实现缺口） | §8 | P1 |
-| T6.13 | EIP 测试债补齐：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧启动拒绝（校验单测已在 `eip/image.rs:446`） | §9 | P1 |
+| ~~T6.12~~ | S7 测试债补齐（e2e 层）：u8/i8、clock 往返、length 语义、multi-item write、max_connections、idle_timeout_s、两并发/流水线、畸形与半 TPKT；并裁决 T/C 区映射与跨 PDU 26 项分片是否做（这两条是实现缺口） | §8 | **done（M6-B，D79/D80，`0821b68`）** |
+| ~~T6.13~~ | EIP 测试债补齐：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧启动拒绝（校验单测已在 `eip/image.rs:446`） | §9 | **done（M6-B，`6a3bc3d`）** |
 | ~~T6.2~~ | REST /metrics + 单实例生命周期端点 + devices 端点（新 manager 方法，不复用 apply_driver_cfg） | §14 | **done（M6-B，D81）** |
-| T6.14 | 帧层/边界补测合集：Modbus 半帧+流水线+qty=0、RTU 8E1 流量、101 未知 FC、MELSEC 畸形帧与重复映射、EIP 重复 tag 拒绝、DLMS 删除 typed-zero、PMU SOC/STAT、per-point interval 多档 | §3,4,6,7,9,10,12,14 | P2 |
+| ~~T6.14~~ | 帧层/边界补测合集：Modbus 半帧+流水线+qty=0、RTU 8E1 流量、101 未知 FC、MELSEC 畸形帧与重复映射、EIP 重复 tag 拒绝、DLMS 删除 typed-zero、PMU SOC/STAT、per-point interval 多档 | §3,4,6,7,9,10,12,14 | **done（M6-B，D82/D83；本表相应行已改判，未闭环项见 §14 SSE 周期参数与 §16 末注）** |
 | T6.9 | M5 协议面完整可跑示例 | — | P3 |
 | ~~T6.1~~ | ~~v1/v2 双进程响应差分~~ | §0 | **作废（D67）** |
+
+
+**T6.14 后的未闭环清单（诚实边界）**：
+- §14 `SSE ?interval_ms=` 查询参数仍**无**（值流固定 200 ms）。本环境无消费者、且 v2 有意不做内嵌 dashboard（D62），故记为已声明的产品面缺口，不进 backlog。
+- §6 的「同 IOA 不同 TI」不是缺测而是 **v2 模型不容纳该形态**（D82）；若将来真要支持，需连同 104 发送侧去重键、SQ 连续段判定与上位机语义一起重新设计，属独立立项。
+- §12 删点后 v2 读 `Null` 而非 v1 的 typed zero，是**已裁决的行为偏离**（D83），不是缺口。
+- §4 RTU 的 3.5 字符静默间隔、§7 的 PmuSim 互操作仍受环境限制（pty 无校验位/无第三方主站），维持原判。
+- `modbus_map.rs:195` 的 binding 级 bool 校验经证明**不可达**（等价于变量级检查），不为其编造断言。
+

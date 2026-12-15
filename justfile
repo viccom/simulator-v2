@@ -75,9 +75,16 @@ m6a-e2e:
     cargo test -j 2 -p simulator --test opcua_security_e2e
 
 # M6-B: non-numeric projection (bytes -> m_bo_na_1) and SQ=1 packing (iec104),
-# plus the S7 type/lifecycle test debt (s7_types, s7_lifecycle).
+# the S7 type/lifecycle test debt (s7_types, s7_lifecycle), the EIP faces
+# (eip_types, eip_rebuild, eip_io), and the T6.14 boundary collection
+# (intervals: per-point cadence; dlms_lifecycle: object projection + pre-AARQ).
+# T6.14's Modbus cases ride m3-e2e's modbus_e2e and m5-e2e's modbus_rtu_e2e,
+# and its MELSEC/FINS rebuild cases ride m5-e2e, so they are not repeated here.
 m6b-e2e:
     cargo test -j 2 -p simulator --test iec104_types
+    cargo test -j 2 -p sim-core --test intervals
+    cargo test -j 2 -p simulator --features full --test dlms_lifecycle
+    cargo test -j 2 -p simulator --features full --test mapping_guardrails
     cargo test -j 2 -p simulator --features full --test s7_types
     cargo test -j 2 -p simulator --features full --test s7_lifecycle
     cargo test -j 2 -p simulator --features full --test eip_types

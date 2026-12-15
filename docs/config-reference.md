@@ -62,7 +62,9 @@ devices:
   - `client` → `RW`，可写 `default`。
 - `kind`：`measurement/status/control/setpoint/configuration/diagnostic`。
 - `type`：`bool/i16/u16/i32/u32/i64/u64/f32/f64/string/bytes/timestamp`。
-- `interval_ms` 只对 `owner: source` 有意义；实际间隔向上取整到设备 tick。
+- `interval_ms` 只对 `owner: source` 有意义，合法范围 `10..=60000`；实际间隔向上取整到设备 tick，
+  缺省即设备 `tick_ms`。注意混用不同 `tick_ms` 的设备时，慢设备**第一次**源刷新会晚一个环路步
+  （之后逐拍精确），机制见 `architecture.md` §5.3。
 - 设备级 `tick_ms` 覆盖全局 tick；Lua `on_tick` 周期同设备 tick。
 
 ### 2.1 绑定合并
@@ -303,6 +305,12 @@ simulator migrate <v1-config.yaml> [v1-points.yaml] [--out plant.yaml]
 Modbus 地址/字节序、104/101 IOA、PMU 通道、`interval_ms`、`source.script.expr` 保留；
 无源点成为客户端可写；协议段缺省端口按 v1 补齐。random 源的值流不逐值一致
 （v1 thread_rng vs v2 种子流）。
+
+**迁移会主动拒绝的 v1 形态**（D82）：v1 允许两个 point 共用同一个 101/104 IOA，只要 ASDU 类型
+不同；v2 的投影是「一个 `(ca, ioa)` 只对应一个变量」，这种点表在 `simulator check` 阶段就会被拒。
+因此 `migrate` 在**生成之前**检查并失败，错误信息点名冲突的两个 point 与 IOA，并提示改地址——
+不会先产出一份自己拒收的 plant。该检查只对该伴端**真的会被建成驱动**时生效（v1 的
+`iec104.bind: off` 等情况不误报）；自动分配（不写 `ioa:`）的点不参与，因为 v2 分配器只会取空位。
 
 ## 8. 校验
 

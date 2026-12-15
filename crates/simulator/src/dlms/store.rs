@@ -6,12 +6,18 @@
 //! framing; this file answers only the three protocol-independent
 //! questions: what an attribute holds, what may be written, and what
 //! access the association has. Values are resolved from the **current**
-//! `TableHandle` snapshot on every access, so REST hot-swaps are picked
-//! up without a sync task or a reload signal.
+//! `SimulationState` on every access, so a model swap is picked up without a
+//! sync task or a reload signal.
 //!
-//! Missing points never panic: the first access logs one warning and the
-//! object reads `Null` (or a typed zero if its type was seen before),
-//! matching the PMU channel precedent.
+//! Missing points never panic: the first access logs one warning and the object
+//! reads `Data::Null`. Unlike v1 this store keeps **no** memory of a point's
+//! last known type, so a point that has gone away reads `Null` rather than a
+//! typed zero. v1 could remember one because its point table is mutated in
+//! place under a running server; v2 swaps one immutable `Model` for another, so
+//! the deleted variable's type is not derivable from anything the store holds.
+//! Guessing a type would misreport the object's shape on the wire, so `Null`
+//! ("no value available") is the honest answer — and it still never serves a
+//! stale value. See `dlms_lifecycle`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
