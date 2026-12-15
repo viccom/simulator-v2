@@ -608,7 +608,7 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 
 依 `docs/coverage-matrix.md` 的 P0/P1 判定，本轮只做**协议覆盖面**（D66 定位下的业务功能）。
 不含 T6.2（REST 产品面）、T6.9（示例）、T6.4（104 类型/SQ）、T6.14（边界补测合集）——
-它们留 M6-B。
+它们留 M6-B，并已全部在 §11 关闭。
 
 ### T6.3 IEC104 链路监督
 
@@ -702,10 +702,24 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 - 文档同步：`coverage-matrix.md` 对应行改判、`status.md` §6、`verification.md` 证据、
   `config-reference.md` 新增 opcua/iec104 options、`decisions.md` 追加 D69+。
 
-## 11. M6-B 收口记录（2026-12-15）
+## 11. M6-B 收口记录（2026-12-15 立项，2026-12-16 **已全部完成**）
 
-M6-B 按 `docs/coverage-matrix.md` 的 P1 顺序推进：先 T6.4（IEC104 协议正确性），
-再 T6.12（S7 测试债）。两者的完成记录各占一节。
+M6-B 按 `docs/coverage-matrix.md` 的优先级推进：先 P1（协议正确性）与测试债，
+再 P2（产品面与小项），最后 P3（示例）。六项全部关闭，各占一节：
+
+| 项 | 内容 | 记录 | 决策 |
+|---|---|---|---|
+| T6.4 | IEC104 非数值投影（bytes→M_BO）+ SQ 打包 | §11.1 | D78 |
+| T6.12 | S7 测试债 + `cpu_state` 缺陷 | §11.2 | D79/D80 |
+| T6.13 | EIP 测试债 | §11.3 | — |
+| T6.2 | REST 产品面（metrics / 单实例生命周期 / devices） | §11.4 | D81 |
+| T6.14 | 帧层/边界补测合集 | §11.5 | D82/D83 |
+| T6.9 | M5 各协议面完整可跑示例 | §11.6 | D84 |
+
+**收口状态**：`cargo test -j 2 --workspace` **216 passed / 0 failed**（默认档）；
+full 档 `--lib` **164 passed**；`just gate-full` **EXIT=0，79 个 ok 块、0 FAILED**
+（`gate` + m3/m4/m5/m6a/m6b/examples-e2e + feature-matrix）；`serialport` 不在 default 树内；
+`Cargo.lock` 与 `vendor/` 全程未变动（本轮零新增依赖，D42）。backlog 清空。
 
 ## 11.1 T6.4 — IEC104 非数值类型与 SQ 打包
 
