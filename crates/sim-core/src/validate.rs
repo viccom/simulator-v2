@@ -307,8 +307,15 @@ fn validate_drivers(model: &Model) -> Result<()> {
         }
         let pointer = format!("/drivers/{driver_id}");
         reject_bind_off(driver.bind.as_deref(), &format!("{pointer}/bind"))?;
-        let (transport, _) = parse_transport(&driver.options, &format!("{pointer}/options"))?;
-        if transport == Transport::Rtu {
+        let (transport, _) = parse_transport(
+            &driver.options,
+            &format!("{pointer}/options"),
+            driver.protocol,
+        )?;
+        // A serial face addresses a line, not a socket, and the protocol must
+        // actually have that face: an iec101 driver with `transport: tcp` was
+        // already refused by `parse_transport`.
+        if transport == Transport::Serial {
             let bind = driver.bind.as_deref().ok_or_else(|| {
                 Error::Validation(ValidationError::new(
                     format!("{pointer}/bind"),

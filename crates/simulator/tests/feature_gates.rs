@@ -165,13 +165,30 @@ fn compiled_protocol_checks_clean() {
 
 #[test]
 fn reserved_m5_protocols_are_always_rejected() {
-    // M4 reserves these feature names but must not register or fake them.
+    // These feature names are reserved but not registered, so turning them on
+    // must fail loudly instead of faking a server. iec101 is excluded because it
+    // is a real driver once the feature is compiled in (covered by
+    // `iec101_face_follows_the_feature`); it stays in the list only where the
+    // feature is off.
     let dir = temp_dir("reserved");
-    for protocol in ["iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms"] {
+    #[cfg(not(feature = "iec101"))]
+    let reserved = ["iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms"];
+    #[cfg(feature = "iec101")]
+    let reserved = ["pmu", "s7", "eip", "melsec", "fins", "dlms"];
+    for protocol in reserved {
+        // Every protocol here is a TCP face, so its `check`-time failure must be
+        // "not compiled in". 101 is the serial-only exception (D59): a host:port
+        // bind would be refused by its address shape first, so it gets a serial
+        // bind and the same "not compiled in" verdict from the missing feature.
+        let bind = if protocol == "iec101" {
+            "/dev/ttyUSB-sim-v2"
+        } else {
+            "127.0.0.1:0"
+        };
         let path = write_drivers(
             &dir,
             &format!(
-                "  {protocol}1:\n    protocol: {protocol}\n    bind: \"127.0.0.1:0\"\n    devices: [dev1]"
+                "  {protocol}1:\n    protocol: {protocol}\n    bind: \"{bind}\"\n    devices: [dev1]"
             ),
         );
         let (ok, stderr) = check(&path);
@@ -181,6 +198,59 @@ fn reserved_m5_protocols_are_always_rejected() {
             "{protocol} must report Unsupported: {stderr}"
         );
     }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The 101 face is a serial protocol (D59): it needs the `iec101` feature, and
+/// `available_features` must report it exactly when the driver is compiled in.
+#[cfg(feature = "iec101")]
+#[test]
+fn iec101_face_follows_the_feature() {
+    assert!(
+        simulator::manager::available_features().contains(&"iec101"),
+        "the features list must include the compiled iec101 face"
+    );
+    let dir = temp_dir("iec101-compiled");
+    // A 101 driver is addressed by a serial path; no `transport` key is needed
+    // because the protocol has exactly one face.
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  iec101_1:\n    protocol: iec101\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]",
+    ));
+    assert!(ok, "with `iec101` the serial face must validate: {stderr}");
+    // Naming a TCP face on a serial-only protocol is a config mistake, caught at
+    // check time rather than silently opening a line.
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  iec101_2:\n    protocol: iec101\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options: { transport: tcp }",
+    ));
+    assert!(!ok, "iec101 has no tcp face");
+    assert!(
+        stderr.contains("transport"),
+        "the error must name the bad transport: {stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(not(feature = "iec101"))]
+#[test]
+fn iec101_face_is_rejected_when_not_compiled() {
+    assert!(
+        !simulator::manager::available_features().contains(&"iec101"),
+        "the features list must not advertise a face that is not compiled in"
+    );
+    // A serial bind proves the refusal is the missing feature, not the address
+    // shape: with the feature on, exactly this configuration checks clean.
+    let dir = temp_dir("iec101-absent");
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  iec101_1:\n    protocol: iec101\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]",
+    ));
+    assert!(!ok, "without `iec101` the serial face must fail");
+    assert!(
+        stderr.contains("not compiled in") && stderr.contains("iec101"),
+        "the error must name the missing face: {stderr}"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 

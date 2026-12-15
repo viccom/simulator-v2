@@ -2,12 +2,16 @@
 //!
 //! A protocol can be exposed over more than one transport (Modbus TCP and
 //! Modbus RTU are two faces of one point table, per D56), so driver overlap is
-//! scoped by `(protocol, transport)` rather than by protocol alone.
+//! scoped by `(protocol, transport)` rather than by protocol alone. Protocols
+//! with exactly one face name it implicitly: `iec101` is a serial protocol, so
+//! its default face is [`Transport::Serial`] and writing `transport` on it is a
+//! configuration mistake (D59).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Protocol;
 use crate::error::{Error, Result, ValidationError};
 
 /// How a driver instance reaches its clients.
@@ -19,15 +23,43 @@ pub enum Transport {
     /// TCP socket; `bind` is `host:port`.
     #[default]
     Tcp,
-    /// Serial line; `bind` is a device path (`/dev/ttyUSB0`, `COM4`).
-    Rtu,
+    /// Serial line; `bind` is a device path (`/dev/ttyUSB0`, `COM4`). Spelled
+    /// `rtu` in a plant file because Modbus named this face first (D56).
+    #[serde(rename = "rtu")]
+    Serial,
 }
 
 impl Transport {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Tcp => "tcp",
-            Self::Rtu => "rtu",
+            Self::Serial => "rtu",
+        }
+    }
+
+    /// The face a protocol takes when the plant file does not name one.
+    ///
+    /// Modbus is a family, so its default stays TCP like v1's `modbus:` section;
+    /// 101 only ever runs on a line.
+    #[must_use]
+    pub const fn default_for(protocol: Protocol) -> Self {
+        match protocol {
+            Protocol::Iec101 => Self::Serial,
+            _ => Self::Tcp,
+        }
+    }
+
+    /// Whether this protocol may be exposed over `self`.
+    ///
+    /// Only Modbus has more than one face today; every other protocol is
+    /// single-face and an explicit `transport` on it is a mistake worth naming
+    /// at `check` time rather than a value to honour at runtime.
+    #[must_use]
+    pub const fn supports(self, protocol: Protocol) -> bool {
+        match protocol {
+            Protocol::Modbus => true,
+            Protocol::Iec101 => matches!(self, Self::Serial),
+            _ => matches!(self, Self::Tcp),
         }
     }
 }
@@ -87,6 +119,28 @@ impl SerialLink {
     }
 }
 
+/// FT1.2 (and therefore IEC 101) is specified with even parity, so a 101 line
+/// defaults to 8E1 while Modbus RTU keeps the classic 8N1. Spell `parity`
+/// explicitly on either to override.
+/// The serial frame a protocol expects when the plant file does not say.
+#[must_use]
+pub const fn default_link(protocol: Protocol) -> SerialLink {
+    match protocol {
+        Protocol::Iec101 => SerialLink {
+            baud: 9600,
+            data_bits: 8,
+            stop_bits: 1,
+            parity: SerialParity::Even,
+        },
+        _ => SerialLink {
+            baud: 9600,
+            data_bits: 8,
+            stop_bits: 1,
+            parity: SerialParity::None,
+        },
+    }
+}
+
 /// Baud rates the simulator accepts. Anything else is refused rather than
 /// passed through, so a typo such as `100000` fails loudly at `check` time.
 pub const BAUD_RATES: [u32; 12] = [
@@ -97,25 +151,46 @@ const SERIAL_KEYS: [&str; 4] = ["baud", "data_bits", "stop_bits", "parity"];
 
 /// Read `transport` plus any serial options out of a driver's option map.
 ///
-/// Serial keys are only accepted for `Transport::Rtu`, so a TCP driver carrying
-/// a stray `baud` is a validation error instead of a silently ignored option.
+/// `protocol` supplies the default face, so a serial-only protocol needs no
+/// `transport` key. Serial keys are only accepted when the resolved face is the
+/// line, which makes a stray `baud` on a TCP driver a validation error instead
+/// of a silently ignored option.
 pub fn parse_transport(
     options: &BTreeMap<String, serde_yaml::Value>,
     pointer: &str,
+    protocol: Protocol,
 ) -> Result<(Transport, SerialLink)> {
     let transport = match options.get("transport") {
-        None => Transport::default(),
-        Some(value) => match value.as_str() {
-            Some("tcp") => Transport::Tcp,
-            Some("rtu") => Transport::Rtu,
-            _ => {
+        None => Transport::default_for(protocol),
+        Some(value) => {
+            let parsed = match value.as_str() {
+                Some("tcp") => Transport::Tcp,
+                Some("rtu") => Transport::Serial,
+                _ => {
+                    return Err(ValidationError::new(
+                        format!("{pointer}/transport"),
+                        "transport must be \"tcp\" or \"rtu\"",
+                    )
+                    .into());
+                }
+            };
+            if !parsed.supports(protocol) {
                 return Err(ValidationError::new(
                     format!("{pointer}/transport"),
-                    "transport must be \"tcp\" or \"rtu\"",
+                    format!(
+                        "{} is only exposed over {}",
+                        protocol_key(protocol),
+                        if Transport::default_for(protocol) == Transport::Serial {
+                            "a serial line (transport: rtu)"
+                        } else {
+                            "TCP (transport: tcp)"
+                        }
+                    ),
                 )
                 .into());
             }
-        },
+            parsed
+        }
     };
 
     if transport == Transport::Tcp {
@@ -131,6 +206,7 @@ pub fn parse_transport(
         return Ok((Transport::Tcp, SerialLink::default()));
     }
 
+    let defaults = default_link(protocol);
     let number = |key: &str, fallback: u64| -> Result<u64> {
         match options.get(key) {
             None => Ok(fallback),
@@ -143,7 +219,7 @@ pub fn parse_transport(
         }
     };
 
-    let baud = number("baud", 9600)? as u32;
+    let baud = number("baud", u64::from(defaults.baud))? as u32;
     if !BAUD_RATES.contains(&baud) {
         return Err(ValidationError::new(
             format!("{pointer}/baud"),
@@ -158,7 +234,7 @@ pub fn parse_transport(
         )
         .into());
     }
-    let data_bits = number("data_bits", 8)? as u8;
+    let data_bits = number("data_bits", u64::from(defaults.data_bits))? as u8;
     if !(5..=8).contains(&data_bits) {
         return Err(ValidationError::new(
             format!("{pointer}/data_bits"),
@@ -166,7 +242,7 @@ pub fn parse_transport(
         )
         .into());
     }
-    let stop_bits = number("stop_bits", 1)? as u8;
+    let stop_bits = number("stop_bits", u64::from(defaults.stop_bits))? as u8;
     if !(1..=2).contains(&stop_bits) {
         return Err(ValidationError::new(
             format!("{pointer}/stop_bits"),
@@ -175,7 +251,7 @@ pub fn parse_transport(
         .into());
     }
     let parity = match options.get("parity") {
-        None => SerialParity::None,
+        None => defaults.parity,
         Some(value) => match value.as_str() {
             Some("none") => SerialParity::None,
             Some("even") => SerialParity::Even,
@@ -191,7 +267,7 @@ pub fn parse_transport(
     };
 
     Ok((
-        Transport::Rtu,
+        Transport::Serial,
         SerialLink {
             baud,
             data_bits,
@@ -199,6 +275,22 @@ pub fn parse_transport(
             parity,
         },
     ))
+}
+
+/// Protocol name as it appears in a plant file, for validation messages.
+fn protocol_key(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Opcua => "opcua",
+        Protocol::Modbus => "modbus",
+        Protocol::Iec104 => "iec104",
+        Protocol::Iec101 => "iec101",
+        Protocol::Pmu => "pmu",
+        Protocol::S7 => "s7",
+        Protocol::Eip => "eip",
+        Protocol::Melsec => "melsec",
+        Protocol::Fins => "fins",
+        Protocol::Dlms => "dlms",
+    }
 }
 
 /// A serial `bind` is a device path, not a socket address. Reject the `host:port`
@@ -238,12 +330,17 @@ mod tests {
 
     #[test]
     fn tcp_is_the_default_and_rejects_serial_keys() {
-        let (transport, link) = parse_transport(&options(&[]), "/drivers/a/options").unwrap();
+        let (transport, link) =
+            parse_transport(&options(&[]), "/drivers/a/options", Protocol::Modbus).unwrap();
         assert_eq!(transport, Transport::Tcp);
         assert_eq!(link, SerialLink::default());
 
-        let error = parse_transport(&options(&[("baud", "9600")]), "/drivers/a/options")
-            .expect_err("serial key on tcp");
+        let error = parse_transport(
+            &options(&[("baud", "9600")]),
+            "/drivers/a/options",
+            Protocol::Modbus,
+        )
+        .expect_err("serial key on tcp");
         assert!(
             error.to_string().contains("/drivers/a/options/baud"),
             "{error}"
@@ -252,9 +349,13 @@ mod tests {
 
     #[test]
     fn rtu_defaults_and_overrides_resolve() {
-        let (transport, link) =
-            parse_transport(&options(&[("transport", "rtu")]), "/drivers/a/options").unwrap();
-        assert_eq!(transport, Transport::Rtu);
+        let (transport, link) = parse_transport(
+            &options(&[("transport", "rtu")]),
+            "/drivers/a/options",
+            Protocol::Modbus,
+        )
+        .unwrap();
+        assert_eq!(transport, Transport::Serial);
         assert_eq!(link, SerialLink::default());
         assert_eq!(link.describe(), "9600 8N1");
 
@@ -267,6 +368,7 @@ mod tests {
                 ("parity", "even"),
             ]),
             "/drivers/a/options",
+            Protocol::Modbus,
         )
         .unwrap();
         assert_eq!(link.describe(), "19200 7E2");
@@ -275,8 +377,12 @@ mod tests {
     #[test]
     fn invalid_transport_values_are_rejected() {
         // A bad transport name on its own.
-        let error = parse_transport(&options(&[("transport", "ascii")]), "/drivers/a/options")
-            .expect_err("unknown transport must be rejected");
+        let error = parse_transport(
+            &options(&[("transport", "ascii")]),
+            "/drivers/a/options",
+            Protocol::Modbus,
+        )
+        .expect_err("unknown transport must be rejected");
         assert!(
             error.to_string().contains("/drivers/a/options/transport"),
             "{error}"
@@ -293,6 +399,7 @@ mod tests {
             let error = parse_transport(
                 &options(&[("transport", "rtu"), (key, value)]),
                 "/drivers/a/options",
+                Protocol::Modbus,
             )
             .expect_err("invalid serial option must be rejected");
             assert!(
@@ -302,6 +409,47 @@ mod tests {
                 "{key}={value}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn serial_only_protocols_default_to_the_line() {
+        // iec101 has no TCP face: the default is the line, so serial keys are
+        // legal without naming a transport, and naming `tcp` is rejected.
+        let (transport, link) =
+            parse_transport(&options(&[]), "/drivers/a/options", Protocol::Iec101).unwrap();
+        assert_eq!(transport, Transport::Serial);
+        // FT1.2 is specified with even parity, so a 101 line defaults to 8E1
+        // while Modbus RTU stays 8N1.
+        assert_eq!(link.describe(), "9600 8E1");
+
+        let (transport, link) = parse_transport(
+            &options(&[("parity", "even")]),
+            "/drivers/a/options",
+            Protocol::Iec101,
+        )
+        .unwrap();
+        assert_eq!(transport, Transport::Serial);
+        assert_eq!(link.describe(), "9600 8E1");
+
+        for protocol in [Protocol::Opcua, Protocol::Iec104] {
+            let error = parse_transport(
+                &options(&[("transport", "rtu")]),
+                "/drivers/a/options",
+                protocol,
+            )
+            .expect_err("a single-TCP protocol cannot be moved to a line");
+            assert!(
+                error.to_string().contains("/drivers/a/options/transport"),
+                "{protocol:?}: {error}"
+            );
+        }
+        let error = parse_transport(
+            &options(&[("transport", "tcp")]),
+            "/drivers/a/options",
+            Protocol::Iec101,
+        )
+        .expect_err("iec101 has no tcp face");
+        assert!(error.to_string().contains("iec101"), "{error}");
     }
 
     #[test]

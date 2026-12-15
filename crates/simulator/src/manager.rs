@@ -374,6 +374,7 @@ fn build_driver(model: &Arc<Model>, driver_id: &str) -> anyhow::Result<Box<dyn P
     let (transport, _) = sim_core::transport::parse_transport(
         &model.drivers[driver_id].options,
         &format!("/drivers/{driver_id}/options"),
+        protocol,
     )
     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     match (protocol, transport) {
@@ -382,8 +383,12 @@ fn build_driver(model: &Arc<Model>, driver_id: &str) -> anyhow::Result<Box<dyn P
             crate::driver_modbus::ModbusServer::bind(model, driver_id)?,
         )),
         #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
-        (Protocol::Modbus, sim_core::transport::Transport::Rtu) => Ok(Box::new(
+        (Protocol::Modbus, sim_core::transport::Transport::Serial) => Ok(Box::new(
             crate::driver_rtu::ModbusRtuServer::bind(model, driver_id)?,
+        )),
+        #[cfg(feature = "iec101")]
+        (Protocol::Iec101, sim_core::transport::Transport::Serial) => Ok(Box::new(
+            crate::iec101::Iec101Server::bind(model, driver_id)?,
         )),
         #[cfg(feature = "opcua")]
         (Protocol::Opcua, sim_core::transport::Transport::Tcp) => Ok(Box::new(
@@ -405,6 +410,8 @@ pub fn available_features() -> Vec<&'static str> {
     let features: &[&'static str] = &[
         #[cfg(feature = "modbus")]
         "modbus",
+        #[cfg(feature = "iec101")]
+        "iec101",
         #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
         "modbus-rtu",
         #[cfg(feature = "opcua")]

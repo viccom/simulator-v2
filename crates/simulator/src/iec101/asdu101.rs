@@ -102,7 +102,10 @@ impl std::fmt::Display for Asdu101Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Asdu101Error::TooShort => {
-                write!(f, "101 ASDU shorter than the {MIN_LEN}-byte minimum (head + one IOA)")
+                write!(
+                    f,
+                    "101 ASDU shorter than the {MIN_LEN}-byte minimum (head + one IOA)"
+                )
             }
         }
     }
@@ -113,13 +116,13 @@ impl std::error::Error for Asdu101Error {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iec101::ft12;
     use crate::iec104::asdu::{
         check_clock_sync, check_gi, encode_element, CsVerdict, GiVerdict, COT_ACTCON,
         COT_ACTIVATION, COT_INTERROGATED, COT_SPONTANEOUS, TI_C_CS, TI_C_IC, TI_M_ME_NC,
         TI_M_SP_NA,
     };
     use crate::iec104::link;
-    use crate::iec101::ft12;
 
     /// Golden ASDU from the plan's line-contract table: M_SP_NA_1, COT=3,
     /// CA=1, IOA=0x1234, SPI=1 — the payload of the golden FT1.2 variable
@@ -143,7 +146,18 @@ mod tests {
     /// Hand-roll the 104 equivalent (cf. iec104::asdu tests' `cmd_frame`):
     /// placeholder APCI + 6-byte head + the same body.
     fn frame104(ti: u8, vsq: u8, cot_byte: u8, ca: u16, body: &[u8]) -> Vec<u8> {
-        let mut f = vec![link::START, 0, 0xAA, 0xBB, 0x10, 0x00, ti, vsq, cot_byte, 0x00];
+        let mut f = vec![
+            link::START,
+            0,
+            0xAA,
+            0xBB,
+            0x10,
+            0x00,
+            ti,
+            vsq,
+            cot_byte,
+            0x00,
+        ];
         f.extend_from_slice(&ca.to_le_bytes());
         f.extend_from_slice(body);
         f[1] = (f.len() - 2) as u8;
@@ -159,7 +173,10 @@ mod tests {
     #[test]
     fn assemble_layout_is_byte_exact_and_feeds_ft12_golden_frame() {
         let asdu = assemble_monitored(TI_M_SP_NA, COT_SPONTANEOUS, 1, 0x1234, &[0x01]);
-        assert_eq!(asdu, GOLDEN_ASDU, "golden sample bytes must match the wire contract");
+        assert_eq!(
+            asdu, GOLDEN_ASDU,
+            "golden sample bytes must match the wire contract"
+        );
         assert_eq!(asdu.len(), 8 + 1);
         assert_eq!(asdu[1], 0x01, "VSQ is single-object");
         assert_eq!(asdu[3], 0x00, "OA byte is always 0");
@@ -251,7 +268,11 @@ mod tests {
     #[test]
     fn peel_rejects_inputs_shorter_than_head_plus_ioa() {
         for len in 0..8 {
-            assert_eq!(peel(&vec![0u8; len]), Err(Asdu101Error::TooShort), "len={len}");
+            assert_eq!(
+                peel(&vec![0u8; len]),
+                Err(Asdu101Error::TooShort),
+                "len={len}"
+            );
         }
         let eight = asdu101(TI_M_SP_NA, 0x01, COT_SPONTANEOUS, 1, &[0x09, 0, 0]); // head + IOA
         let p = peel(&eight).expect("head + bare IOA peels");
@@ -269,7 +290,11 @@ mod tests {
         let gi = asdu101(TI_C_IC, 0x01, COT_ACTIVATION | 0x80, 1, &[0, 0, 0, 20]);
         let out = build_response_echo(&gi, COT_ACTCON).expect("command ASDU echoes");
         assert_eq!(out.len(), gi.len());
-        assert_eq!(out[2], COT_ACTCON | 0x80, "override + kept inbound test bit");
+        assert_eq!(
+            out[2],
+            COT_ACTCON | 0x80,
+            "override + kept inbound test bit"
+        );
         for (idx, (a, b)) in gi.iter().zip(out.iter()).enumerate() {
             if idx != 2 {
                 assert_eq!(a, b, "byte {idx} must be untouched");
@@ -282,7 +307,13 @@ mod tests {
         assert_eq!(out[2], COT_ACTCON, "P/N dropped, no test bit inbound");
 
         // A negative-confirm override spells its own P/N; test bit survives.
-        let both = asdu101(TI_C_IC, 0x01, COT_ACTIVATION | pn::NEG | 0x80, 1, &[0, 0, 0, 20]);
+        let both = asdu101(
+            TI_C_IC,
+            0x01,
+            COT_ACTIVATION | pn::NEG | 0x80,
+            1,
+            &[0, 0, 0, 20],
+        );
         let out = build_response_echo(&both, COT_ACTCON | pn::NEG).unwrap();
         assert_eq!(out[2], COT_ACTCON | pn::NEG | 0x80);
     }
@@ -307,13 +338,19 @@ mod tests {
     #[test]
     fn peel_agrees_with_104_peel_on_same_body() {
         let body = [0x2Au8, 0x00, 0x00, 0x01]; // IOA 42 + QCS
-        for cot_byte in [COT_ACTIVATION, COT_ACTIVATION | pn::NEG, COT_ACTIVATION | 0x80] {
+        for cot_byte in [
+            COT_ACTIVATION,
+            COT_ACTIVATION | pn::NEG,
+            COT_ACTIVATION | 0x80,
+        ] {
             let p104 = crate::iec104::asdu::peel(&frame104(45, 0x01, cot_byte, 1, &body))
                 .expect("104 frame peels");
-            let p101 = peel(&asdu101(45, 0x01, cot_byte, 1, &body))
-                .expect("101 ASDU peels");
+            let p101 = peel(&asdu101(45, 0x01, cot_byte, 1, &body)).expect("101 ASDU peels");
             assert_eq!(p101.ca, 1, "1-byte CA zero-extension == 104's 2-byte CA=1");
-            assert_eq!(p101, p104, "cot byte 0x{cot_byte:02X}: ti/vsq/cot/neg/test/ca/body all equal");
+            assert_eq!(
+                p101, p104,
+                "cot byte 0x{cot_byte:02X}: ti/vsq/cot/neg/test/ca/body all equal"
+            );
         }
     }
 }

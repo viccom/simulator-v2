@@ -539,14 +539,17 @@ fn monitored_template(point: &Iec104Point, value: &DataValue, cot: u8) -> Vec<u8
     asdu::assemble_monitored(point.ti, cot, point.ca, point.ioa, &element)
 }
 
-fn value_as_f64(value: &DataValue) -> f64 {
+/// Project a model value onto the f64 the ASDU element encoders expect.
+pub(crate) fn value_as_f64(value: &DataValue) -> f64 {
     match &value.value {
         Value::Bool(value) => f64::from(u8::from(*value)),
         value => value.as_f64().unwrap_or(0.0),
     }
 }
 
-fn qds(value: &DataValue) -> u8 {
+/// Model quality -> IEC 60870-5-4 QDS bits. Shared with the 101 face so both
+/// companions stamp the same quality onto identical values.
+pub(crate) fn qds(value: &DataValue) -> u8 {
     match value.quality {
         Quality::Good => 0,
         Quality::Uncertain => 0x40,

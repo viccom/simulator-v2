@@ -107,9 +107,12 @@ impl ModbusRtuServer {
             .drivers
             .get(driver_id)
             .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?;
-        let (transport, link) =
-            parse_transport(&cfg.options, &format!("/drivers/{driver_id}/options"))?;
-        if transport != Transport::Rtu {
+        let (transport, link) = parse_transport(
+            &cfg.options,
+            &format!("/drivers/{driver_id}/options"),
+            cfg.protocol,
+        )?;
+        if transport != Transport::Serial {
             anyhow::bail!("driver {driver_id:?} is not a modbus rtu instance");
         }
         let port_path = cfg

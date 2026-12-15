@@ -11,13 +11,13 @@ pub mod driver_rtu;
 pub mod iec101;
 #[cfg(feature = "iec104")]
 pub mod iec104;
-#[cfg(any(feature = "iec101", all(feature = "modbus", feature = "modbus-rtu")))]
-pub mod serial;
 pub mod manager;
 pub mod registry;
 #[cfg(feature = "rest")]
 pub mod rest;
 pub mod runner;
+#[cfg(any(feature = "iec101", all(feature = "modbus", feature = "modbus-rtu")))]
+pub mod serial;
 pub mod simulation;
 
 #[cfg(feature = "modbus")]

@@ -17,8 +17,11 @@ use crate::iec104_map::{Iec104Access, Iec104TypeId};
 use crate::model::Device;
 use crate::value::DataType;
 
-/// Maximum link-layer common address: 101 spells CA as one byte.
-pub const MAX_CA: u8 = 255;
+/// Common address every device uses when its binding does not name one.
+pub const DEFAULT_CA: u8 = 1;
+/// The 101 global-broadcast CA. A slave configured *as* the broadcast would
+/// answer every broadcast on the wire, so it is refused (same ruling as v1).
+pub const BROADCAST_CA: u8 = 255;
 
 /// ASDU type / access vocabulary alias for 101 bindings.
 ///
@@ -68,7 +71,14 @@ impl Iec101Map {
         }) {
             let device_pointer = format!("/devices/{}", device.id);
             let device_cfg = device_binding(device, &device_pointer)?;
-            let ca = device_cfg.ca.unwrap_or(1);
+            let ca = device_cfg.ca.unwrap_or(DEFAULT_CA);
+            if ca == BROADCAST_CA {
+                return Err(ValidationError::new(
+                    device_pointer,
+                    "iec101 ca must not be 255 (the 101 broadcast address; a slave cannot be the broadcast)",
+                )
+                .into());
+            }
             let base = device_cfg.ioa_base.unwrap_or(1).max(1);
             for variable in &device.variables {
                 let pointer = format!("/devices/{}/variables/{}", device.id, variable.id);
@@ -185,7 +195,10 @@ fn validate_ti(ti: u8, data_type: DataType, pointer: &str) -> Result<()> {
     } else {
         Err(ValidationError::new(
             pointer.to_string(),
-            format!("iec101 type id {ti} is not compatible with {}", data_type.as_str()),
+            format!(
+                "iec101 type id {ti} is not compatible with {}",
+                data_type.as_str()
+            ),
         )
         .into())
     }
@@ -331,17 +344,17 @@ devices:
         // An unknown key in the binding is a schema-visible mistake, not a typo
         // that silently drops the mapping.
         let error = load("{}", "{ ioa: 5, acceas: read_write }", "f32").expect_err("typo");
-        assert!(error.to_string().contains("invalid iec101 binding"), "{error}");
+        assert!(
+            error.to_string().contains("invalid iec101 binding"),
+            "{error}"
+        );
     }
 
     #[test]
     fn duplicate_ioa_is_rejected() {
         // Same IOA twice inside one device: the second allocation must collide
         // rather than silently alias two points to one address.
-        let dir = std::env::temp_dir().join(format!(
-            "sim-core-iec101-dup-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("sim-core-iec101-dup-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("plant.yaml");
         fs::write(
@@ -365,7 +378,10 @@ devices:
         .unwrap();
         let error = Model::load(&path).expect_err("duplicate ioa");
         let _ = fs::remove_dir_all(dir);
-        assert!(error.to_string().contains("duplicate iec101 ioa"), "{error}");
+        assert!(
+            error.to_string().contains("duplicate iec101 ioa"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -376,7 +392,11 @@ devices:
         let iec101 = loaded.iec101_map("__default__").expect("101 projection");
         assert_eq!(iec101.points[0].ioa, 21);
         assert!(
-            loaded.iec104_map("__default__").expect("104 projection").points.is_empty(),
+            loaded
+                .iec104_map("__default__")
+                .expect("104 projection")
+                .points
+                .is_empty(),
             "an iec101-only binding must not appear in the 104 map"
         );
     }

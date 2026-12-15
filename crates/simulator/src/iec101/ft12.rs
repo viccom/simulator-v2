@@ -153,7 +153,10 @@ fn parse_fixed(buf: &[u8]) -> Result<(Frame, usize), Ft12Error> {
     }
     let computed = checksum(&[c, addr]);
     if cs != computed {
-        return Err(Ft12Error::Checksum { computed, found: cs });
+        return Err(Ft12Error::Checksum {
+            computed,
+            found: cs,
+        });
     }
     Ok((Frame::Fixed { c, addr }, 5))
 }
@@ -191,7 +194,14 @@ fn parse_variable(buf: &[u8]) -> Result<(Frame, usize), Ft12Error> {
     if found != computed {
         return Err(Ft12Error::Checksum { computed, found });
     }
-    Ok((Frame::Variable { c: buf[4], addr: buf[5], asdu: buf[6..total - 2].to_vec() }, total))
+    Ok((
+        Frame::Variable {
+            c: buf[4],
+            addr: buf[5],
+            asdu: buf[6..total - 2].to_vec(),
+        },
+        total,
+    ))
 }
 
 /// Pop the next complete frame off a serial read buffer.
@@ -253,9 +263,23 @@ mod tests {
     const VAR_GOLDEN_ADDR: u8 = 0x01;
     const VAR_GOLDEN_ASDU: [u8; 9] = [0x01, 0x01, 0x03, 0x00, 0x01, 0x34, 0x12, 0x00, 0x01];
     const VAR_GOLDEN: [u8; 17] = [
-        0x68, 0x0B, 0x0B, 0x68, VAR_GOLDEN_C, VAR_GOLDEN_ADDR, //
-        0x01, 0x01, 0x03, 0x00, 0x01, 0x34, 0x12, 0x00, 0x01, //
-        0x56, 0x16,
+        0x68,
+        0x0B,
+        0x0B,
+        0x68,
+        VAR_GOLDEN_C,
+        VAR_GOLDEN_ADDR, //
+        0x01,
+        0x01,
+        0x03,
+        0x00,
+        0x01,
+        0x34,
+        0x12,
+        0x00,
+        0x01, //
+        0x56,
+        0x16,
     ];
 
     // ------------------------------------------------------------------
@@ -267,7 +291,11 @@ mod tests {
     #[test]
     fn fixed_golden_samples_build_byte_exact_and_roundtrip() {
         for (c, addr, wire) in FIXED_GOLDEN {
-            assert_eq!(build_fixed(c, addr), wire, "build_fixed(0x{c:02X}, 0x{addr:02X})");
+            assert_eq!(
+                build_fixed(c, addr),
+                wire,
+                "build_fixed(0x{c:02X}, 0x{addr:02X})"
+            );
             assert_eq!(
                 parse(&wire),
                 Ok((Frame::Fixed { c, addr }, 5)),
@@ -282,11 +310,24 @@ mod tests {
     #[test]
     fn checksum_is_arithmetic_sum_not_xor() {
         assert_eq!(checksum(&[0x7B, 0x01]), 0x7C);
-        assert_ne!(0x7B ^ 0x01, 0x7C, "XOR would compute 0x7A — wrong algorithm");
+        assert_ne!(
+            0x7B ^ 0x01,
+            0x7C,
+            "XOR would compute 0x7A — wrong algorithm"
+        );
         assert_eq!(checksum(&[0xFF, 0x02]), 0x01, "sum wraps mod 256");
         assert_eq!(checksum(&[]), 0x00);
         // The golden request-class-2 frame only parses under the sum rule.
-        assert_eq!(parse(&FIXED_GOLDEN[5].2), Ok((Frame::Fixed { c: 0x7B, addr: 0x01 }, 5)));
+        assert_eq!(
+            parse(&FIXED_GOLDEN[5].2),
+            Ok((
+                Frame::Fixed {
+                    c: 0x7B,
+                    addr: 0x01
+                },
+                5
+            ))
+        );
     }
 
     /// The golden variable frame builds to the exact plan bytes (L written
@@ -301,7 +342,11 @@ mod tests {
         assert_eq!(
             parse(&VAR_GOLDEN),
             Ok((
-                Frame::Variable { c: VAR_GOLDEN_C, addr: VAR_GOLDEN_ADDR, asdu: VAR_GOLDEN_ASDU.to_vec() },
+                Frame::Variable {
+                    c: VAR_GOLDEN_C,
+                    addr: VAR_GOLDEN_ADDR,
+                    asdu: VAR_GOLDEN_ASDU.to_vec()
+                },
                 VAR_GOLDEN.len()
             ))
         );
@@ -336,10 +381,16 @@ mod tests {
         // CS corrupted: computed stays 0x41 (0x40 + 0x01), wire says 0x42.
         assert_eq!(
             parse(&[0x10, 0x40, 0x01, 0x42, 0x16]),
-            Err(Ft12Error::Checksum { computed: 0x41, found: 0x42 })
+            Err(Ft12Error::Checksum {
+                computed: 0x41,
+                found: 0x42
+            })
         );
         // CS accidentally right but the terminator is not 0x16.
-        assert_eq!(parse(&[0x10, 0x40, 0x01, 0x41, 0x99]), Err(Ft12Error::BadEnd(0x99)));
+        assert_eq!(
+            parse(&[0x10, 0x40, 0x01, 0x41, 0x99]),
+            Err(Ft12Error::BadEnd(0x99))
+        );
     }
 
     /// A corrupted variable-frame CKS and a wrong terminator are both
@@ -348,7 +399,13 @@ mod tests {
     fn bad_variable_checksum_and_end_byte_are_rejected() {
         let mut wire = VAR_GOLDEN;
         wire[15] ^= 0x01; // CKS: 0x56 -> 0x57
-        assert_eq!(parse(&wire), Err(Ft12Error::Checksum { computed: 0x56, found: 0x57 }));
+        assert_eq!(
+            parse(&wire),
+            Err(Ft12Error::Checksum {
+                computed: 0x56,
+                found: 0x57
+            })
+        );
         let mut wire = VAR_GOLDEN;
         wire[16] = 0x00; // terminator
         assert_eq!(parse(&wire), Err(Ft12Error::BadEnd(0x00)));
@@ -415,7 +472,13 @@ mod tests {
     #[test]
     fn coalesced_frames_are_taken_one_per_call_and_residue_kept() {
         let mut buf = [FIXED_GOLDEN[0].2.as_slice(), VAR_GOLDEN.as_slice()].concat();
-        assert_eq!(take_next_frame(&mut buf), Some(Frame::Fixed { c: 0x40, addr: 0x01 }));
+        assert_eq!(
+            take_next_frame(&mut buf),
+            Some(Frame::Fixed {
+                c: 0x40,
+                addr: 0x01
+            })
+        );
         assert_eq!(buf, VAR_GOLDEN, "second frame fully preserved");
         assert_eq!(
             take_next_frame(&mut buf),
@@ -434,8 +497,17 @@ mod tests {
     #[test]
     fn garbage_prefix_including_lone_e5_resyncs_to_next_start() {
         let good = FIXED_GOLDEN[3].2; // 10 49 01 4A 16
-        let mut buf = [0xE5, 0x00, 0x37, 0xE5].into_iter().chain(good).collect::<Vec<_>>();
-        assert_eq!(take_next_frame(&mut buf), Some(Frame::Fixed { c: 0x49, addr: 0x01 }));
+        let mut buf = [0xE5, 0x00, 0x37, 0xE5]
+            .into_iter()
+            .chain(good)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            take_next_frame(&mut buf),
+            Some(Frame::Fixed {
+                c: 0x49,
+                addr: 0x01
+            })
+        );
         assert!(buf.is_empty());
     }
 
@@ -453,21 +525,46 @@ mod tests {
     #[test]
     fn corrupted_frames_are_dropped_and_stream_resyncs() {
         // Bad fixed CS, then a good frame.
-        let mut buf = [[0x10, 0x40, 0x01, 0x42, 0x16].as_slice(), FIXED_GOLDEN[3].2.as_slice()].concat();
-        assert_eq!(take_next_frame(&mut buf), Some(Frame::Fixed { c: 0x49, addr: 0x01 }));
+        let mut buf = [
+            [0x10, 0x40, 0x01, 0x42, 0x16].as_slice(),
+            FIXED_GOLDEN[3].2.as_slice(),
+        ]
+        .concat();
+        assert_eq!(
+            take_next_frame(&mut buf),
+            Some(Frame::Fixed {
+                c: 0x49,
+                addr: 0x01
+            })
+        );
         assert!(buf.is_empty());
 
         // Bad variable CKS (0x56 -> 0xA9), then a good frame.
         let mut bad_var = VAR_GOLDEN;
         bad_var[15] ^= 0xFF;
         let mut buf = [bad_var.as_slice(), FIXED_GOLDEN[3].2.as_slice()].concat();
-        assert_eq!(take_next_frame(&mut buf), Some(Frame::Fixed { c: 0x49, addr: 0x01 }));
+        assert_eq!(
+            take_next_frame(&mut buf),
+            Some(Frame::Fixed {
+                c: 0x49,
+                addr: 0x01
+            })
+        );
         assert!(buf.is_empty());
 
         // Oversized L (250), then a good frame.
-        let mut buf =
-            [vec![0x68, 250, 250, 0x68, 0x00, 0x01, 0x02, 0x03], FIXED_GOLDEN[3].2.to_vec()].concat();
-        assert_eq!(take_next_frame(&mut buf), Some(Frame::Fixed { c: 0x49, addr: 0x01 }));
+        let mut buf = [
+            vec![0x68, 250, 250, 0x68, 0x00, 0x01, 0x02, 0x03],
+            FIXED_GOLDEN[3].2.to_vec(),
+        ]
+        .concat();
+        assert_eq!(
+            take_next_frame(&mut buf),
+            Some(Frame::Fixed {
+                c: 0x49,
+                addr: 0x01
+            })
+        );
         assert!(buf.is_empty());
     }
 }

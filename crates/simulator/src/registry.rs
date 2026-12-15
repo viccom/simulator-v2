@@ -159,8 +159,8 @@ fn protocol_name(protocol: sim_core::config::Protocol) -> &'static str {
 fn face_compiled(protocol: sim_core::config::Protocol, transport: Transport) -> bool {
     use sim_core::config::Protocol;
     // Each arm names the features gating its driver module. Reserved faces
-    // (every M5 protocol, and rtu on a non-Modbus protocol) fall through and
-    // report Unsupported.
+    // (pmu/s7/eip/melsec/fins/dlms, and rtu on a non-Modbus protocol) fall
+    // through and report Unsupported.
     match protocol {
         Protocol::Modbus => {
             cfg!(feature = "modbus")
@@ -168,6 +168,7 @@ fn face_compiled(protocol: sim_core::config::Protocol, transport: Transport) -> 
         }
         Protocol::Opcua => cfg!(feature = "opcua") && transport == Transport::Tcp,
         Protocol::Iec104 => cfg!(feature = "iec104") && transport == Transport::Tcp,
+        Protocol::Iec101 => cfg!(feature = "iec101") && transport == Transport::Serial,
         _ => false,
     }
 }
@@ -179,7 +180,7 @@ fn face_compiled(protocol: sim_core::config::Protocol, transport: Transport) -> 
 fn face_name(protocol: sim_core::config::Protocol, transport: Transport) -> &'static str {
     use sim_core::config::Protocol;
     match (protocol, transport) {
-        (Protocol::Modbus, Transport::Rtu) => "modbus-rtu",
+        (Protocol::Modbus, Transport::Serial) => "modbus-rtu",
         _ => protocol_name(protocol),
     }
 }
@@ -188,9 +189,9 @@ fn face_name(protocol: sim_core::config::Protocol, transport: Transport) -> &'st
 /// parsed. `validate_all` reports a bad transport before any status is read, so
 /// constructing a handle must not fail here.
 fn transport_of(cfg: &DriverCfg) -> Transport {
-    sim_core::transport::parse_transport(&cfg.options, "/drivers/x/options")
+    sim_core::transport::parse_transport(&cfg.options, "/drivers/x/options", cfg.protocol)
         .map(|(transport, _)| transport)
-        .unwrap_or_default()
+        .unwrap_or_else(|_| Transport::default_for(cfg.protocol))
 }
 
 #[cfg(test)]

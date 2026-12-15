@@ -79,6 +79,11 @@ path = "tests/modbus_rtu_e2e.rs"
 required-features = ["modbus", "modbus-rtu"]
 
 [[test]]
+name = "iec101_e2e"
+path = "tests/iec101_e2e.rs"
+required-features = ["iec101"]
+
+[[test]]
 name = "opcua_e2e"
 path = "tests/opcua_e2e.rs"
 required-features = ["opcua", "lua"]
@@ -99,7 +104,7 @@ opcua = ["dep:async-opcua"]
 modbus = []
 modbus-rtu = ["modbus", "dep:serialport"]
 iec104 = []
-iec101 = []
+iec101 = ["dep:serialport"]
 pmu = []
 s7 = []
 eip = []

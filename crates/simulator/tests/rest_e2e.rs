@@ -162,9 +162,19 @@ async fn rest_exposes_features_model_devices_values_and_health() {
         !compiled.iter().any(|feature| feature == "iec104"),
         "{compiled:?}"
     );
-    // M5 protocols are reserved in the feature matrix but not registered, so they
+    #[cfg(feature = "iec101")]
+    assert!(
+        compiled.iter().any(|feature| feature == "iec101"),
+        "{compiled:?}"
+    );
+    #[cfg(not(feature = "iec101"))]
+    assert!(
+        !compiled.iter().any(|feature| feature == "iec101"),
+        "{compiled:?}"
+    );
+    // Protocols still reserved in the feature matrix but not registered, so they
     // must never show up here even in the `full` build.
-    for reserved in ["iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms"] {
+    for reserved in ["pmu", "s7", "eip", "melsec", "fins", "dlms"] {
         assert!(
             !compiled.iter().any(|feature| feature == reserved),
             "features endpoint advertised unimplemented protocol {reserved:?}"
