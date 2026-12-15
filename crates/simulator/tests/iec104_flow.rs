@@ -671,3 +671,105 @@ fn check_command_reports_the_flow_error() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+/// T6.3 reached through the **lifecycle**, not only through `check`: a bad
+/// window must be refused by `reload_config` while the running face keeps
+/// serving the old model, and a legal timing change must classify as
+/// restart-required rather than being applied live. Validation living in
+/// sim-core is what makes both entry points refuse it, so both are exercised.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flow_timings_go_through_the_lifecycle_and_apply_mode() {
+    let dir = temp_dir("lifecycle");
+    let path = dir.join("plant.yaml");
+    fs::write(
+        &path,
+        project("k: 12, w: 8, t1_ms: 3000, t2_ms: 1000, t3_ms: 4000"),
+    )
+    .unwrap();
+    let model = Arc::new(Model::load(&path).expect("valid timings must load"));
+    let mut manager = simulator::manager::DriverManager::start(model).expect("start");
+    assert!(manager.is_ready());
+    let version = manager.model_version();
+    let bind = manager.driver_status()[0]
+        .bind
+        .clone()
+        .expect("the iec104 face must report its bound address");
+
+    // t2 >= t1 is impossible, so a reload carrying it must be refused outright.
+    fs::write(
+        &path,
+        project("k: 12, w: 8, t1_ms: 1000, t2_ms: 1000, t3_ms: 4000"),
+    )
+    .unwrap();
+    let error = manager
+        .reload_config()
+        .expect_err("t2 == t1 must be refused at reload");
+    assert!(error.to_string().contains("t2_ms < t1_ms"), "{error}");
+    assert_eq!(
+        manager.model_version(),
+        version,
+        "a refused reload must not bump the model version"
+    );
+    assert!(
+        manager.is_ready(),
+        "a refused reload must keep the face ready"
+    );
+    assert_eq!(
+        manager.driver_status()[0].bind.as_deref(),
+        Some(bind.as_str()),
+        "a refused reload must keep the same bound address"
+    );
+    // The old projection is still answering on that address, not merely
+    // reported as running: STARTDT must still get its confirmation.
+    let mut probe = TcpStream::connect(&bind).expect("face must still accept");
+    probe
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("read timeout");
+    probe
+        .write_all(&link::build_u(link::UKind::StartDtAct))
+        .expect("send STARTDT");
+    let mut head = [0u8; 2];
+    probe.read_exact(&mut head).expect("STARTDT CON");
+    let mut rest = vec![0u8; usize::from(head[1])];
+    probe.read_exact(&mut rest).expect("STARTDT CON body");
+    assert_eq!(
+        link::parse_apci(&[head.as_slice(), &rest].concat()),
+        Ok(link::FrameType::U(link::UKind::StartDtCon)),
+        "the surviving face must still speak the protocol"
+    );
+    drop(probe);
+
+    // A legal timing change is a protocol-stack parameter: restart-required.
+    let mut cfg = manager.model().drivers["iec1"].clone();
+    cfg.options
+        .insert("t1_ms".to_string(), serde_yaml::from_str("2500").unwrap());
+    assert_eq!(
+        manager
+            .apply_driver_cfg("iec1", cfg)
+            .expect("t1=2500 with t2=1000 < t1 < t3=4000 is valid"),
+        simulator::manager::ApplyMode::Restart,
+        "flow options must never be reported as live"
+    );
+    assert_eq!(manager.model_version(), version + 1);
+
+    // And the PUT path refuses the same impossible window the reload path does.
+    let mut broken = manager.model().drivers["iec1"].clone();
+    broken
+        .options
+        .insert("k".to_string(), serde_yaml::from_str("0").unwrap());
+    broken
+        .options
+        .insert("w".to_string(), serde_yaml::from_str("1").unwrap());
+    let error = manager
+        .apply_driver_cfg("iec1", broken)
+        .expect_err("k = 0 would deadlock the send window");
+    assert!(error.to_string().contains("k"), "{error}");
+    assert_eq!(
+        manager.model_version(),
+        version + 1,
+        "a refused driver update must not bump the model version either"
+    );
+
+    manager.stop();
+    let _ = fs::remove_dir_all(dir);
+}

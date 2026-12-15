@@ -951,7 +951,7 @@ P0/P1/P2/P3 四档重排（T6.1 作废，新增 T6.11/T6.11a/T6.12/T6.13/T6.14�
 命令与真实输出：
 
 ```text
-cargo test -j 2 -p simulator --test iec104_flow         -> 8 passed
+cargo test -j 2 -p simulator --test iec104_flow         -> 9 passed
 cargo test -j 2 -p simulator --test iec104_e2e          -> 3 passed
 cargo test -j 2 -p simulator --test iec104_third_party  -> 1 passed
 cargo test -j 2 -p sim-core iec104_flow                 -> 4 passed
@@ -972,6 +972,14 @@ cargo test -j 2 -p sim-core iec104_flow                 -> 4 passed
 - STARTDT 现在重置序列号纪元（旧的单任务实现漏了这步，v1 有）。
 - 伪确认码：未识别 TI 回 `44|P/N`，非本实例映射的 CA 回 `46|P/N`（CA 集合取自该 driver 的
   投影，不是单一 default_ca）；只读点 / 未映射 IOA / 类型不匹配仍回 `7|P/N`。
+
+生命周期接线（`flow_timings_go_through_the_lifecycle_and_apply_mode`）：校验放 sim-core 只保证
+「能拒」，这条保证「拒得起」——把非法计时写进当前配置路径后 `reload_config` 必须失败，且
+model_version 不变、face 仍 ready、**绑定地址不变**、原地址上仍能完成 STARTDT 握手（旧投影真的
+还在服务，不只是状态字段写着 running）。合法计时变更必须报 `ApplyMode::Restart`。
+
+这条用例自我验证过一次：最初写成 modbus 驱动时因协议作用域不符而失败，说明校验确实按协议
+生效，而不是对所有驱动无条件套用。
 
 配置与校验：`drivers.{id}.options.{t1_ms,t2_ms,t3_ms,k,w}` 由
 `sim-core::iec104_flow::Iec104Flow` 解析并校验（`t2 < t1 < t3`、`k >= 1`、
@@ -1087,7 +1095,7 @@ cargo test -j 2 -p simulator --test migration            -> 4 passed
 
 ```text
 just gate-full   -> EXIT=0（65 个 test result: ok 块）
-cargo test -j 2 --workspace                -> 179 passed / 0 failed
+cargo test -j 2 --workspace                -> 180 passed / 0 failed
 cargo test -j 2 -p simulator --features full --lib -> 162 passed
 cargo test -j 2 -p simulator --no-default-features --features rest -> 通过
 ```
