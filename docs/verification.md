@@ -627,3 +627,50 @@ PMU（mgmt+data）、S7、EtherNet/IP（explicit + Class 1）、MELSEC、FINS（
 SIGTERM 后退出码 0。
 
 结论：M5 gate pass。停止于 T5.11，不进入后续版本。
+
+### 2026-12-16 / M5 收口 / T5.12 MELSEC+FINS 字序 high_low
+
+image 层单测（此前两文件无测试模块，HighLow 分支全仓零断言）：
+
+    cargo test -j 2 -p simulator --features full --lib melsec::image
+    -> high_low_word_order_is_the_inverse_of_low_high ... ok
+    -> high_low_round_trips_every_32_bit_type ... ok
+    -> decoding_with_the_wrong_order_yields_a_different_value ... ok
+    -> sixteen_bit_types_ignore_word_order ... ok            (4 passed)
+
+    cargo test -j 2 -p simulator --features full --lib fins::image  -> 同上 4 passed
+
+e2e 用第三方客户端读**原始字序列**，让线序本身可断言：
+
+    cargo test -j 2 -p simulator --features melsec --test melsec_e2e
+    -> melsec_3e_4e_words_bits_and_writeback ... ok
+    -> melsec_high_low_word_order_reverses_32bit_values ... ok   (2 passed)
+
+    cargo test -j 2 -p simulator --features fins --test fins_e2e
+    -> fins_udp_and_tcp_words_bits_and_writeback ... ok
+    -> fins_high_low_word_order_reverses_32bit_values ... ok     (2 passed)
+
+关键断言：`D120`/`DM120`（u32 = 0xEE6B_2800）在 high_low 下是 `[0xEE6B, 0x2800]`，
+而 low_high 用例断言 `[0x2800, 0xEE6B]`——两者互为逆序；i32 0xFFFE_1DC0、f32 0x3FC0_0000
+同样翻转；写回 `[0x4000, 0x0000]` 只在高字在前时才等于 2.0f32，模型确实收到 2.0，
+证明读写两侧共用同一规则。「字序配错必然可观测」由 image 单测
+`decoding_with_the_wrong_order_yields_a_different_value` 覆盖：同一组线字用另一种字序解码
+得到 `0x1234_ABCD`（对 `0xABCD_1234`），两分支不会静默等价。
+
+顺带修复（HEAD 遗留缺陷，非本轮引入）：
+`cargo test -j 2 -p simulator --features full --lib` 在 `git stash` 回到 HEAD 同样失败：
+
+    registry::tests::registry_rejects_protocols_that_are_not_compiled_in
+    -> panicked at crates/simulator/src/registry.rs:244: unimplemented protocol must be rejected: ()
+
+根因：D61 把 M5 七协议注册进 `Registry::face_compiled` 后，该测试仍按 M4 前提断言
+「这七协议永远必须 Unsupported」。`gate-full` 的 lib 测试只跑 default 档，所以漏网——
+这就是 T6.7 的实际后果。测试改为按 `cfg!(feature = …)` 双向断言：
+
+    cargo test -j 2 -p simulator --lib                                  -> 47 passed (default，七面未编入 → Unsupported)
+    cargo test -j 2 -p simulator --no-default-features --features rest --lib -> 4 passed  (minimal → Unsupported)
+    cargo test -j 2 -p simulator --features full --lib registry         -> 3 passed  (full → validate 通过)
+
+    cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings -> Finished
+
+结论：pass。

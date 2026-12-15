@@ -7,9 +7,9 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done**；M5 收口补漏（T5.12/T5.13）进行中 |
-| 当前 task | T5.11 已完成；审查新增 T5.12（字序测试）与 T5.13（D37 告警）待实现 |
-| 下一个动作 | 实现 T5.12 与 T5.13，然后重跑 `just gate` |
+| 当前 milestone | **M1–M5 done**；M5 收口补漏 T5.12 done，T5.13 进行中 |
+| 当前 task | T5.12 已完成；T5.13（D37 无质量协议质量告警）进行中 |
+| 下一个动作 | 实现 T5.13（`QualityWatcher`），然后重跑 `just gate` |
 | 阻塞 | 无 |
 | 最近代码提交 | M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration/differential、`6a8afb2` type library；final gate commit 见 HEAD |
 | 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0）：workspace 141 例；七协议 e2e + RTU + migration/differential/examples + full smoke + feature matrix |
@@ -136,7 +136,7 @@
 | T5.9 v1 migration + differential | done | `migrate.rs` + `simulator migrate` CLI；`tests/migration.rs` 2 例、`tests/differential.rs` 4 例；真实 100 点 v1 fixture |
 | T5.10 设备类型库 + examples | done | `types/` 8 类模板；`new-device` CLI；`tests/examples.rs` 3 例；`docs/config-reference.md` |
 | T5.11 final gate | done | `just gate-full` EXIT=0；workspace 141；全协议 e2e + full smoke + 文档收口 |
-| T5.12 MELSEC/FINS 字序 high_low | pending | 审查发现：实现有 HighLow 分支但零断言（T5.5/T5.6 计划列了「字序」） |
+| T5.12 MELSEC/FINS 字序 high_low | done | `melsec/image.rs` + `fins/image.rs` 各 4 单测；`*_high_low_word_order_reverses_32bit_values` e2e 各 1 例（原始字序列 + 写回）；顺带修 registry full 档失效断言 |
 | T5.13 D37 无质量协议质量告警 | pending | 审查发现：7 个无质量面只取 value，degraded 的 Bad 静默返回（形态见 D63） |
 
 ### 2026-12-15 / M5 / T5.8 Modbus RTU

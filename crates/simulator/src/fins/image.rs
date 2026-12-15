@@ -481,3 +481,74 @@ fn warn_missing(st: &mut ImageState, point: &str) {
         eprintln!("[fins] mapped point {point} missing; reads 0 until it appears");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T5.12: the FINS `word_order` knob is the same idea as MELSEC's — 32-bit
+    /// values occupy two words and `high_low` puts the high word at the lower
+    /// address. The HighLow branch previously had no assertions at all.
+    #[test]
+    fn high_low_word_order_is_the_inverse_of_low_high() {
+        for (ty, value) in [
+            (FinsType::U32, 0xABCD_1234u32 as f64),
+            (FinsType::I32, -123_456i32 as u32 as f64),
+            (FinsType::F32, 1.5f32 as f64),
+        ] {
+            let low_high = encode_value(ty, value, FinsWordOrder::LowHigh);
+            let high_low = encode_value(ty, value, FinsWordOrder::HighLow);
+            assert_eq!(low_high.len(), 2, "{ty:?} must occupy two words");
+            assert_eq!(high_low.len(), 2, "{ty:?} must occupy two words");
+            assert_eq!(
+                high_low,
+                [low_high[1], low_high[0]],
+                "{ty:?}: high_low must swap the low_high pair"
+            );
+        }
+    }
+
+    #[test]
+    fn high_low_round_trips_every_32_bit_type() {
+        let bits = 0xABCD_1234u32;
+        for (ty, value) in [
+            (FinsType::U32, bits as f64),
+            (FinsType::I32, bits as i32 as f64),
+            (FinsType::F32, f32::from_bits(bits) as f64),
+        ] {
+            let words = encode_value(ty, value, FinsWordOrder::HighLow);
+            let back = decode_value(ty, &words, FinsWordOrder::HighLow).expect("decode");
+            assert!(
+                (back - value).abs() <= (value.abs() * 1e-6).max(1.0),
+                "{ty:?}: {value} round-tripped to {back}"
+            );
+        }
+        let words = encode_value(FinsType::F32, 1.5, FinsWordOrder::HighLow);
+        assert_eq!(
+            decode_value(FinsType::F32, &words, FinsWordOrder::HighLow),
+            Some(1.5)
+        );
+    }
+
+    #[test]
+    fn decoding_with_the_wrong_order_yields_a_different_value() {
+        let words = encode_value(FinsType::U32, 0xABCD_1234u32 as f64, FinsWordOrder::HighLow);
+        let as_high_low = decode_value(FinsType::U32, &words, FinsWordOrder::HighLow).unwrap();
+        let as_low_high = decode_value(FinsType::U32, &words, FinsWordOrder::LowHigh).unwrap();
+        assert_eq!(as_high_low, 0xABCD_1234u32 as f64);
+        assert_ne!(as_low_high, as_high_low, "a wrong word_order must show up");
+        assert_eq!(as_low_high, 0x1234_ABCDu32 as f64);
+    }
+
+    #[test]
+    fn sixteen_bit_types_ignore_word_order() {
+        for ty in [FinsType::U16, FinsType::I16] {
+            let value = 4660_f64;
+            assert_eq!(
+                encode_value(ty, value, FinsWordOrder::LowHigh),
+                encode_value(ty, value, FinsWordOrder::HighLow),
+                "{ty:?} is a single word, so the order must not matter"
+            );
+        }
+    }
+}

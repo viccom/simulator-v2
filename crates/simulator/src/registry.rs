@@ -222,30 +222,49 @@ mod tests {
         cfg_with(Protocol::Modbus, bind)
     }
 
+    /// The feature gating each M5 face, so one list drives both the compiled and
+    /// the trimmed expectation instead of hard-coding "always rejected".
+    fn m5_faces() -> Vec<(Protocol, bool)> {
+        vec![
+            (Protocol::Iec101, cfg!(feature = "iec101")),
+            (Protocol::Pmu, cfg!(feature = "pmu")),
+            (Protocol::S7, cfg!(feature = "s7")),
+            (Protocol::Eip, cfg!(feature = "eip")),
+            (Protocol::Melsec, cfg!(feature = "melsec")),
+            (Protocol::Fins, cfg!(feature = "fins")),
+            (Protocol::Dlms, cfg!(feature = "dlms")),
+        ]
+    }
+
     #[test]
     fn registry_rejects_protocols_that_are_not_compiled_in() {
-        // M4 reserves the iec101/pmu/s7/eip/melsec/fins/dlms feature names without
-        // registering a driver, so an enabled driver on those protocols must fail
-        // validation instead of pretending to work at runtime.
-        for protocol in [
-            Protocol::Iec101,
-            Protocol::Pmu,
-            Protocol::S7,
-            Protocol::Eip,
-            Protocol::Melsec,
-            Protocol::Fins,
-            Protocol::Dlms,
-        ] {
+        // A face is only usable once its feature is compiled in (D61 registered
+        // the M5 drivers, so this is no longer "always rejected"): with the
+        // feature off, validation must fail as Unsupported rather than pretend
+        // to work at runtime; with it on, the same config must validate.
+        for (protocol, compiled) in m5_faces() {
+            let bind = if protocol == Protocol::Iec101 {
+                // 101 is serial-only (D59); a host:port bind is refused before
+                // the feature question even arises.
+                "/dev/ttyUSB-sim-v2"
+            } else {
+                "127.0.0.1:0"
+            };
             let mut drivers = BTreeMap::new();
-            drivers.insert("p".to_string(), cfg_with(protocol, Some("127.0.0.1:0")));
+            drivers.insert("p".to_string(), cfg_with(protocol, Some(bind)));
             let registry = Registry::new(drivers);
-            let error = registry
-                .validate_all()
-                .expect_err("unimplemented protocol must be rejected");
-            assert!(
-                matches!(error, DriverError::Unsupported(ref id, _) if id == "p"),
-                "unexpected error for {protocol:?}: {error}"
-            );
+            let result = registry.validate_all();
+            if compiled {
+                result.unwrap_or_else(|error| {
+                    panic!("{protocol:?} is compiled in, so it must validate: {error}")
+                });
+            } else {
+                let error = result.expect_err("{protocol:?} must be rejected when not compiled");
+                assert!(
+                    matches!(error, DriverError::Unsupported(ref id, _) if id == "p"),
+                    "unexpected error for {protocol:?}: {error}"
+                );
+            }
         }
     }
 

@@ -437,6 +437,22 @@ M5 gate 后做了「计划 vs 代码」逐项审查（读断言，不看状态�
 - 验收：`cargo test -j 2 -p simulator --test melsec_e2e --test fins_e2e`；
   `cargo test -j 2 -p simulator --lib melsec fins`。
 
+#### T5.12 完成记录（2026-12-16）
+
+- 单测：`melsec/image.rs` 与 `fins/image.rs` 各新增 4 例（此前两文件的 image 层**没有测试模块**）：
+  high_low 与 low_high 字序互为逆序、32 位三类型（u32/i32/f32）在 high_low 下往返、
+  用错字序解码必然得到不同值（防两分支退化成一回事）、16 位类型不受字序影响。
+- e2e：`melsec_high_low_word_order_reverses_32bit_values`、
+  `fins_high_low_word_order_reverses_32bit_values` 各 1 例，用第三方客户端读**原始字序列**
+  断言线序（D120 u32=0xEE6B2800 → `[0xEE6B, 0x2800]`，与 low_high 断言的 `[0x2800, 0xEE6B]` 相反），
+  并写回原始双字验证读写两侧同规则（`[0x4000, 0x0000]` → 模型 2.0f32）。
+  `write_project` 增加 `word_order` 形参，原用例固定传 `low_high` 保持既有断言不变。
+- 顺带修掉一个 HEAD 遗留缺陷：`registry::tests::registry_rejects_protocols_that_are_not_compiled_in`
+  仍按 M4 前提断言「M5 七协议一律拒绝」，而 D61 已把它们注册进 `face_compiled`；full 档
+  `cargo test --lib` 直接失败。默认档能过，所以 `gate-full` 没抓到——这正是 T6.7（full 档未入闸）
+  的实例。测试改为按 `cfg!(feature = …)` 双向断言：编入必须 validate 通过，未编入必须 Unsupported。
+  已在 default / minimal / full 三档分别验证。
+
 ### T5.13 D37 质量投影在无质量协议上落地
 
 - 背景：D37 要求无质量协议「有失败响应则用失败响应，否则返回最后值 + 一次性 warn」。实际

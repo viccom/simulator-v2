@@ -26,7 +26,7 @@ fn temp_dir(name: &str) -> PathBuf {
 
 use std::fs;
 
-fn write_project(dir: &Path, udp: u16, tcp: u16) -> PathBuf {
+fn write_project(dir: &Path, udp: u16, tcp: u16, word_order: &str) -> PathBuf {
     let path = dir.join("plant.yaml");
     fs::write(
         &path,
@@ -77,7 +77,7 @@ drivers:
     options:
       tcp_bind: "127.0.0.1:{tcp}"
       node: 1
-      word_order: low_high
+      word_order: {word_order}
       mappings:
         - {{ point: dev1.dm_u16, area: DM, address: 100, type: u16 }}
         - {{ point: dev1.dm_i16, area: DM, address: 101, type: i16 }}
@@ -183,7 +183,7 @@ async fn fins_udp_and_tcp_words_bits_and_writeback() {
     };
     let udp = pick();
     let tcp_port = pick();
-    let path = write_project(&dir, udp, tcp_port);
+    let path = write_project(&dir, udp, tcp_port, "low_high");
 
     let model = Arc::new(Model::load(&path).expect("load"));
     let mut sim = SimulationHandle::new(model.clone()).expect("sim");
@@ -346,6 +346,63 @@ async fn fins_udp_and_tcp_words_bits_and_writeback() {
     assert_eq!(tcp_read_dm(&mut tcp2, 100, 0x4A), 4660);
 
     slave.stop().expect("stop fins again");
+    sim.stop();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// T5.12: the same point table served with `word_order: high_low` must place
+/// the high word at the lower address, and reassemble a client write under the
+/// same rule. The main e2e pins the `low_high` wire order; until this case the
+/// HighLow branch of the FINS image had no assertion anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fins_high_low_word_order_reverses_32bit_values() {
+    let dir = temp_dir("high-low");
+    let pick = || {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let udp = pick();
+    let tcp_port = pick();
+    let path = write_project(&dir, udp, tcp_port, "high_low");
+
+    let model = Arc::new(Model::load(&path).expect("load"));
+    let mut sim = SimulationHandle::new(model.clone()).expect("sim");
+    let mut slave = FinsServer::bind(&model, "fins1").expect("bind fins");
+    slave
+        .start(DriverCtx { state: sim.state() })
+        .expect("start fins");
+
+    let client = Client::new(ClientConfig::new(Ipv4Addr::LOCALHOST, 1, 1).with_port(udp))
+        .expect("fins udp client");
+
+    // dev1.dm_u32 = 4_000_000_000 = 0xEE6B_2800 → high word first, the exact
+    // inverse of the [0x2800, 0xEE6B] the low_high e2e asserts.
+    assert_eq!(
+        client.read(MemoryArea::DM, 120, 2).unwrap(),
+        [0xEE6B, 0x2800],
+        "high_low must emit the high word first"
+    );
+    // dev1.dm_i32 = -123_456 → 0xFFFE_1DC0.
+    assert_eq!(
+        client.read(MemoryArea::DM, 130, 2).unwrap(),
+        [0xFFFE, 0x1DC0]
+    );
+    // dev1.dm_f32 = 1.5 → 0x3FC0_0000.
+    assert_eq!(
+        client.read(MemoryArea::DM, 110, 2).unwrap(),
+        [0x3FC0, 0x0000]
+    );
+    // A single-word mapping is unaffected by the order.
+    assert_eq!(client.read(MemoryArea::DM, 100, 1).unwrap(), [4660]);
+
+    // Writes use the same rule: [0x4000, 0x0000] is 2.0f32 only when the first
+    // word is the high one, so this proves the read and write sides agree.
+    client
+        .write(MemoryArea::DM, 210, &[0x4000, 0x0000])
+        .expect("write DM210 raw words");
+    wait_value(&sim.state(), "dm_fset", Value::Float(2.0)).await;
+
+    slave.stop().expect("stop fins");
     sim.stop();
     let _ = fs::remove_dir_all(dir);
 }

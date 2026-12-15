@@ -388,3 +388,85 @@ fn warn_missing(st: &mut ImageState, point: &str) {
         eprintln!("[melsec] mapped point {point} missing; reads 0 until it appears");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T5.12: `word_order: high_low` must place the high word first for every
+    /// 32-bit type, and it must be the exact inverse of the `low_high` default.
+    /// Before this case the HighLow branch had zero assertions anywhere.
+    #[test]
+    fn high_low_word_order_is_the_inverse_of_low_high() {
+        for (ty, value) in [
+            (MelsecType::U32, 0xABCD_1234u32 as f64),
+            (MelsecType::I32, -123_456i32 as u32 as f64),
+            (MelsecType::F32, 1.5f32 as f64),
+        ] {
+            let low_high = encode_value(ty, value, MelsecWordOrder::LowHigh);
+            let high_low = encode_value(ty, value, MelsecWordOrder::HighLow);
+            assert_eq!(low_high.len(), 2, "{ty:?} must occupy two words");
+            assert_eq!(high_low.len(), 2, "{ty:?} must occupy two words");
+            assert_eq!(
+                high_low,
+                [low_high[1], low_high[0]],
+                "{ty:?}: high_low must swap the low_high pair"
+            );
+            assert_ne!(low_high, high_low, "{ty:?}: a palindromic word pair?");
+        }
+    }
+
+    #[test]
+    fn high_low_round_trips_every_32_bit_type() {
+        let bits = 0xABCD_1234u32;
+        for (ty, value) in [
+            (MelsecType::U32, bits as f64),
+            (MelsecType::I32, bits as i32 as f64),
+            (MelsecType::F32, f32::from_bits(bits) as f64),
+        ] {
+            let words = encode_value(ty, value, MelsecWordOrder::HighLow);
+            let back = decode_value(ty, &words, MelsecWordOrder::HighLow).expect("decode");
+            assert!(
+                (back - value).abs() <= (value.abs() * 1e-6).max(1.0),
+                "{ty:?}: {value} round-tripped to {back}"
+            );
+        }
+        // f32 must round-trip bit-exactly, not just approximately.
+        let words = encode_value(MelsecType::F32, 1.5, MelsecWordOrder::HighLow);
+        assert_eq!(
+            decode_value(MelsecType::F32, &words, MelsecWordOrder::HighLow),
+            Some(1.5)
+        );
+    }
+
+    #[test]
+    fn decoding_with_the_wrong_order_yields_a_different_value() {
+        // Guards against the two branches silently collapsing into one: the
+        // same wire words must NOT decode identically under both orders.
+        let words = encode_value(
+            MelsecType::U32,
+            0xABCD_1234u32 as f64,
+            MelsecWordOrder::HighLow,
+        );
+        let as_high_low = decode_value(MelsecType::U32, &words, MelsecWordOrder::HighLow).unwrap();
+        let as_low_high = decode_value(MelsecType::U32, &words, MelsecWordOrder::LowHigh).unwrap();
+        assert_eq!(as_high_low, 0xABCD_1234u32 as f64);
+        assert_ne!(
+            as_low_high, as_high_low,
+            "a misconfigured word_order must be observable"
+        );
+        assert_eq!(as_low_high, 0x1234_ABCDu32 as f64);
+    }
+
+    #[test]
+    fn sixteen_bit_types_ignore_word_order() {
+        for ty in [MelsecType::U16, MelsecType::I16] {
+            let value = 4660_f64;
+            assert_eq!(
+                encode_value(ty, value, MelsecWordOrder::LowHigh),
+                encode_value(ty, value, MelsecWordOrder::HighLow),
+                "{ty:?} is a single word, so the order must not matter"
+            );
+        }
+    }
+}

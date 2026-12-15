@@ -28,7 +28,7 @@ fn temp_dir(name: &str) -> PathBuf {
 
 use std::fs;
 
-fn write_project(dir: &Path, port: u16) -> PathBuf {
+fn write_project(dir: &Path, port: u16, word_order: &str) -> PathBuf {
     let path = dir.join("plant.yaml");
     fs::write(
         &path,
@@ -76,6 +76,7 @@ drivers:
     bind: "127.0.0.1:{port}"
     devices: [dev1]
     options:
+      word_order: {word_order}
       mappings:
         - {{ point: dev1.d_u16, device: D, address: 100, type: u16 }}
         - {{ point: dev1.d_i16, device: D, address: 101, type: i16 }}
@@ -140,7 +141,7 @@ async fn melsec_3e_4e_words_bits_and_writeback() {
     let scratch = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = scratch.local_addr().unwrap().port();
     drop(scratch);
-    let path = write_project(&dir, port);
+    let path = write_project(&dir, port, "low_high");
 
     let model = Arc::new(Model::load(&path).expect("load"));
     let mut sim = SimulationHandle::new(model.clone()).expect("sim");
@@ -289,6 +290,75 @@ async fn melsec_3e_4e_words_bits_and_writeback() {
     );
 
     slave.stop().expect("stop melsec again");
+    sim.stop();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// T5.12: the same point table served with `word_order: high_low` must place
+/// the high word at the lower address, and must reassemble a client's raw
+/// two-word write the same way. The main e2e pins `low_high`; the HighLow
+/// branch previously had no assertion anywhere in the repository.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn melsec_high_low_word_order_reverses_32bit_values() {
+    let dir = temp_dir("high-low");
+    let scratch = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = scratch.local_addr().unwrap().port();
+    drop(scratch);
+    let path = write_project(&dir, port, "high_low");
+
+    let model = Arc::new(Model::load(&path).expect("load"));
+    let mut sim = SimulationHandle::new(model.clone()).expect("sim");
+    let mut slave = MelsecServer::bind(&model, "melsec1").expect("bind melsec");
+    slave
+        .start(DriverCtx { state: sim.state() })
+        .expect("start melsec");
+
+    let client = connect(SlmpPlcProfile::QnU, port).await;
+
+    // dev1.d_u32 = 4_000_000_000 = 0xEE6B_2800 → high word first, the exact
+    // inverse of the [0x2800, 0xEE6B] the low_high e2e asserts.
+    assert_eq!(
+        client
+            .read_words(addr("D120", SlmpPlcProfile::QnU), 2)
+            .await
+            .unwrap(),
+        [0xEE6B, 0x2800],
+        "high_low must emit the high word first"
+    );
+    // dev1.d_i32 = -123_456 → 0xFFFE_1DC0.
+    assert_eq!(
+        client
+            .read_words(addr("D130", SlmpPlcProfile::QnU), 2)
+            .await
+            .unwrap(),
+        [0xFFFE, 0x1DC0]
+    );
+    // dev1.d_f32 = 1.5 → 0x3FC0_0000.
+    assert_eq!(
+        client
+            .read_words(addr("D110", SlmpPlcProfile::QnU), 2)
+            .await
+            .unwrap(),
+        [0x3FC0, 0x0000]
+    );
+    // A single-word mapping is unaffected by the order.
+    assert_eq!(
+        client
+            .read_words(addr("D100", SlmpPlcProfile::QnU), 1)
+            .await
+            .unwrap(),
+        [4660]
+    );
+
+    // Writes must be reassembled under the same rule: [0x4000, 0x0000] is
+    // 0x40000000 = 2.0f32 only when the first word is the high one.
+    client
+        .write_words(addr("D210", SlmpPlcProfile::QnU), &[0x4000, 0x0000])
+        .await
+        .expect("write D210 raw words");
+    wait_value(&sim.state(), "d_fset", Value::Float(2.0)).await;
+
+    slave.stop().expect("stop melsec");
     sim.stop();
     let _ = fs::remove_dir_all(dir);
 }
