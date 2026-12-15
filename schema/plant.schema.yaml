@@ -211,7 +211,8 @@ $defs:
       Modbus 的 device/type 级支持 unit_id 与 blocks（按 kind 的 base/size）；
       variable 级支持 kind/address/type/byte_order。address 相对 block.base，
       无 block 时为绝对地址；缺省 address 按声明顺序和类型宽度自动分配。
-      协议专属字段在 M3/M4 的协议 schema 中收紧。
+      协议专属字段在 M3/M4 的协议 schema 中收紧。iec104 与 iec101 是两个独立的
+      地址空间（101 的 CA 为单字节），同一变量可同时出现在两者上。
     examples:
       - modbus:
           unit_id: 1
@@ -235,6 +236,12 @@ $defs:
           properties:
             iec104:
               $ref: "#/$defs/iec104_binding"
+      - if:
+          required: [iec101]
+        then:
+          properties:
+            iec101:
+              $ref: "#/$defs/iec101_binding"
 
   modbus_binding:
     type: object
@@ -301,6 +308,41 @@ $defs:
         minimum: 0
         maximum: 65535
         description: 只允许在设备级 bindings.iec104 中声明。
+      ioa_base:
+        type: integer
+        minimum: 1
+        maximum: 16777215
+        description: 设备级自动分配 IOA 的起点。
+      ioa:
+        type: integer
+        minimum: 1
+        maximum: 16777215
+        description: 变量级信息对象地址。
+      asdu_type:
+        type: string
+        enum: [m_sp_na_1, m_dp_na_1, m_st_na_1, m_bo_na_1, m_me_na_1, m_me_nb_1, m_me_nc_1]
+      access:
+        type: string
+        enum: [read, read_write]
+        default: read
+
+  iec101_binding:
+    type: object
+    additionalProperties: false
+    description: >-
+      IEC 60870-5-101 投影（非平衡串口从站）。ASDU 类型与 access 语义与 104 共用
+      同一套应用层取值，但地址空间独立：ca 是**单字节**（0..=255），IOA 由
+      bindings.iec101 自己分配，与 bindings.iec104 互不影响，因此同一变量可以在
+      两个 companion 上各有地址。设备级可写 ca 与 ioa_base；变量级可写 ioa、
+      asdu_type、access。缺省 ca=1；缺省 ioa 从设备 ioa_base 起按声明顺序自动分配；
+      同一驱动实例内 (ca, ioa) 冲突由语义校验拒绝。链路层地址（link_addr）是
+      driver 实例级选项，不在点位 bindings 里。
+    properties:
+      ca:
+        type: integer
+        minimum: 0
+        maximum: 255
+        description: 只允许在设备级 bindings.iec101 中声明；101 的 CA 是单字节。
       ioa_base:
         type: integer
         minimum: 1

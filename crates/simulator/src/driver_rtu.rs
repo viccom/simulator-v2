@@ -7,13 +7,12 @@
 //! codes are dispatched through `driver_modbus::dispatch_pdu` (D57).
 
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
-use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
+use serialport::SerialPort;
 use sim_core::modbus_map::ModbusMap;
 use sim_core::model::Model;
 use sim_core::transport::{parse_transport, validate_serial_bind, SerialLink, Transport};
@@ -22,12 +21,8 @@ use crate::driver::{
     DriverCtx, DriverError, DriverResult, DriverState, DriverStatus, ProtocolDriver,
 };
 use crate::driver_modbus::dispatch_pdu;
+use crate::serial;
 use crate::simulation::SimulationState;
-
-/// Read timeout that doubles as the end-of-frame marker. 50 ms carries a full
-/// RTU frame at 9600 baud or faster, and keeps back-to-back master requests
-/// from being merged into one read.
-const READ_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// CRC-16/Modbus: polynomial 0xA001 (reflected 0x8005), initial value 0xFFFF,
 /// no final XOR, appended little-endian.
@@ -182,7 +177,7 @@ impl ProtocolDriver for ModbusRtuServer {
         if self.join.is_some() {
             return Err(DriverError::AlreadyRunning(self.driver_id.clone()));
         }
-        let port = open_port(&self.port_path, &self.link).map_err(|error| {
+        let port = serial::open(&self.port_path, &self.link).map_err(|error| {
             self.driver_state = DriverState::Failed;
             self.last_error = Some(error.to_string());
             DriverError::Io(self.driver_id.clone(), error.to_string())
@@ -258,34 +253,6 @@ impl ProtocolDriver for ModbusRtuServer {
     }
 }
 
-fn open_port(path: &str, link: &SerialLink) -> anyhow::Result<Box<dyn SerialPort>> {
-    let mut port = serialport::new(path, link.baud)
-        .timeout(READ_TIMEOUT)
-        .open()
-        .map_err(|error| anyhow::anyhow!("open serial {path}: {error}"))?;
-    port.set_data_bits(match link.data_bits {
-        5 => DataBits::Five,
-        6 => DataBits::Six,
-        7 => DataBits::Seven,
-        _ => DataBits::Eight,
-    })
-    .map_err(|error| anyhow::anyhow!("set data_bits on {path}: {error}"))?;
-    port.set_parity(match link.parity {
-        sim_core::transport::SerialParity::None => Parity::None,
-        sim_core::transport::SerialParity::Even => Parity::Even,
-        sim_core::transport::SerialParity::Odd => Parity::Odd,
-    })
-    .map_err(|error| anyhow::anyhow!("set parity on {path}: {error}"))?;
-    port.set_stop_bits(match link.stop_bits {
-        2 => StopBits::Two,
-        _ => StopBits::One,
-    })
-    .map_err(|error| anyhow::anyhow!("set stop_bits on {path}: {error}"))?;
-    port.set_flow_control(FlowControl::None)
-        .map_err(|error| anyhow::anyhow!("set flow control on {path}: {error}"))?;
-    Ok(port)
-}
-
 fn run(
     mut port: Box<dyn SerialPort>,
     map: Arc<ModbusMap>,
@@ -296,9 +263,16 @@ fn run(
     let mut buffer: Vec<u8> = Vec::with_capacity(256);
     let mut chunk = [0u8; 64];
     while !stop.load(Ordering::SeqCst) {
-        match port.read(&mut chunk) {
-            Ok(0) => {}
-            Ok(read) => {
+        match serial::read(port.as_mut(), &mut chunk) {
+            Err(_) => return,
+            Ok(serial::LineRead::Idle) => {
+                // The read timeout is also the inter-frame gap: a partial frame
+                // left behind would desynchronise every later request.
+                if !buffer.is_empty() && matches!(probe(&buffer), Probe::Incomplete) {
+                    buffer.clear();
+                }
+            }
+            Ok(serial::LineRead::Bytes(read)) => {
                 buffer.extend_from_slice(&chunk[..read]);
                 loop {
                     match probe(&buffer) {
@@ -333,20 +307,6 @@ fn run(
                     buffer.clear();
                 }
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                // The read timeout is also the inter-frame gap: a partial frame
-                // left behind would desynchronise every later request.
-                if !buffer.is_empty() && matches!(probe(&buffer), Probe::Incomplete) {
-                    buffer.clear();
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return,
         }
     }
 }

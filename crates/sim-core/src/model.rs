@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::bindings::merge_bindings;
 use crate::config::*;
 use crate::error::{Result, ValidationError};
+use crate::iec101_map::Iec101Map;
 use crate::iec104_map::Iec104Map;
 use crate::modbus_map::ModbusMap;
 use crate::validate;
@@ -25,6 +26,7 @@ pub struct Model {
     pub drivers: BTreeMap<String, DriverCfg>,
     pub modbus: BTreeMap<String, ModbusMap>,
     pub iec104: BTreeMap<String, Iec104Map>,
+    pub iec101: BTreeMap<String, Iec101Map>,
     pub model_version: u64,
 }
 
@@ -183,6 +185,7 @@ impl Model {
             drivers: file.drivers,
             modbus: BTreeMap::new(),
             iec104: BTreeMap::new(),
+            iec101: BTreeMap::new(),
             model_version: 1,
         };
         validate::validate_model(&model)?;
@@ -222,6 +225,24 @@ impl Model {
                 model.iec104.insert(driver_id, map);
             }
         }
+        let iec101_drivers: Vec<(String, DriverCfg)> = model
+            .drivers
+            .iter()
+            .filter(|(_, driver)| driver.enabled && driver.protocol == Protocol::Iec101)
+            .map(|(id, driver)| (id.clone(), driver.clone()))
+            .collect();
+        if iec101_drivers.is_empty() {
+            model.iec101.insert(
+                "__default__".to_string(),
+                Iec101Map::build(&model.devices, None)?,
+            );
+        } else {
+            for (driver_id, driver) in iec101_drivers {
+                let selected = validate::driver_device_set(&model, &driver_id, &driver)?;
+                let map = Iec101Map::build(&model.devices, Some(&selected))?;
+                model.iec101.insert(driver_id, map);
+            }
+        }
         Ok(model)
     }
 
@@ -259,6 +280,14 @@ impl Model {
 
     pub fn iec104_points(&self) -> usize {
         self.iec104.values().map(|map| map.points.len()).sum()
+    }
+
+    pub fn iec101_map(&self, driver_id: &str) -> Option<&Iec101Map> {
+        self.iec101.get(driver_id)
+    }
+
+    pub fn iec101_points(&self) -> usize {
+        self.iec101.values().map(|map| map.points.len()).sum()
     }
 }
 

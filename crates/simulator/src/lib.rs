@@ -7,8 +7,12 @@ pub mod driver_modbus;
 pub mod driver_opcua;
 #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
 pub mod driver_rtu;
+#[cfg(feature = "iec101")]
+pub mod iec101;
 #[cfg(feature = "iec104")]
 pub mod iec104;
+#[cfg(any(feature = "iec101", all(feature = "modbus", feature = "modbus-rtu")))]
+pub mod serial;
 pub mod manager;
 pub mod registry;
 #[cfg(feature = "rest")]
@@ -22,6 +26,8 @@ pub use driver_modbus::ModbusServer;
 pub use driver_opcua::OpcuaServer;
 #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
 pub use driver_rtu::ModbusRtuServer;
+#[cfg(feature = "iec101")]
+pub use iec101::Iec101Server;
 #[cfg(feature = "iec104")]
 pub use iec104::Iec104Server;
 #[cfg(feature = "rest")]
