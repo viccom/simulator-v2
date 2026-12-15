@@ -108,6 +108,16 @@ path = "tests/pmu_e2e.rs"
 required-features = ["pmu"]
 
 [[test]]
+name = "s7_types"
+path = "tests/s7_types.rs"
+required-features = ["s7"]
+
+[[test]]
+name = "s7_lifecycle"
+path = "tests/s7_lifecycle.rs"
+required-features = ["s7"]
+
+[[test]]
 name = "s7_e2e"
 path = "tests/s7_e2e.rs"
 required-features = ["s7"]

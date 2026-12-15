@@ -2,7 +2,7 @@
 
 工业协议仿真器 v2：以**设备对象**而不是**扁平点表**为第一实体，用每台设备一份 Lua 脚本表达点位因果，并保持实时、轻量的定位。
 
-当前阶段：**M1–M5 与 M6-A 已完成**：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库；M5 final gate 与 M6-A（IEC104 链路监督 + 伪确认码、OPC UA 安全面 + 订阅）gate 均通过。已初始化本地 git（`main`，无 remote）。
+当前阶段：**M1–M5、M6-A 完成，M6-B 进行中（T6.4/T6.12 done）**：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库；M5 final gate 与 M6-A（IEC104 链路监督 + 伪确认码、OPC UA 安全面 + 订阅）gate 均通过。已初始化本地 git（`main`，无 remote）。
 
 - 架构设计：[docs/architecture.md](docs/architecture.md)
 - 配置参考：[docs/config-reference.md](docs/config-reference.md)
@@ -36,6 +36,10 @@
 - IEC104 非数值与 SQ 已补齐（T6.4/D78）：`bytes(≤4)` 走 `m_bo_na_1`（超长置 QDS IV），
   `string`/`timestamp` 在 check 阶段拒绝（协议无对应监视类型）；同 `(CA,TI)` 连续 IOA
   打包为 `VSQ=0x80|N`，总召与变化上送共用。时标类型（TI 30–40）仍未实现。
+- S7 的 `cpu_state` 现在真的会生效（T6.12 修：此前解析后被丢弃，无论怎么配都只报 STOP）。
+  TIMER/COUNTER 区**不由模型投影**（D79：v1 同样不映射，且 T/C 是 PLC 执行状态），但可作为裸存储
+  按元素索引读写；超过 20 项的多 Item 读由**客户端分批**（D80），服务器逐批正确应答并有 e2e。
+  见 `docs/config-reference.md` §2.4。
 - OPC UA 支持配置安全策略、证书与用户名密码（`drivers.<id>.options`，见
   `docs/config-reference.md` §2.3b），订阅/monitored item 已验证可用（D75）。
   **默认可用面仍是 none + anonymous**——要加密与账号必须显式配置。

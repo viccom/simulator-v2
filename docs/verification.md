@@ -1144,3 +1144,81 @@ just gate-full                                   -> EXIT=0（68 个 test result:
 `iec104_flow` 的四个点改为非连续 IOA（11/13/15/17）：SQ 后连续点会合成一帧，
 k=2 的窗口测试将不再观察得到扣留；改夹具是为了让该测试继续测它声明的东西，
 断言本身未放宽。打包行为由 `iec104_types` 独立覆盖。
+
+### T6.12 — S7 测试债清账 + 两条裁决（M6-B）
+
+`s7` 不在 default feature 里，所以这 13 条新测试**不进** `cargo test --workspace`
+的默认档计数（仍是 193）；它们由 `m6b-e2e` 在 full 档跑，gate-full 的
+`test result: ok` 块 68 → **70**。
+
+```text
+cargo test -j 2 -p simulator --features full --test s7_types      -> 6 passed / 0 failed
+cargo test -j 2 -p simulator --features full --test s7_lifecycle  -> 7 passed / 0 failed
+cargo test -j 2 -p simulator --features full --test s7_e2e        -> 1 passed（未改动）
+cargo test -j 2 --workspace                                      -> 193 passed / 0 failed（默认档不变）
+cargo test -j 2 -p simulator --features full --lib               -> 164 passed
+just gate-full                                                   -> EXIT=0（70 个 ok 块，0 FAILED）
+```
+
+新增断言（逐条对应 `coverage-matrix.md` §8 原先的「部分 / 缺口」行）：
+
+`s7_types.rs`
+- `the_8_bit_mapping_types_round_trip`：模型 u16/i16 点经 `type: u8/i8` 映射成 1 字节线值
+  （200 → `[200]`，-100 → `[0x9C]`）；写回后模型拿到 `Int(-100)`（符号扩展），
+  相邻的两个 8 位单元格 `[0x2A, 0x9C]` 互不污染。
+- `length_is_an_element_count_per_transport`：同一地址按 WORD/INT/DWORD/REAL 读回 2/2/4/4
+  字节；`length=2` 的 WORD 请求回 4 字节——`length` 是元素个数不是字节数。
+- `one_pdu_can_write_several_items`：一次 `write_multi_vars` 写 f32 + u32，两者都进模型并可读回。
+- `a_read_beyond_the_pdu_item_limit_is_batched_not_dropped`：25 个 marker 点各持不同值，
+  跨 20 项上限分批后**每项拿到自己的值**（只答第一批会留下 20..=24 全零）。
+- `the_real_time_clock_round_trips`：写固定 `PlcDateTime` 后逐项比对年月日时分秒。
+- `timer_and_counter_addresses_are_element_indices`：T5 写 `[AA,BB]` 读回同值且 T0 仍是
+  `[00,00]`；C3 同理——元素索引不被当成 `byte*8` 位地址。
+
+`s7_lifecycle.rs`
+- `the_cpu_state_option_reaches_the_plc_status`：`run` / `stop` **两臂**都断言（避免写死一边）。
+- `an_excess_client_is_closed_and_the_slot_frees_up`：`max_connections: 1` 时第二个连接的
+  COTP CR 得不到应答；第一个客户端断开后重新接受（裸 `Raw` 夹具用来区分「握手被拒」与「超时」）。
+- `a_silent_connection_is_closed_on_the_idle_timeout`：`idle_timeout_s: 1`，静默连接被关闭，
+  之后新客户端仍能读到模型值。
+- `two_clients_read_the_same_truth_at_once`：A 写 → 模型 → B 读到 12.25。
+- `pipelined_requests_are_answered_in_order`：两个**不同**请求在任何应答前发出，应答按
+  pdu_ref 3/4 配对且载荷各自正确（含「第二个应答不得混进第一个的值」的反向断言）。
+- `malformed_frames_are_refused_without_harming_the_neighbour`：半 TPKT 只杀自己；
+  S7 magic 非 0x32 就地回 error_class/code `0x81/0x04` 且**同一连接随后仍可正常读**；
+  已建立的客户端与新连接都不受影响。
+- `plc_control_commands_move_the_reported_cpu_state`：`0x29` → STOP、`0x28` → RUN，
+  且未发命令的另一条连接同样看得到（状态在共享 store 里）。
+
+### 修掉的真实缺陷
+
+`cpu_state` 自 M5 起在 `S7Server::bind` 里解析完就被 `let _ = cpu_state;` 丢弃，
+`start()` 从不写进 `DataStore`。store 默认是 `CpuState::Stop`，而 async-opcua 之外的
+S7 客户端 `get_plc_status()` / SZL 0x0424 读的就是它——于是**无论配置写什么，服务器都报
+STOP**。这条不是测试债：`coverage-matrix.md` 原先记的是「配置存在，无该行为断言」，
+补断言立刻暴露实现根本没接线。修法：`start()` 里按解析出的 `S7CpuState` 调
+`store.set_cpu_state(...)`（与 v1 `../simulator/src/s7/server.rs:52-55` 同形态）。
+
+### 变异验证（每条新断言都先证明会红）
+
+| 变异 | 变红的用例 | 实测输出 |
+|---|---|---|
+| `S7Type::U8/I8` 的 `num_type()` 改成 U16/I16（宽度 1 → 2） | **只有** `the_8_bit_mapping_types_round_trip` | `left: [0] right: [200]`——其余 5 例仍绿，说明断言精确指向 8 位宽度 |
+| `plc_common::decode_num` 的 I8 去掉符号扩展 | 同上 | `left: Some(Int(156)) right: Some(Int(-100))` |
+| dispatch 的 `read_byte_count` 改按字节数 | `length_is_an_element_count_per_transport` | `WORD is 2 bytes: left: [18] right: [18, 52]` |
+| dispatch 对 `items.len() > 1` 直接 `Err` | 25 项分批 + multi-item 写 | 两例 FAILED |
+| clock handler 返回全零 | `the_real_time_clock_round_trips` | `left: 2000 right: 2026` |
+| T/C 的 `effective_start` 丢掉 bit 偏移 | `timer_and_counter_addresses_are_element_indices` | `writing T5 must not alias T0: left: [170,187] right: [0,0]` |
+| 我们这侧把 `max_connections` / `idle_timeout_s` 写死成默认值 | 连接数 + 空闲超时两例 | 两例 FAILED（其余 4 例仍绿，说明定位准确） |
+
+vendor 侧的 5 项变异全部逐字节还原，`git diff vendor/` 为空；未新增依赖
+（`Cargo.lock` 未变动）。
+
+### 裁决记录
+
+- **D79**：T/C 区**不做模型映射**。v1 的 `S7Area` 与 v2 完全相同（也只有 db/mk/pe/pa），
+  加进去不提高对 v1 的覆盖度；T/C 是 PLC 执行状态，接进模型等于伪造走时语义。
+  改为断言裸存取的元素索引行为。
+- **D80**：跨 PDU 分片**不由我们实现**。`snap7-client 0.1.7` 自己按 20 项 + PDU 大小装箱
+  （`src/client.rs:370-410`），服务器只负责逐批正确应答；20 项是 Siemens 侧上限，
+  真实 PLC 不会接受一个装 25 项的 PDU。

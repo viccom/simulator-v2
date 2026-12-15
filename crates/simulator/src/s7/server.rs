@@ -28,6 +28,11 @@ pub struct S7Server {
     bind: String,
     max_connections: usize,
     idle_timeout_s: u64,
+    /// Advertised CPU run-state, resolved at bind and pushed into the store by
+    /// `start` so `get_plc_status` / SZL 0x0424 report what the config says.
+    /// Before T6.12 the parsed value was dropped, so the wire always carried the
+    /// store's own default (STOP) even for `cpu_state: run`.
+    cpu_state: S7CpuState,
     maps: Arc<Vec<S7Map>>,
     runtime: Option<tokio::runtime::Runtime>,
     handle: Option<S7Handle>,
@@ -106,7 +111,6 @@ impl S7Server {
             })?;
         super::config::validate_maps(&maps)
             .map_err(|error| anyhow::anyhow!("/drivers/{driver_id}/options/mappings: {error}"))?;
-        let _ = cpu_state; // applied in start()
         let selected = sim_core::validate::driver_device_set(model, driver_id, cfg_driver)?;
         let _ = selected; // mappings address points by device.variable
         Ok(Self {
@@ -115,6 +119,7 @@ impl S7Server {
             bind: bind_addr.to_string(),
             max_connections: max_connections.max(1) as usize,
             idle_timeout_s: idle_timeout_s.clamp(1, 86_400),
+            cpu_state,
             maps: Arc::new(maps),
             runtime: None,
             handle: None,
@@ -165,6 +170,7 @@ impl ProtocolDriver for S7Server {
         let state = ctx.state;
         let max_connections = self.max_connections;
         let idle_timeout = Duration::from_secs(self.idle_timeout_s);
+        let cpu_state = self.cpu_state;
         let driver_id = self.driver_id.clone();
         // This sync trait method may be called from a tokio worker (the test
         // harness is one), so `block_on` is not available. The setup runs on
@@ -185,6 +191,10 @@ impl ProtocolDriver for S7Server {
                     .local_addr()
                     .map_err(|error| anyhow::anyhow!("s7 local_addr: {error}"))?;
                 let store = DataStore::new();
+                store.set_cpu_state(match cpu_state {
+                    S7CpuState::Run => snap7_server::store::CpuState::Run,
+                    S7CpuState::Stop => snap7_server::store::CpuState::Stop,
+                });
                 let image = S7Image::new(store.clone(), (*maps).clone(), state);
                 image.install_writeback();
                 image.sync_once();

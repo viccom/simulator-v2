@@ -46,7 +46,7 @@
 | IEC 60870-5-104 | **接近覆盖（M6-A/M6-B 后）** | 时标类型（TI 30–40）与 101 的 SQ 未做；链路监督、伪确认码、bytes 投影与 SQ 打包已覆盖（T6.3/T6.15/T6.4） |
 | IEC 60870-5-101 | 接近覆盖 | 未知 FC 未测 |
 | PMU (GB/T 26865.2) | 接近覆盖 | SOC/FRACSEC 递增未测；PmuSim 互操作 SKIP |
-| S7comm | **部分最多** | u8/i8、clock 往返、length 语义、multi-item、连接数/超时/并发/畸形帧无 e2e；T/C 区与跨 PDU 分片是实现缺口 |
+| S7comm | **覆盖（M6-B / T6.12 后）** | 类型/length/多 Item/连接数/空闲超时/并发/流水线/畸形帧均有 e2e；T/C 与跨 PDU 分片经 D79/D80 裁决关闭；顺带修 `cpu_state` 不上报的缺陷 |
 | EtherNet/IP | **部分较多** | 8 种 CIP 类型读写、run/idle header、运行时增删点无 e2e（重复 tag 拒绝已有单测） |
 | MELSEC MC | 接近覆盖 | 畸形/半帧隔离、运行时增删点无 e2e（重叠校验已有单测） |
 | Omron FINS | 覆盖最好 | 仅剩运行时增删点无该协议 e2e |
@@ -187,21 +187,25 @@ v1 证据：`integration_s7.rs`。v2 证据：`s7_e2e.rs`（snap7-client，vendo
 | f32 / i16 / i32 / u16 / u32 大端标量 | 有 | 有断言 | 覆盖 |
 | DBX bit 写、相邻位保留（patched dispatch） | 有 | 有断言（W1） | 覆盖 |
 | SZL 0x0424 | 有 | 有断言（返回非空 + RUN 状态） | 覆盖 |
-| clock set/read 往返 | 有 | **实现有**（upstream handler，测试注释确认"still answer"）；无断言 | 部分 |
+| clock set/read 往返 | 有 | **已断言**：`s7_types::the_real_time_clock_round_trips` 写入固定 `PlcDateTime` 后逐项比年月日时分秒（变异：让 handler 返回全零 → 报出 `left: 2000, right: 2026`） | 覆盖（T6.12） |
 | stop / restart 重开同端口 | 有 | 有断言 | 覆盖 |
-| **u8 / i8 类型** | 有 | **实现有**：`S7Type::U8/I8`（`s7/config.rs:67-68`，含 `NumType` 宽度）；测试无 | 部分 |
-| **T/C 区与元素索引（T5 不 alias T0）** | 有 | `S7Area` 只有 Db/Mk/Pe/Pa（`config.rs:31-38`）→ **TIMER/COUNTER 区不可映射** | **缺口** |
-| **WORD/INT/DWORD/REAL 的 length 语义（2/2/4/4）** | 有 | 实现按 `width()` 计算 extent；无逐类型 length 断言 | 部分 |
-| **26 项读（超 20 项 PDU 上限分两批）** | 有 | 未见分片逻辑与断言 | **缺口** |
-| **multi-item write** | 有 | 测试只覆盖单项写 | 部分 |
-| **`max_connections` 关超限 + 释放后接受** | 有 | **实现有**：`server.rs:29,86,116,166` 完整接线；测试无 | 部分 |
-| **`idle_timeout_s` 关静默连接** | 有 | **实现有**：`server.rs:30,87,117,167`；测试无 | 部分 |
-| 两并发客户端 / 流水线双请求 | 有 | 测试无 | 部分 |
-| 畸形 / 半 TPKT 隔离 | 有 | 测试无 | 部分 |
+| **u8 / i8 类型** | 有 | **已断言**：`s7_types::the_8_bit_mapping_types_round_trip` — 模型 u16/i16 点经 `type: u8/i8` 映射成 1 字节线值（200 → `[200]`，-100 → `[0x9C]`），写回符号扩展进模型（`Int(-100)` 而非 `Int(156)`），相邻 8 位单元格互不干扰 | 覆盖（T6.12） |
+| **T/C 区与元素索引（T5 不 alias T0）** | 有（同为裸存储，v1 `S7Area` 亦只有 db/mk/pe/pa） | **裁决为不做模型映射（D79）**：T/C 是 PLC 执行状态而非测量值，接进模型等于伪造走时语义；加进 `S7Area` 也不提高对 v1 的覆盖度。裸存取的元素索引语义**已断言**：`s7_types::timer_and_counter_addresses_are_element_indices` 写 T5 读回 `[AA,BB]` 且 T0 仍为 `[00,00]`（变异：去掉 bit-offset 还原 → T5 的写入落到 T0，断言变红） | 覆盖（D79 裁决 + 断言） |
+| **WORD/INT/DWORD/REAL 的 length 语义（2/2/4/4）** | 有 | **已断言**：`s7_types::length_is_an_element_count_per_transport` 对同一地址分别按 WORD/INT/DWORD/REAL 读，得 2/2/4/4 字节，且 `length` 是**元素个数**（2 个 word = 4 字节）。变异：把 `read_byte_count` 改成按字节数 → WORD 只回 1 字节 | 覆盖（T6.12） |
+| **26 项读（超 20 项 PDU 上限分两批）** | 有 | **裁决（D80）**：分片是客户端职责——`snap7-client 0.1.7` 的 `read_multi_vars` 自带 `MAX_ITEMS_PER_PDU = 20` 与按 PDU 装箱，服务器只需逐批正确应答。**已断言**：`a_read_beyond_the_pdu_item_limit_is_batched_not_dropped` 用 25 个互异 marker 点断言每项拿到自己的值（变异：拒绝 `items.len() > 1` → 该用例与 multi-write 同时变红） | 覆盖（D80 裁决 + 断言） |
+| **multi-item write** | 有 | **已断言**：`s7_types::one_pdu_can_write_several_items` 一次 PDU 写 f32 + u32 两个 item，两者都进模型并能读回 | 覆盖（T6.12） |
+| **`max_connections` 关超限 + 释放后接受** | 有 | **已断言**：`s7_lifecycle::an_excess_client_is_closed_and_the_slot_frees_up`（`max_connections: 1`）— 第二个连接的 COTP CR 得不到应答（先 accept 再关），第一个客户端断开后重新接受。裸 `Raw` 夹具用来区分「握手被拒」与「超时」 | 覆盖（T6.12） |
+| **`idle_timeout_s` 关静默连接** | 有 | **已断言**：`s7_lifecycle::a_silent_connection_is_closed_on_the_idle_timeout`（`idle_timeout_s: 1`）— 握手后静默的连接被关，之后新客户端仍能读到模型值（服务器没被拖死） | 覆盖（T6.12） |
+| 两并发客户端 / 流水线双请求 | 有 | **已断言**：`two_clients_read_the_same_truth_at_once`（A 写 → 模型 → B 读到同值）与 `pipelined_requests_are_answered_in_order`（两个**不同**请求在收到任何应答前发出，应答按 pdu_ref 3/4 配对且载荷各自正确） | 覆盖（T6.12） |
+| 畸形 / 半 TPKT 隔离 | 有 | **已断言**：`malformed_frames_are_refused_without_harming_the_neighbour` — 半 TPKT（声明 0xFF 只发 4 字节）只杀自己；S7 magic 非 0x32 被就地拒绝（error_class/code = 0x81/0x04）且同一连接随后仍能正常读；已建立的客户端与新连接都不受影响 | 覆盖（T6.12） |
 | 重叠映射拒绝启动 | 有 | **两层都已测**：驱动间重叠 `m1.rs:205` `model_rejects_driver_overlap_and_off`、按面分组 `m1.rs:250`；DB 区间重叠 + 错位 + duplicate 由 `s7/config.rs:268,296` 单测覆盖。仅缺**该协议 e2e**（真起 server 后验端口不监听） | 覆盖（补 e2e → T6.14） |
-| PLC RUN/STOP 状态影响 SZL（0x29/0x28） | 有 | `S7CpuState::Run/Stop` 配置存在，无该行为断言 | 部分 |
+| PLC RUN/STOP 状态影响 SZL（0x29/0x28） | 有 | **已断言 + 修掉真实缺陷**：`cpu_state` 自 M5 起被解析后丢弃（`let _ = cpu_state;`），无论怎么配都只报 store 默认的 STOP。现在写进 store，`the_cpu_state_option_reaches_the_plc_status` 两臂都断言，`plc_control_commands_move_the_reported_cpu_state` 断言 0x29/0x28 跨连接改变上报状态 | 覆盖（T6.12） |
 
-S7 是「实现已在、测试债最厚」的一个面：绝大多数条目属"部分"（配置/映射校验已有单测，缺的是**真起 server 的 e2e**），补测基本不需要动实现；只有 **T/C 区**（`S7Area` 无对应变体）与**跨 PDU 26 项分片**两条是实现缺口，要先裁决做不做。
+**T6.12 已清（M6-B）**：本表 S7 的"部分"条目全部补上 e2e 断言，唯一动实现的地方是修 `cpu_state` 被丢弃的缺陷。
+两条原「缺口」经裁决关闭：T/C 区不做模型映射（D79，v1 同样不映射，加了不提高覆盖度），
+跨 PDU 分片是客户端职责（D80，snap7-client 自带 20 项装箱），两者都补了行为断言而非新实现。
+唯一仍标注的差距是**未实现的时标/T/C 走时语义**（不属 S7 覆盖度基线）。
+证据见 `verification.md` 的 T6.12 段。
 
 ## 9. EtherNet/IP
 

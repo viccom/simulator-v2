@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（T6.4 done） |
-| 当前 task | 无进行中项。T6.4（IEC104 非数值映射 + SQ 打包）已关闭；M6 backlog 见 `implementation-plan.md` §9（P0/P1 首项已清空，下一项 T6.12） |
-| 下一个动作 | §9.2 的 **T6.12**（S7 e2e 测试债），其后 T6.13（EIP 测试债）→ T6.2/T6.14 → T6.9 |
+| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（T6.4、T6.12 done） |
+| 当前 task | 无进行中项。T6.4（IEC104 非数值映射 + SQ）与 T6.12（S7 测试债 + D79/D80 裁决）已关闭；backlog 见 `implementation-plan.md` §9 |
+| 下一个动作 | §9.2 剩余项 **T6.13**（EIP 测试债：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧拒绝），其后 §9.3 的 T6.2（REST 产品面）/ T6.14（帧层边界合集）→ §9.4 的 T6.9 |
 | 阻塞 | 无 |
 | 最近代码提交 | M6-B：`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`）；`cargo test -j 2 --workspace` **193 passed / 0 failed**（M6-A 181）；full 档 `--lib` **164 passed**；minimal 档测试仍通过；`serialport` 仍不在 default 树内 |
+| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，70 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **193 passed / 0 failed**（默认档；T6.12 的 13 条 S7 测试在 full 档）；full 档 `--lib` **164 passed**；full 档 S7 三套 **14 passed**（s7_e2e 1 + s7_types 6 + s7_lifecycle 7）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
 
 ## 2. 里程碑
 
@@ -27,6 +27,7 @@
 | M6 backlog 重排 + 覆盖度表 | done | `docs/coverage-matrix.md`（D66–D68），T6.1 作废 |
 | **M6-A 协议覆盖面收口** | **done** | T6.3 IEC104 k 窗口 + t1/t2/t3、T6.15 伪确认码、T6.11 OPC UA 安全面、T6.11a subscription；`m6a-e2e` 入 gate-full；181 passed |
 | **M6-B T6.4 非数值映射 + SQ** | **done** | `bytes(≤4)` → `m_bo_na_1`（超长置 QDS IV）；`string`/`timestamp` 在 check 拒绝（D78）；同 `(CA,TI)` 连续 IOA 打包 `VSQ=0x80\|N`，GI/COT=3 共用；`m6b-e2e` 入 gate-full；193 passed |
+| **M6-B T6.12 S7 测试债** | **done** | 13 条 e2e 补齐 u8/i8、length 语义、multi-item、25 项分批、RTC、T/C 索引、连接数/空闲超时/并发/流水线/畸形帧；修 `cpu_state` 不上报缺陷；D79（T/C 不做模型映射）+ D80（分片属客户端） |
 
 ## 3. M1 任务
 
@@ -123,6 +124,15 @@
 - T4.3：IEC104 CA/IOA/TI、STARTDT/STOPDT、GI、COT3、45–51、select/execute、QDS/CP56、重连；第三方 `iec104sim-core` master 对测通过。
 - T4.4：`just gate-full` 通过；测试总数 115（sim-core 24、sim-lua 13、simulator 78）；四协议启动 smoke 通过。
 - T4.0 收尾：集成测试改为显式 `[[test]] required-features`（D53），否则 minimal 档三档 build 会绿但测试目标编不过；`feature-matrix` 增加 minimal 档 `clippy --all-targets` 与 `cargo test`；补 `tests/feature_gates.rs` 与 IEC104 控制矩阵 e2e；清理 M4 遗留死代码占位。
+
+### 2026-12-15 / M6-B / T6.12
+
+- 补 13 条 S7 e2e（`s7_types` 6 + `s7_lifecycle` 7），覆盖矩阵 §8 的 12 条「部分/缺口」全部改判覆盖。
+- 修真实缺陷：`cpu_state` 在 `S7Server::bind` 解析后被 `let _ = cpu_state;` 丢弃，
+  服务器无论怎么配都只报 store 默认的 STOP。现在写进 `DataStore`，run/stop 两臂都有断言。
+- 裁决 D79（T/C 区不做模型映射：v1 同样不映射，且 T/C 是 PLC 执行状态，接进模型等于伪造走时）、
+  D80（跨 PDU 分片属客户端：snap7-client 自带 20 项装箱，我们只需逐批正确应答）。
+- 变异 8 项逐个变红再恢复；vendor 侧变异逐字节还原（`git diff vendor/` 为空），未新增依赖。
 
 ### 2026-12-15 / M6-B / T6.4
 

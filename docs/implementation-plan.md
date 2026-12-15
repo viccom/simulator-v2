@@ -557,8 +557,8 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 | 项 | 内容 | 来源 |
 |---|---|---|
 | ~~T6.11a~~ | OPC UA **subscription + monitored item** e2e：`SimpleNodeManagerImpl::create_value_monitored_items`（async-opcua 0.19 `node_manager/memory/simple.rs:187`）在节点存在 read callback 时把它装成 sampler，v2 每个变量都 `add_read_callback`，故能力很可能已具备但未证实。先用一个 e2e 判定，通则记覆盖，不通升级为缺口 | §13 |
-| ~~T6.4~~ | IEC104 非数值类型映射（String/Bytes/Timestamp → 对应 TI；原先 `value_as_f64` 折叠成 0.0）+ SQ 打包 | §5；**done（M6-B，见 §11）** |
-| T6.12 | **S7 测试债（e2e 层）**：u8/i8（`S7Type:67-68` 已有变体）、clock 往返、WORD/INT/DWORD/REAL length 语义、multi-item write、`max_connections`、`idle_timeout_s`（`s7/server.rs:29-30,86-87,116-117,166-167` 已全接线）、两并发/流水线、畸形与半 TPKT。**注**：重叠映射拒绝**已有单测**（`m1.rs:205,250` + `s7/config.rs:268,296`），不在本条。附带**裁决** T/C 区（`S7Area` 只有 Db/Mk/Pe/Pa，`config.rs:31-38` → 实现缺口）与跨 PDU 26 项分片是否做 | §8 |
+| ~~T6.4~~ | IEC104 非数值类型映射（String/Bytes/Timestamp → 对应 TI；原先 `value_as_f64` 折叠成 0.0）+ SQ 打包 | §5；**done（M6-B，见 §11.1）** |
+| ~~T6.12~~ | **S7 测试债（e2e 层）**：u8/i8、clock 往返、length 语义、multi-item 读写、`max_connections`、`idle_timeout_s`、两并发/流水线、畸形与半 TPKT；并裁决 T/C 区与跨 PDU 分片 | §8；**done（M6-B，见 §11.2，D79/D80）** |
 | T6.13 | **EIP 测试债**：11 种 CIP 类型读写（`EipTagType` 全映射已在 `eip/config.rs:70-82`）、run/idle header、运行时新建点出现在 tag + input assembly、删除点清零；重复 tag 拒绝**已有单测**（`eip/image.rs:446`），本条只补 e2e 侧启动拒绝 | §9 |
 
 ### 9.3 P2 — 产品面补齐与小项合集
@@ -702,7 +702,12 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 - 文档同步：`coverage-matrix.md` 对应行改判、`status.md` §6、`verification.md` 证据、
   `config-reference.md` 新增 opcua/iec104 options、`decisions.md` 追加 D69+。
 
-## 11. M6-B — T6.4 IEC104 非数值类型与 SQ 打包（2026-12-15 完成）
+## 11. M6-B 收口记录（2026-12-15）
+
+M6-B 按 `docs/coverage-matrix.md` 的 P1 顺序推进：先 T6.4（IEC104 协议正确性），
+再 T6.12（S7 测试债）。两者的完成记录各占一节。
+
+## 11.1 T6.4 — IEC104 非数值类型与 SQ 打包
 
 **状态**：T6.4 关闭。workspace 测试 181 → **193**；full 档 `--lib` 162 → **164**；
 `just gate-full` EXIT=0（新增 `m6b-e2e`）。新决策 D78。
@@ -757,3 +762,37 @@ SQ 打包：仅监视方向；同 `(CA, TI)` 且 IOA 连续的点合成一帧，
 - `bytes` 点即使标 `access: read_write`，`C_BO_NA_1` 写回也会因模型值是字节数组而负确认——
   104 没有字节数组命令类型；读取方向不受影响。
 - 101 的 SQ 打包未做（本次只做 104；101 仍每帧一个信息对象）。
+
+## 11.2 T6.12 — S7 测试债清账
+
+**状态**：T6.12 关闭。新增 13 条 e2e（full 档；默认档计数不变，因 `s7` 非 default feature），
+`just gate-full` EXIT=0，ok 块 68 → **70**。新决策 D79、D80。证据见 `verification.md`。
+
+原表 12 条「部分 / 缺口」逐条补断言：u8/i8 往返与符号扩展、WORD/INT/DWORD/REAL 的 2/2/4/4
+与「length = 元素个数」、multi-item 读写、25 项跨上限分批、RTC 往返、T/C 元素索引不 alias、
+`max_connections` 超限关闭 + 释放后重接受、`idle_timeout_s` 关静默连接、两并发客户端、
+流水线双请求按 pdu_ref 配对、半 TPKT 与坏 magic 的隔离。
+
+**修掉的真实缺陷**：`cpu_state` 自 M5 起在 `S7Server::bind` 解析完就被 `let _ = cpu_state;`
+丢弃，`start()` 从不写进 `DataStore`；store 默认 `Stop`，所以**无论配置写什么都报 STOP**。
+覆盖表原来记的是「配置存在，无该行为断言」——补断言才暴露实现根本没接线。修法与 v1 同形态
+（`../simulator/src/s7/server.rs:52-55`），run/stop 两臂都有断言，另加一条
+`0x29`/`0x28` 控制命令跨连接改变上报状态的断言。
+
+**两条裁决（任务书要求「先裁决做不做」）**
+
+- **D79 — T/C 区不做模型映射**：v1 的 `S7Area` 与 v2 完全相同（只有 db/mk/pe/pa），加进去
+  **不提高对 v1 的覆盖度**，而 D66 把覆盖度定为尺度；T/C 承载的是 PLC 执行状态（当前值/预设值
+  /时基），接进模型等于让仿真器假装拥有一个它并不实现的走时语义，违反「协议驱动只做模型投影」。
+  改为断言裸存取的元素索引行为（`T5` 不 alias `T0`）。
+- **D80 — 跨 PDU 分片不由我们实现**：`snap7-client 0.1.7` 的 `read_multi_vars` 自己按
+  20 项 + PDU 大小装箱（`src/client.rs:370-410`）；20 项是 Siemens 侧上限，真实 PLC 也不会
+  接受装 25 项的 PDU。要防的是反方向的风险——服务器只答第一批、把 20..=24 静默留零，
+  故用 25 个互异值的点断言每项都拿到自己的值。
+
+**变异验证**：8 项变异逐个确认变红再恢复（`verification.md` 有表与实际输出）。其中两处值得记：
+①夹具最初把两个 8 位点放在相邻地址，把 `num_type()` 改宽会让它们在**加载期**就重叠，
+5 例一起红、看不出是谁在起作用；拉开地址后只有目标用例红。②对 vendor 的「去掉连接上限」
+变异让 tokio 信号量直接 panic，不是干净的断言失败，因此改为在**我们这侧**把两个选项写死默认值
+——两例目标用例干净变红、其余 5 例绿。vendor 侧变异全部逐字节还原（`git diff vendor/` 为空），
+`Cargo.lock` 未变动（D42 满足）。

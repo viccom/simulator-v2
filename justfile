@@ -74,8 +74,11 @@ m6a-e2e:
     cargo test -j 2 -p simulator --test opcua_e2e
     cargo test -j 2 -p simulator --test opcua_security_e2e
 
-# M6-B: non-numeric projection (bytes -> m_bo_na_1) and SQ=1 packing.
+# M6-B: non-numeric projection (bytes -> m_bo_na_1) and SQ=1 packing (iec104),
+# plus the S7 type/lifecycle test debt (s7_types, s7_lifecycle).
 m6b-e2e:
     cargo test -j 2 -p simulator --test iec104_types
+    cargo test -j 2 -p simulator --features full --test s7_types
+    cargo test -j 2 -p simulator --features full --test s7_lifecycle
 
 gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e feature-matrix

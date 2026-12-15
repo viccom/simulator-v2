@@ -152,11 +152,30 @@ drivers:
 订阅：每个变量都注册了 read callback，async-opcua 会把它装成 monitored item 的
 采样源，因此 subscription/monitored item 直接读到活的模型，无需额外配置（D75）。
 
-### 2.4 其他协议
+### 2.4 S7comm
 
-OPC UA 暴露所选设备的全部变量；PMU/S7/EIP/MELSEC/FINS/DLMS 的通道/映射表在
-`drivers.<id>.options`（`channels` / `mappings` / `tags` / `objects`），点引用统一为
-`device.variable`。详细键见 `docs/status.md` 的协议实现记录与各 driver 模块注释。
+`drivers.<id>.options.mappings` 是 `point` / `area` / `db` / `byte` / `bit` / `type` 列表，
+点引用统一为 `device.variable`。
+
+- `type` 是**线级**类型，可与模型类型不同：`u8` / `i8` 各占 1 字节（模型没有 8 位类型，
+  读回时 `i8` 会符号扩展），`bool` 必须带 `bit`，其余按宽度（u16/int 2、u32/dword/real 4）。
+- 其余驱动选项：
+
+| 键 | 默认 | 语义 |
+|---|---|---|
+| `cpu_state` | `run` |  advertised CPU 运行态，经 `get_plc_status`（SZL 0x0424）上报；客户端的 `0x29`/`0x28` 可在运行期改它 |
+| `max_connections` | 16 | 超限的连接在握手阶段被关闭；释放后重新接受 |
+| `idle_timeout_s` | 300 | 静默连接（握手或请求间无入向字节）在超时后关闭 |
+
+- **TIMER / COUNTER 区不在映射表里**（`area` 只有 `db/mk/pe/pa`，与 v1 相同）：它们用元素
+  索引寻址而非字节.位，且没有模型侧值可投影。这两个区仍**可从客户端读写**（vendored store
+  的裸存储，`T5` 不会 alias `T0`），只是不由模型驱动。见 D79。
+
+### 2.5 其他协议
+
+OPC UA 暴露所选设备的全部变量；PMU/EIP/MELSEC/FINS/DLMS 的通道/映射表在
+`drivers.<id>.options`（`channels` / `tags` / `objects`）。详细键见 `docs/status.md`
+的协议实现记录与各 driver 模块注释。
 
 ## 3. 内置源
 
