@@ -177,8 +177,15 @@ fn reserved_m5_protocols_are_always_rejected() {
     let reserved = ["pmu", "s7", "eip", "melsec", "fins", "dlms"];
     #[cfg(all(feature = "iec101", feature = "pmu", not(feature = "s7")))]
     let reserved = ["s7", "eip", "melsec", "fins", "dlms"];
-    #[cfg(all(feature = "iec101", feature = "pmu", feature = "s7"))]
+    #[cfg(all(
+        feature = "iec101",
+        feature = "pmu",
+        feature = "s7",
+        not(feature = "eip")
+    ))]
     let reserved = ["eip", "melsec", "fins", "dlms"];
+    #[cfg(all(feature = "iec101", feature = "pmu", feature = "s7", feature = "eip"))]
+    let reserved = ["melsec", "fins", "dlms"];
     for protocol in reserved {
         // Every protocol here is a TCP face, so its `check`-time failure must be
         // "not compiled in". 101 is the serial-only exception (D59): a host:port

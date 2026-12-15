@@ -27,6 +27,9 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 serialport = { version = "4.9", default-features = false }
 snap7-server = { version = "=0.1.7" }
 snap7-client = { version = "=0.1.7" }
+ethernetip-logix = { version = "=0.1.1" }
+ethernetip-connections = { version = "=0.1.1" }
+rust-ethernet-ip = { version = "=1.2.1" }
 sim-core = { path = "crates/sim-core" }
 sim-lua = { path = "crates/sim-lua" }
 

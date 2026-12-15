@@ -20,6 +20,8 @@ tokio-stream = { workspace = true, optional = true }
 serialport = { workspace = true, optional = true }
 snap7-server = { workspace = true, optional = true }
 snap7-client = { workspace = true, optional = true }
+ethernetip-logix = { workspace = true, optional = true }
+ethernetip-connections = { workspace = true, optional = true }
 
 [lib]
 path = "src/lib.rs"
@@ -96,6 +98,11 @@ path = "tests/s7_e2e.rs"
 required-features = ["s7"]
 
 [[test]]
+name = "eip_e2e"
+path = "tests/eip_e2e.rs"
+required-features = ["eip"]
+
+[[test]]
 name = "opcua_e2e"
 path = "tests/opcua_e2e.rs"
 required-features = ["opcua", "lua"]
@@ -119,7 +126,7 @@ iec104 = []
 iec101 = ["dep:serialport"]
 pmu = []
 s7 = ["dep:snap7-server", "dep:snap7-client"]
-eip = []
+eip = ["dep:ethernetip-logix", "dep:ethernetip-connections"]
 melsec = []
 fins = []
 dlms = []
@@ -142,6 +149,7 @@ full = [
 ]
 
 [dev-dependencies]
+rust-ethernet-ip = { workspace = true }
 async-opcua-client = "0.19"
 async-opcua-types = "0.19"
 iec104sim-core = { path = "../../../IEC60870-5-104-Simulator/crates/iec104sim-core" }

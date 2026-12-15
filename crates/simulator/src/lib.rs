@@ -7,12 +7,14 @@ pub mod driver_modbus;
 pub mod driver_opcua;
 #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
 pub mod driver_rtu;
+#[cfg(feature = "eip")]
+pub mod eip;
 #[cfg(feature = "iec101")]
 pub mod iec101;
 #[cfg(feature = "iec104")]
 pub mod iec104;
 pub mod manager;
-#[cfg(feature = "s7")]
+#[cfg(any(feature = "s7", feature = "eip"))]
 pub mod plc_common;
 #[cfg(feature = "pmu")]
 pub mod pmu;
