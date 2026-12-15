@@ -1,0 +1,110 @@
+# Omron FINS — the OMRON PLC face (M5), UDP and TCP at once.
+#
+# Run:
+#   cargo run -p simulator -- run examples/faces/fins.yaml
+#
+# UDP FINS listens on 9600 and FINS/TCP on 9601 (both conventional FINS ports);
+# the same memory image answers on both. Node address 1.
+#
+# Layout (word_order: low_high):
+#   DM100  UINT   flow          (read)
+#   DM101  INT    offset        (read, signed)
+#   DM110  REAL   temperature   (read)
+#   DM200  UINT   setpoint      (read/write)
+#   HR10   UINT   marker        (read)
+#   CIO0.5 BOOL   running       (read)
+#   CIO1.3 BOOL   pump command  (read/write)
+version: 1
+
+plant:
+  id: fins-bench
+  name: FINS bench
+  description: One OMRON-style PLC image served over FINS UDP and FINS/TCP
+
+simulation:
+  tick_ms: 100
+  clock: real
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28087"
+
+device_types:
+  plc:
+    description: OMRON-style PLC image
+    variables:
+      - id: flow
+        type: u16
+        kind: measurement
+        access: R
+        owner: source
+        unit: "m3/h"
+        source:
+          sine: { amplitude: 5, period_s: 60, offset: 100 }
+      - id: offset
+        type: i16
+        kind: measurement
+        access: R
+        owner: source
+        default: -123
+        source:
+          constant: { value: -123 }
+      - id: temperature
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "degC"
+        range: [0, 100]
+        source:
+          sine: { amplitude: 5, period_s: 60, offset: 40 }
+      - id: setpoint
+        type: u16
+        kind: control
+        access: RW
+        owner: client
+        default: 0
+      - id: marker
+        type: u16
+        kind: measurement
+        access: R
+        owner: source
+        default: 111
+        source:
+          constant: { value: 111 }
+      - id: running
+        type: bool
+        kind: measurement
+        access: R
+        owner: source
+        default: true
+        source:
+          constant: { value: true }
+      - id: pump_cmd
+        type: bool
+        kind: control
+        access: RW
+        owner: client
+        default: false
+
+devices:
+  - id: plc1
+    type: plc
+
+drivers:
+  fins1:
+    protocol: fins
+    bind: "0.0.0.0:9600"
+    devices: [plc1]
+    options:
+      tcp_bind: "0.0.0.0:9601"
+      node: 1
+      word_order: low_high
+      mappings:
+        - { point: plc1.flow, area: DM, address: 100, type: u16 }
+        - { point: plc1.offset, area: DM, address: 101, type: i16 }
+        - { point: plc1.temperature, area: DM, address: 110, type: f32 }
+        - { point: plc1.setpoint, area: DM, address: 200, type: u16 }
+        - { point: plc1.marker, area: HR, address: 10, type: u16 }
+        - { point: plc1.running, area: CIO, address: 0, bit: 5, type: bool }
+        - { point: plc1.pump_cmd, area: CIO, address: 1, bit: 3, type: bool }

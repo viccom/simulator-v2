@@ -15,6 +15,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use sim_core::model::Model;
 use simulator::eip::EipServer;
@@ -277,6 +278,80 @@ fn well_formed_tables_still_bind() {
     assert!(
         EipServer::bind(&load(&dir, &eip, "eip-ok"), "eip1").is_ok(),
         "a disjoint EIP table must bind"
+    );
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// `simulator check` must resolve driver options exactly as `run` does, without
+/// opening a socket. Before T6.9 it only verified "bind present and face
+/// compiled", so an S7 face with no mapping table passed check and then failed
+/// at startup — found while proving the shipped examples actually run, not by a
+/// test aimed at the CLI.
+#[test]
+fn check_rejects_options_that_only_bind_would_catch() {
+    let dir = temp_dir("check-vs-run");
+
+    // Valid model and driver, but no `mappings`: S7Server::bind refuses it.
+    let path = dir.join("no-mappings.yaml");
+    fs::write(
+        &path,
+        plant(
+            "s71",
+            "s7",
+            r#"
+      max_connections: 4
+"#,
+        ),
+    )
+    .unwrap();
+    assert!(
+        S7Server::bind(
+            &load(&dir, &fs::read_to_string(&path).unwrap(), "guard"),
+            "s71"
+        )
+        .is_err(),
+        "the fixture must be one bind refuses, or this case proves nothing"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_simulator"))
+        .args(["check", path.to_str().unwrap()])
+        .output()
+        .expect("run simulator check");
+    assert!(
+        !output.status.success(),
+        "check accepted a plant that run refuses; stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("mappings is required"),
+        "the error must be the one bind produces: {stderr}"
+    );
+
+    // The same plant with a table passes, so the rejection is about the option
+    // table and not a blanket failure of the fixture.
+    let ok_path = dir.join("with-mappings.yaml");
+    fs::write(
+        &ok_path,
+        plant(
+            "s71",
+            "s7",
+            r#"
+      mappings:
+        - { point: dev1.a, area: db, db: 1, byte: 0, type: u16 }
+"#,
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_simulator"))
+        .args(["check", ok_path.to_str().unwrap()])
+        .output()
+        .expect("run simulator check");
+    assert!(
+        output.status.success(),
+        "a well-formed table must still pass check: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 
     let _ = fs::remove_dir_all(dir);

@@ -1,0 +1,108 @@
+# S7comm server — the Siemens S7 face (M5).
+#
+# Run:
+#   cargo run -p simulator -- run examples/faces/s7.yaml
+#
+# Listens on TCP 1102. A real S7 PLC uses port 102, which is privileged on
+# Linux; the example uses 1102 so it runs without root and without colliding
+# with a local PLC stack. Point snap7 / a real HMI at 1102 and adjust the rack
+# and slot to 0/0 (the simulator accepts the default connection handshake).
+#
+# Layout:
+#   DB1.DBB0  REAL  measured temperature   (read)
+#   DB1.DBB6  BOOL  pump command           (read/write, bit 3)
+#   DB1.DBB8  REAL  setpoint               (read/write)
+#   DB1.DBB12 DWORD counter                (read/write)
+#   MK10      WORD  marker word            (read)
+#   PE0 / PA0 WORD  process-input/output images (read)
+version: 1
+
+plant:
+  id: s7-bench
+  name: S7comm bench
+  description: One PLC-ish device with DB, marker and process-image areas
+
+simulation:
+  tick_ms: 100
+  clock: real
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28084"
+
+device_types:
+  plc:
+    description: Compact PLC with a temperature input and a pump command
+    variables:
+      - id: temperature
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "degC"
+        range: [0, 100]
+        source:
+          sine: { amplitude: 5, period_s: 60, offset: 40 }
+      - id: pump
+        type: bool
+        kind: control
+        access: RW
+        owner: client
+        default: false
+      - id: setpoint
+        type: f32
+        kind: control
+        access: RW
+        owner: client
+        unit: "degC"
+        range: [0, 100]
+        default: 0
+      - id: counter
+        type: u32
+        kind: control
+        access: RW
+        owner: client
+        default: 0
+      - id: marker
+        type: u16
+        kind: measurement
+        access: R
+        owner: source
+        default: 4660
+        source:
+          constant: { value: 4660 }
+      - id: pe_input
+        type: u16
+        kind: measurement
+        access: R
+        owner: source
+        default: 111
+        source:
+          constant: { value: 111 }
+      - id: pa_output
+        type: u16
+        kind: control
+        access: RW
+        owner: client
+        default: 0
+
+devices:
+  - id: plc1
+    type: plc
+
+drivers:
+  s7_1:
+    protocol: s7
+    bind: "0.0.0.0:1102"
+    devices: [plc1]
+    options:
+      max_connections: 8
+      idle_timeout_s: 300
+      mappings:
+        - { point: plc1.temperature, area: db, db: 1, byte: 0, type: f32 }
+        - { point: plc1.pump, area: db, db: 1, byte: 6, bit: 3, type: bool }
+        - { point: plc1.setpoint, area: db, db: 1, byte: 8, type: f32 }
+        - { point: plc1.counter, area: db, db: 1, byte: 12, type: u32 }
+        - { point: plc1.marker, area: mk, byte: 10, type: u16 }
+        - { point: plc1.pe_input, area: pe, byte: 0, type: u16 }
+        - { point: plc1.pa_output, area: pa, byte: 0, type: u16 }

@@ -7,15 +7,14 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（P1 与 P2 已全清：T6.4、T6.12、T6.13、T6.2、T6.14 done） |
-| 当前 task | 无进行中项。T6.4 / T6.12 / T6.13 / T6.2 / T6.14 已关闭（§9.2 P1 全清 + §9.3 P2 全清）；
-  backlog 只剩 §9.4 的 T6.9（M5 协议面可跑示例，P3），见 `implementation-plan.md` §9 |
-| 下一个动作 | §9.4 的 **T6.9**（M5 协议面完整可跑示例，现仅 `examples/plant.example.yaml`）→ M6-B 收口。
-  `/metrics` 资源侧指标（CPU/RSS/fd）、设备 degraded 位上报、SSE `?interval_ms=` 周期参数已分别记入
-  `architecture.md` §7.3 与 `coverage-matrix.md` §14 / §16 末注，另立任务 |
+| 当前 milestone | **M1–M6 全部 done**：收口补漏 + M6-A（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 已收口**（T6.4、T6.12、T6.13、T6.2、T6.14、T6.9） |
+| 当前 task | 无进行中项，**backlog 已清空**。P1（§9.2）、P2（§9.3）、P3（§9.4 T6.9）全部关闭；
+  后续候选（历史/跨设备/完整 61850/Web/云/多租户/认证）仍未立项，见 `implementation-plan.md` §9.5 |
+| 下一个动作 | 无既定任务。可选项：`/metrics` 资源侧指标（CPU/RSS/fd）、设备 degraded 位上报、
+  SSE `?interval_ms=` 周期参数（均已记入 `architecture.md` §7.3 与 `coverage-matrix.md` §14/§16 末注，需另立任务） |
 | 阻塞 | 无 |
 | 最近代码提交 | M6-B：`093d0bc` 帧层/边界补测合集 + D82/D83（T6.14）；`3a286be` REST T6.2 产品面；`6a3bc3d` EIP T6.13 测试债；`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，**78** 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **216 passed / 0 failed**（默认档 32 个 ok 块；本轮另 9 条用例在 full / modbus-rtu 档）；full 档 `--lib` **164 passed**；`m6b-e2e` 由 6 套增至 9 套（+`intervals`、`dlms_lifecycle`、`mapping_guardrails`）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
+| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`/`examples-e2e`，**79** 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **216 passed / 0 failed**（默认档 32 个 ok 块；T6.14 另有 9 条在 full / modbus-rtu 档，T6.9 的 2 条在 full 档）；full 档 `--lib` **164 passed**；`m6b-e2e` 由 6 套增至 9 套（+`intervals`、`dlms_lifecycle`、`mapping_guardrails`），另加 `examples-e2e`（`examples_faces` 2 例）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
 
 ## 2. 里程碑
 
@@ -32,6 +31,7 @@
 | **M6-B T6.4 非数值映射 + SQ** | **done** | `bytes(≤4)` → `m_bo_na_1`（超长置 QDS IV）；`string`/`timestamp` 在 check 拒绝（D78）；同 `(CA,TI)` 连续 IOA 打包 `VSQ=0x80\|N`，GI/COT=3 共用；`m6b-e2e` 入 gate-full；193 passed |
 | **M6-B T6.12 S7 测试债** | **done** | 13 条 e2e 补齐 u8/i8、length 语义、multi-item、25 项分批、RTC、T/C 索引、连接数/空闲超时/并发/流水线/畸形帧；修 `cpu_state` 不上报缺陷；D79（T/C 不做模型映射）+ D80（分片属客户端） |
 | **M6-B T6.13 EIP 测试债** | **done** | 11 种 CIP 类型 round-trip（`eip_types`）、run/idle 两态（`eip_io`）、空表 rebuild 清两面（`eip_rebuild`）；`m6b-e2e` 增至 6 套，73 个 ok 块 |
+| **M6-B T6.9 M5 协议面示例** | **done** | `examples/faces/` 8 份完整可跑示例（RTU/101/PMU/S7/EIP/MELSEC/FINS/DLMS）+ 入口 README；`examples_faces` 2 例（先 `check` 再真正启动，TCP 端口逐個 connect 验证）；`schema-check` 覆盖 8 份新示例；**顺带修掉真实缺陷**：`check` 从不解析 driver options、会接受 `run` 拒收的配置（D84） |
 | **M6-B T6.14 帧层/边界补测** | **done** | 24 条用例跨 8 文件（默认档 201→216）：Modbus 半帧/流水线/qty=0 + coil 类型校验、RTU 8E1 流量、`interval_ms` 虚拟时钟精确节拍、DLMS 对象全周期 + AARQ 前门控、MELSEC/FINS 缩界拒绝、S7/MELSEC/EIP `bind` 期映射守卫；更正覆盖表 5 条误判 + 7 面升「覆盖」；**D82**（migrate 不再产出自相矛盾的 plant）+ **D83**（DLMS 删点读 Null，注释谎言已改） |
 | **M6-B T6.2 REST 产品面** | **done** | 新增 8 条路由（13→21）：`GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`；manager 新增单实例生命周期方法（stop 就地、start/reload 走 rebuild）；模拟线程控制通道 + reload_device；D81；`instances_api` 9 例（default 档） |
 
@@ -130,6 +130,25 @@
 - T4.3：IEC104 CA/IOA/TI、STARTDT/STOPDT、GI、COT3、45–51、select/execute、QDS/CP56、重连；第三方 `iec104sim-core` master 对测通过。
 - T4.4：`just gate-full` 通过；测试总数 115（sim-core 24、sim-lua 13、simulator 78）；四协议启动 smoke 通过。
 - T4.0 收尾：集成测试改为显式 `[[test]] required-features`（D53），否则 minimal 档三档 build 会绿但测试目标编不过；`feature-matrix` 增加 minimal 档 `clippy --all-targets` 与 `cargo test`；补 `tests/feature_gates.rs` 与 IEC104 控制矩阵 e2e；清理 M4 遗留死代码占位。
+
+### 2026-12-16 / M6-B / T6.9（M6-B 收口）
+
+- `examples/faces/`：M5 每个协议面一份完整可跑示例（Modbus RTU、IEC101、PMU、S7、EtherNet/IP、
+  MELSEC、FINS、DLMS）+ 入口 README（端口表、客户端接法、串口 pty 配方、内存布局在每份文件头部）。
+- 新测试目标 `examples_faces`（full 档，2 例）并接入 `just examples-e2e` → `gate-full`：
+  每份示例先 `simulator check`，再**真正启动**（端口改写为空闲端口、串口面换 socat pty），
+  断言每个驱动 `state=running`、`bind` 是测试分配的地址、**每个 TCP 地址都能 connect**、
+  串口 pty 链接存在、进程存活。`schema-check` 同步覆盖这 8 份文件。
+- **发现并修掉真实缺陷（D84）**：`simulator check` 原先只查「有 bind + 面已编入」，从不解析
+  `options`，于是缺 `mappings` 的 S7、坏 COSEM 对象表等配置能通过 `check` 却启动失败。
+  修法是让 `check` 复用 `run` 的 `build_driver`（各面 `bind` 构造器只解析配置、不开 socket），
+  不是给每个面复制一份校验；变异去掉该调用 → 回归用例红。
+- 变异验证：`check` 缺选项解析 → 红；示例丢整张 `mappings` → 修复前 run 红而 check 绿、
+  修复后两者都红；MELSEC 忽略配置端口 → 「nothing is listening」红；DLMS 不报 bind →
+  **存活且应存活**（监听器仍在，状态回退到配置地址），据此把「bind 字符串」断言升级为
+  「真的 connect 上」，并记录原因。
+- 诚实边界：pty 不承载校验位；FINS 的 UDP 端口无法用 connect 证明监听者（由 `state=running`
+  与 TCP 侧 connect 覆盖）；示例固定端口只用于照文档跑，测试一律改写为空闲端口。
 
 ### 2026-12-15 / M6-B / T6.14
 

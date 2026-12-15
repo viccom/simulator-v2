@@ -1,0 +1,110 @@
+# MELSEC MC protocol (3E / 4E frame) — the Mitsubishi PLC face (M5).
+#
+# Run:
+#   cargo run -p simulator -- run examples/faces/melsec.yaml
+#
+# Listens on TCP 5007 (the conventional MC port). Both frame families are
+# served by the same instance: a QnU client uses 3E, an iQ-R client uses 4E —
+# the server detects the frame from the request, so no option selects it.
+#
+# Layout (word_order: low_high):
+#   D100  UINT   flow          (read)
+#   D101  INT    offset        (read, signed)
+#   D110  REAL   temperature   (read)
+#   D200  UINT   setpoint      (read/write)
+#   W16   UINT   marker        (read)
+#   M10   BOOL   running       (read)
+#   M30   BOOL   pump command  (read/write)
+version: 1
+
+plant:
+  id: melsec-bench
+  name: MELSEC MC bench
+  description: One MC slave with D/W word areas and M bit area
+
+simulation:
+  tick_ms: 100
+  clock: real
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28086"
+
+device_types:
+  plc:
+    description: Mitsubishi-style PLC image
+    variables:
+      - id: flow
+        type: u16
+        kind: measurement
+        access: R
+        owner: source
+        unit: "m3/h"
+        source:
+          sine: { amplitude: 5, period_s: 60, offset: 100 }
+      - id: offset
+        type: i16
+        kind: measurement
+        access: R
+        owner: source
+        default: -123
+        source:
+          constant: { value: -123 }
+      - id: temperature
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "degC"
+        range: [0, 100]
+        source:
+          sine: { amplitude: 5, period_s: 60, offset: 40 }
+      - id: setpoint
+        type: u16
+        kind: control
+        access: RW
+        owner: client
+        default: 0
+      - id: marker
+        type: u16
+        kind: measurement
+        access: R
+        owner: source
+        default: 777
+        source:
+          constant: { value: 777 }
+      - id: running
+        type: bool
+        kind: measurement
+        access: R
+        owner: source
+        default: true
+        source:
+          constant: { value: true }
+      - id: pump_cmd
+        type: bool
+        kind: control
+        access: RW
+        owner: client
+        default: false
+
+devices:
+  - id: plc1
+    type: plc
+
+drivers:
+  melsec1:
+    protocol: melsec
+    bind: "0.0.0.0:5007"
+    devices: [plc1]
+    options:
+      word_order: low_high
+      max_connections: 16
+      mappings:
+        - { point: plc1.flow, device: D, address: 100, type: u16 }
+        - { point: plc1.offset, device: D, address: 101, type: i16 }
+        - { point: plc1.temperature, device: D, address: 110, type: f32 }
+        - { point: plc1.setpoint, device: D, address: 200, type: u16 }
+        - { point: plc1.marker, device: W, address: 16, type: u16 }
+        - { point: plc1.running, device: M, address: 10, type: bool }
+        - { point: plc1.pump_cmd, device: M, address: 30, type: bool }

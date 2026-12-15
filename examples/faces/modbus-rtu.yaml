@@ -1,0 +1,95 @@
+# Modbus RTU slave — the serial Modbus face (M5).
+#
+# Run:
+#   cargo run -p simulator -- run examples/faces/modbus-rtu.yaml
+#
+# The example expects a serial device at /dev/ttyUSB0 (9600 8N1). Without
+# hardware, create a virtual pair and point your master at the other end:
+#   socat -d -d pty,raw,echo=0,link=/tmp/ttyV0 \
+#                pty,raw,echo=0,link=/tmp/ttyV1 &
+#   # then change the bind below to "/tmp/ttyV0" and connect the master to
+#   # /tmp/ttyV1 (for example with mbpoll -m rtu -b 9600 -P none -a 1)
+#
+# Unit 1, holding registers 0..7, coils 0..1. Reads are source-driven; writes
+# land in the model and are visible over REST too (http://127.0.0.1:28081).
+version: 1
+
+plant:
+  id: modbus-rtu-bench
+  name: Modbus RTU bench
+  description: One meter served as a Modbus RTU slave on a serial line
+
+simulation:
+  tick_ms: 100
+  clock: real
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28081"
+
+device_types:
+  meter:
+    description: Flow meter with a client-writable setpoint
+    variables:
+      - id: flow
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "m3/h"
+        range: [0, 60]
+        source:
+          sine: { amplitude: 2, period_s: 60, offset: 30 }
+        bindings:
+          modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+
+      - id: total
+        type: u32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "m3"
+        source:
+          ramp: { step: 1, min: 0, max: 4294967295 }
+        bindings:
+          modbus: { kind: holding_register, address: 2, type: u32, byte_order: ab_cd }
+
+      - id: running
+        type: bool
+        kind: measurement
+        access: R
+        owner: source
+        default: true
+        source:
+          constant: { value: true }
+        bindings:
+          modbus: { kind: coil, address: 0 }
+
+      - id: setpoint
+        type: f32
+        kind: control
+        access: RW
+        owner: client
+        unit: "m3/h"
+        range: [0, 60]
+        default: 0
+        bindings:
+          modbus: { kind: holding_register, address: 4, type: f32, byte_order: ab_cd }
+
+devices:
+  - id: meter1
+    type: meter
+    bindings:
+      modbus: { unit_id: 1 }
+
+drivers:
+  rtu1:
+    protocol: modbus
+    bind: "/dev/ttyUSB0"
+    devices: [meter1]
+    options:
+      transport: rtu
+      baud: 9600
+      data_bits: 8
+      stop_bits: 1
+      parity: none

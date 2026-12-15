@@ -91,4 +91,10 @@ m6b-e2e:
     cargo test -j 2 -p simulator --features full --test eip_rebuild
     cargo test -j 2 -p simulator --features full --test eip_io
 
-gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e feature-matrix
+# T6.9: every M5 face ships a complete example, and each example actually
+# starts (ports rewritten, serial faces on a pty). `schema-check` in `gate`
+# validates the same files against the plant schema.
+examples-e2e:
+    cargo test -j 2 -p simulator --features full --test examples_faces
+
+gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e examples-e2e feature-matrix

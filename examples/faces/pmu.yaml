@@ -1,0 +1,128 @@
+# PMU (IEEE C37.118 / GB/T 26865.2) — synchrophasor data stream (M5).
+#
+# Run:
+#   cargo run -p simulator -- run examples/faces/pmu.yaml
+#
+# The management pipe listens on TCP 4712 and the data pipe on 4713 (the two
+# conventional PMU ports, so an off-the-shelf client can connect unchanged).
+# Data rate is 25 frames/s. A client sends CFG-2 request, then the CFG-1
+# frame, then turns the data stream on with the OpenData command.
+#
+# Channels: one voltage phasor (re/im), frequency + ROCOF, one analog, and four
+# digital status bits. Everything is source-driven here so the frames carry
+# moving values; the phasor is a sine on both axes.
+version: 1
+
+plant:
+  id: pmu-bench
+  name: PMU bench
+  description: One PMU stream with a voltage phasor, frequency and digitals
+
+simulation:
+  tick_ms: 40
+  clock: real
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28083"
+
+device_types:
+  pmu:
+    description: Synchrophasor measurement unit
+    variables:
+      - id: ua_re
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "kV"
+        source:
+          sine: { amplitude: 2, period_s: 10, offset: 100 }
+      - id: ua_im
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "kV"
+        source:
+          sine: { amplitude: 2, period_s: 10, offset: 0 }
+      - id: freq
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "Hz"
+        source:
+          sine: { amplitude: 0.02, period_s: 30, offset: 50 }
+      - id: rocof
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        source:
+          constant: { value: 0.12 }
+      - id: analog0
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        source:
+          constant: { value: 300 }
+      - id: dg0
+        type: bool
+        kind: measurement
+        access: R
+        owner: source
+        default: true
+        source:
+          constant: { value: true }
+      - id: dg1
+        type: bool
+        kind: measurement
+        access: R
+        owner: source
+        default: false
+        source:
+          constant: { value: false }
+      - id: dg2
+        type: bool
+        kind: measurement
+        access: R
+        owner: source
+        default: true
+        source:
+          constant: { value: true }
+      - id: dg3
+        type: bool
+        kind: measurement
+        access: R
+        owner: source
+        default: false
+        source:
+          constant: { value: false }
+
+devices:
+  - id: pmu1
+    type: pmu
+
+drivers:
+  pmu_main:
+    protocol: pmu
+    bind: "0.0.0.0:4712"
+    devices: [pmu1]
+    options:
+      data_rate_fps: 25
+      channels:
+        idcode: SIMPMU1
+        stn: SIM-STN
+        phasors:
+          - { name: Ua, re: pmu1.ua_re, im: pmu1.ua_im }
+        freq: pmu1.freq
+        dfreq: pmu1.rocof
+        analogs:
+          - { name: P, point: pmu1.analog0 }
+        digitals:
+          - { name: dg0, point: pmu1.dg0 }
+          - { name: dg1, point: pmu1.dg1 }
+          - { name: dg2, point: pmu1.dg2 }
+          - { name: dg3, point: pmu1.dg3 }

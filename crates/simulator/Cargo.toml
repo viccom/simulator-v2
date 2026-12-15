@@ -241,6 +241,11 @@ path = "tests/differential.rs"
 required-features = []
 
 [[test]]
+name = "examples_faces"
+path = "tests/examples_faces.rs"
+required-features = ["full"]
+
+[[test]]
 name = "examples"
 path = "tests/examples.rs"
 required-features = ["modbus", "opcua", "iec104", "lua"]

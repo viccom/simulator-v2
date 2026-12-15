@@ -519,7 +519,7 @@ fn start_driver_set(
     Ok((drivers, registry))
 }
 
-fn build_driver(model: &Arc<Model>, driver_id: &str) -> anyhow::Result<Box<dyn ProtocolDriver>> {
+fn build_driver(model: &Model, driver_id: &str) -> anyhow::Result<Box<dyn ProtocolDriver>> {
     let protocol = model
         .drivers
         .get(driver_id)
@@ -582,6 +582,25 @@ fn build_driver(model: &Arc<Model>, driver_id: &str) -> anyhow::Result<Box<dyn P
         )
         .into()),
     }
+}
+
+/// Resolve every enabled driver's configuration exactly the way `run` will,
+/// **without opening a socket** — the per-face `bind` constructors parse their
+/// option tables and stop there (the listeners are created in `start`).
+///
+/// `simulator check` calls this so the command cannot accept a plant that then
+/// fails at startup. Before it existed, `check` only verified "bind present and
+/// face compiled": an S7 face with no `mappings`, or a DLMS face with a bad
+/// object table, passed check and only failed when `run` built the driver. That
+/// is the defect this closes.
+pub fn validate_driver_configs(model: &Model) -> anyhow::Result<()> {
+    for (driver_id, cfg) in &model.drivers {
+        if !cfg.enabled {
+            continue;
+        }
+        build_driver(model, driver_id)?;
+    }
+    Ok(())
 }
 
 pub fn available_features() -> Vec<&'static str> {

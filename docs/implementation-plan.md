@@ -572,7 +572,7 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 
 | 项 | 内容 | 来源 |
 |---|---|---|
-| T6.9 | M5 协议面的完整可跑示例（现仅 1 份 M3/M4 示例） | 本轮审查 |
+| ~~T6.9~~ | M5 协议面的完整可跑示例（现仅 1 份 M3/M4 示例） | 本轮审查 | **done（M6-B，见 §11.6，D84）** |
 
 ### 9.5 已完成 / 已作废
 
@@ -964,3 +964,66 @@ REST 无鉴权（§2.2 非目标）。
 - **SSE `?interval_ms=` 查询参数 v2 无**（值流固定 200 ms）：已核对本环境无消费者
   （`hmi-studio-v2` 全仓零 `interval_ms`，其 `src/lib/sse.ts` 连的是 rs-iot，非本模拟器），
   且 v2 有意不做内嵌 dashboard（D62），故记为已声明缺口，不在本任务顺手加端点。
+
+## 11.6 T6.9 — M5 协议面的完整可跑示例（2026-12-16 完成）
+
+**状态**：T6.9 关闭，**M6-B 随之收口**。新增 `examples/faces/` 8 份示例 + 一份入口 README；
+新增测试目标 `examples_faces`（2 例，full 档）并接入 `just examples-e2e` / `gate-full`；
+`schema-check` 开始校验这 8 份文件。新增决策 **D84**。
+
+**交付物**
+
+| 面 | 文件 | 说明 |
+|---|---|---|
+| Modbus RTU | `examples/faces/modbus-rtu.yaml` | 9600 8N1 从站，holding/coil 混合，客户端可写 setpoint |
+| IEC 60870-5-101 | `examples/faces/iec101.yaml` | 9600 8E1 非平衡从站，IOA 10/20/30（命令 + 测量） |
+| PMU | `examples/faces/pmu.yaml` | 4712/4713、25 fps、相量 + 频率 + analog + 4 digital |
+| S7comm | `examples/faces/s7.yaml` | DB1 + MK + PE/PA，含位映射与 32 位字 |
+| EtherNet/IP | `examples/faces/eip.yaml` | 显式 tag + 两个 assembly + Class-1 I/O |
+| MELSEC MC | `examples/faces/melsec.yaml` | 3E/4E 同实例，D/W/M 三类区 |
+| OMRON FINS | `examples/faces/fins.yaml` | UDP + TCP 同镜像，DM/HR/CIO |
+| DLMS/COSEM | `examples/faces/dlms.yaml` | 4059 wrapper，两个 Register + 两个 Data 对象 |
+
+每份文件头部写明内存布局与客户端接法；串口面在无硬件时用 `socat` pty（README 有命令）。
+示例端口取各协议的**常规非特权端口**（4712/4713、44818、5007、9600/9601、4059）；
+S7 的真实端口 102 需要 root，示例改用 **1102** 并在文件与 README 中显式说明。
+
+**发现的真实缺陷（D84）**：`simulator check` 只验证「enabled driver 有 bind + 该面已编入」，
+从不解析 `options`，而 `run` 会走各面的 `bind` 构造器。于是「S7 缺 `mappings`」「DLMS 对象表
+非法」这类配置能通过 `check`、直到启动才失败——`check` 的契约被破坏。修法是让 `check` 调用
+**同一个** `build_driver`（各面的 `bind` 构造器只解析配置、socket 在 `start` 才创建），
+而不是给每个面复制一份校验。这个问题是「示例必须真的能跑」这条用例逼出来的：最初写示例时
+删掉 `mappings` 想制造一个坏例子，`check` 竟然说 ok。
+
+**验证**
+
+```
+$ cargo test -j 2 -p simulator --features full --test examples_faces
+-> 2 passed（每份示例先 check，再真正启动）
+$ cargo test -j 2 --workspace            -> 216 passed / 0 failed（默认档，与 T6.14 后一致）
+$ python3 tools/check_schema.py          -> ok (1 + 8 examples, 8 type templates)
+```
+
+`every_face_example_really_runs` 会把每份示例的端口改写成测试自己分配的空闲端口（串口面换
+`socat` pty），启动 `simulator run`，等待 REST 报告就绪，断言：每个 driver `state=running`、
+`bind` 是本测试分配的地址之一、**每个 TCP 地址都能真的 connect 上**、串口面的 pty 链接存在、
+进程仍然存活。只断言 `bind` 字符串不够——`Registry::status` 在驱动未上报 bind 时会回退到配置值
+（实测：把 DLMS 的 `status().bind` 改成 `None`，状态里仍显示配置地址且示例确实仍在服务，
+所以那不是缺陷）；`connect` 才是「监听器真的存在」的证据。
+
+**变异验证**（每项先证明会红再恢复）
+
+| 变异 | 结果 |
+|---|---|
+| 去掉 `check` 的 `validate_driver_configs` 调用 | `check_rejects_options_that_only_bind_would_catch` 红：`check` 又接受 `run` 拒收的 S7 配置 |
+| 让示例丢失整张 `mappings` 表 | 修复前 `run` 红而 `check` 绿（正是上述缺陷）；修复后两者都红 |
+| 让 MELSEC 忽略配置端口、改绑 `127.0.0.1:0` | `every_face_example_really_runs` 红：`nothing is listening on <allocated>` |
+| 把 DLMS `status().bind` 改成 `None` | **存活且应存活**：监听器仍在，状态回退到配置值；说明该断言不能替代 connect 探测，测试因此加了 connect |
+
+**诚实边界**
+
+- 8E1/8N1 在 `socat` pty 上的差异只是配置与帧层，pty 不承载校验位（与 e2e 同一说明）。
+- FINS 的 UDP 端口无法用 connect 证明有监听者（UDP connect 永远成功）；其可达性由
+  `state=running`（`start` 绑定成功才会置位）与 TCP 侧 connect 共同覆盖。
+- 示例固定端口只用于「照文档跑」；测试一律改写为空闲端口，避免与开发机上的实例冲突。
+- PMU 的数据口按 `mgmt + 1` 推导，所以测试为它分配**连续两个**空闲端口（`:0` 会让数据口变成 1）。

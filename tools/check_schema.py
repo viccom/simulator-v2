@@ -13,6 +13,10 @@ from jsonschema import Draft202012Validator
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = ROOT / "schema" / "plant.schema.yaml"
 EXAMPLES = sorted((ROOT / "examples").glob("*.yaml"))
+# M5 face examples live one level down: they need optional protocol features,
+# so they are validated here (schema only) but never used as the negative-case
+# base, which must stay the Lua-driven tank example.
+FACE_EXAMPLES = sorted((ROOT / "examples" / "faces").glob("*.yaml"))
 TYPES = sorted((ROOT / "types").glob("*/type.yaml"))
 
 
@@ -36,7 +40,9 @@ def load(path: Path):
 
 def negative_cases(schema):
     validator = Draft202012Validator(schema)
-    base = load(EXAMPLES[0])
+    # Pinned by name, not by sort order: adding a face example must not silently
+    # change what the negative cases mutate.
+    base = load(ROOT / "examples" / "plant.example.yaml")
     failures = []
 
     def expect_reject(name, mutate):
@@ -100,12 +106,18 @@ def main() -> int:
     if not EXAMPLES:
         print("schema-check: no example configs found", file=sys.stderr)
         return 1
-    for example in EXAMPLES:
+    if len(FACE_EXAMPLES) != 8:
+        print(
+            f"schema-check: expected 8 M5 face examples, found {len(FACE_EXAMPLES)}",
+            file=sys.stderr,
+        )
+        return 1
+    for example in [*EXAMPLES, *FACE_EXAMPLES]:
         config = load(example)
         errors = sorted(validator.iter_errors(config), key=lambda e: list(e.path))
         if errors:
             for error in errors:
-                print(f"{example.name}: {error.message}", file=sys.stderr)
+                print(f"{example.relative_to(ROOT)}: {error.message}", file=sys.stderr)
             return 1
 
     for type_path in TYPES:
@@ -140,7 +152,8 @@ def main() -> int:
             print(f"schema-check: {failure}", file=sys.stderr)
         return 1
     print(
-        f"schema-check: ok ({len(EXAMPLES)} example(s), {len(TYPES)} type template(s))"
+        f"schema-check: ok ({len(EXAMPLES)} example(s), {len(FACE_EXAMPLES)} face example(s), "
+        f"{len(TYPES)} type template(s))"
     )
     return 0
 

@@ -130,3 +130,27 @@ cargo run -j 2 -p simulator -- run examples/plant.example.yaml
 ```bash
 just schema-check
 ```
+
+## 协议面示例（M5）
+
+`examples/plant.example.yaml` 覆盖 M3/M4 面（Modbus TCP、OPC UA、IEC 104、REST）。M5 的每个
+协议面另有一份**完整可跑**示例，入口 [`examples/faces/README.md`](examples/faces/README.md)：
+
+| 面 | 文件 | 默认端口 |
+|---|---|---|
+| Modbus RTU | `examples/faces/modbus-rtu.yaml` | 串口 9600 8N1 |
+| IEC 60870-5-101 | `examples/faces/iec101.yaml` | 串口 9600 8E1 |
+| PMU / 同步相量 | `examples/faces/pmu.yaml` | TCP 4712 + 4713，25 fps |
+| S7comm | `examples/faces/s7.yaml` | TCP **1102**（102 需 root） |
+| EtherNet/IP | `examples/faces/eip.yaml` | TCP 44818，隐式 I/O 44819/2222 |
+| MELSEC MC 3E/4E | `examples/faces/melsec.yaml` | TCP 5007 |
+| OMRON FINS | `examples/faces/fins.yaml` | UDP 9600 + TCP 9601 |
+| DLMS/COSEM | `examples/faces/dlms.yaml` | TCP 4059 |
+
+```bash
+cargo run -p simulator --features full -- run examples/faces/pmu.yaml
+```
+
+每份文件头部列出该面的内存布局（DB/IOA/D 寄存器/OBIS 对象）与客户端接法；串口面在没有硬件时
+用 `socat` pty 对（README 里有命令）。`just examples-e2e` 会对每份示例先跑 `check`、再真正启动
+一次并断言每个驱动到达 `Running`，所以示例不会退化成"只能看不能跑"。

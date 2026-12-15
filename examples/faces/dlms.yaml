@@ -1,0 +1,73 @@
+# DLMS/COSEM (IEC 62056) — the electricity-meter face over the TCP wrapper (M5).
+#
+# Run:
+#   cargo run -p simulator -- run examples/faces/dlms.yaml
+#
+# Listens on TCP 4059 (the IANA-assigned DLMS wrapper port), device SAP 1,
+# client SAP 0x10. Plain (unprotected) association by default; the same driver
+# options accept `authentication: low` with a password, or `authentication:
+# high_gmac` + `security: encrypted` with system title and key set.
+#
+# COSEM objects:
+#   1-0:1.8.0*255  class 3  Register  energy, read/write, scaler -3, unit 30
+#   1-0:1.7.0*255  class 3  Register  power,  read-only, unit 27
+#   0-0:96.3.10*255 class 1 Data      flag,   read/write boolean
+#   0-0:96.1.0*255  class 1 Data      serial number (static VisibleString)
+version: 1
+
+plant:
+  id: dlms-bench
+  name: DLMS bench
+  description: One DLMS/COSEM meter served over the TCP wrapper
+
+simulation:
+  tick_ms: 100
+  clock: real
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28088"
+
+device_types:
+  meter:
+    description: Electricity meter with an energy register and a load flag
+    variables:
+      - id: energy
+        type: u32
+        kind: control
+        access: RW
+        owner: client
+        unit: "Wh"
+        default: 0
+      - id: power
+        type: u16
+        kind: measurement
+        access: R
+        owner: source
+        unit: "W"
+        source:
+          sine: { amplitude: 50, period_s: 30, offset: 500 }
+      - id: flag
+        type: bool
+        kind: control
+        access: RW
+        owner: client
+        default: false
+
+devices:
+  - id: meter1
+    type: meter
+
+drivers:
+  dlms1:
+    protocol: dlms
+    bind: "0.0.0.0:4059"
+    devices: [meter1]
+    options:
+      max_pdu_size: 512
+      idle_timeout_s: 60
+      objects:
+        - { obis: "1-0:1.8.0*255", class_id: 3, point: meter1.energy, access: read_write, scaler: -3, unit: 30 }
+        - { obis: "1-0:1.7.0*255", class_id: 3, point: meter1.power, scaler: 0, unit: 27 }
+        - { obis: "0-0:96.3.10*255", class_id: 1, point: meter1.flag, access: read_write }
+        - { obis: "0-0:96.1.0*255", class_id: 1, text: "SIMULATOR-DLMS-0001" }

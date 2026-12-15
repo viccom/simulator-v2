@@ -1,0 +1,81 @@
+# IEC 60870-5-101 slave — the serial companion of the 104 face (M5).
+#
+# Run:
+#   cargo run -p simulator -- run examples/faces/iec101.yaml
+#
+# The example expects a serial device at /dev/ttyUSB1 (9600 8E1, link address
+# 1). Without hardware, create a virtual pair and point the master at the other
+# end:
+#   socat -d -d pty,raw,echo=0,link=/tmp/ttyV2 \
+#                pty,raw,echo=0,link=/tmp/ttyV3 &
+#   # then change the bind below to "/tmp/ttyV2" and run the master on /tmp/ttyV3
+#
+# Unbalanced slave: it implements no link timers — t1/t2/t3 belong to the
+# master. IOAs: 10 = breaker command, 20 = setpoint, 30 = flow measurement;
+# general interrogation answers with COT=20 and ACTTERM.
+version: 1
+
+plant:
+  id: iec101-bench
+  name: IEC 101 bench
+  description: One RTU served as an IEC 60870-5-101 unbalanced slave
+
+simulation:
+  tick_ms: 100
+  clock: real
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28082"
+
+device_types:
+  rtu:
+    description: Feeder with a breaker command and a measured flow
+    variables:
+      - id: breaker
+        type: bool
+        kind: control
+        access: RW
+        owner: client
+        default: false
+        bindings:
+          iec101: { ioa: 10, access: read_write }
+
+      - id: setpoint
+        type: f32
+        kind: control
+        access: RW
+        owner: client
+        unit: "A"
+        range: [0, 1000]
+        default: 0
+        bindings:
+          iec101: { ioa: 20, access: read_write }
+
+      - id: flow
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "m3/h"
+        range: [0, 60]
+        source:
+          sine: { amplitude: 2, period_s: 60, offset: 30 }
+        bindings:
+          iec101: { ioa: 30 }
+
+devices:
+  - id: rtu1
+    type: rtu
+
+drivers:
+  iec101_1:
+    protocol: iec101
+    bind: "/dev/ttyUSB1"
+    devices: [rtu1]
+    options:
+      baud: 9600
+      data_bits: 8
+      stop_bits: 1
+      parity: even
+      link_addr: 1

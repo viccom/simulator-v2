@@ -320,3 +320,9 @@ simulator check plant.yaml --print-model
 just schema-check                   # 所有 examples 与 types 模板
 just gate-full                      # 全量门禁
 ```
+
+`check` 与 `run` 走**同一条驱动解析路径**（D84）：除了「enabled driver 必须有 bind、
+该协议面必须编入」之外，`check` 还会对每个启用驱动执行一次各面的 `bind` 构造器，
+因此缺 `mappings`、DLMS 对象表非法、EIP assembly 重叠这类问题会在 `check` 阶段报出，
+而不是等到启动时。构造器只解析配置，**不打开任何 socket**——监听器在 `start` 里创建，
+所以 `check` 仍可在无端口的机器上运行（D31）。

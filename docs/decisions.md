@@ -128,6 +128,8 @@ listener，二次 `start` 直接 `NotRunning`；S7/EIP 在 `start` 内重新 bin
 
 | D83 | DLMS **不实现 v1 的 `last_types` 类型记忆**：点被删除后该对象读 `Data::Null`（v1 读 typed zero），并把这条差异与「永不 serve 旧值」一起钉进 `dlms_lifecycle` | 裁决 T6.14 的实现差异。v1 能记住类型是因为它的点表在服务器运行期间**原地增删**（`SharedPoints` + REST CRUD），缓存与真相同源；v2 的 `Model` 不可变，模型变更是整体换一份 `Arc<Model>`，`DlmsStore` 手里只有「当前 model + 驱动自己的对象表」，点删除后**没有任何地方**还能推出它原来的类型。此时猜一个类型会在网线上谎报对象的形状（COSEM 类型是对象定义的一部分），而 `Null` 在 IEC 62056 里就是「本属性当前无值」。v1 那条测试真正守的性质是**删除后不得读到旧值**，v2 的 `Null` 同样满足并且更弱假设。附带更正：`dlms/store.rs` 与 `dlms/config.rs` 的文件头当时仍写着 v1 的「读到 zero / 若曾见过类型则读 typed zero」——那是移植时留下的**注释说谎**，已按实际行为改写（`mod.rs` 里同样残留的 `SharedPoints` 措辞一并改）。 |
 
+| D84 | **`simulator check` 必须按 `run` 的同一条路径解析每个 enabled driver 的选项表**（只解析、不开 socket）：`main.rs::load_and_validate` 在 `Registry::validate_all` 之后调用 `manager::validate_driver_configs`，后者对每个启用驱动执行一次 `build_driver`（即各面的 `bind` 构造器；监听器只在 `start` 里创建） | T6.9 实测到的**真实缺陷**：`check` 原先只验证「有 bind + 该面已编入」，从不解析 `options`。于是 S7 缺 `mappings`、DLMS 对象表非法、EIP assembly 重叠这类错误都能通过 `check`，直到 `run` 建驱动时才失败——`check` 的契约（"启动前把配置问题报出来"）被破坏。修法不是给每个面补一份校验副本（会与 `bind` 漂移），而是**复用同一个构造器**：`bind` 本就设计为纯配置解析（socket 在 `start` 开），因此 `check` 调它不会占用端口，也天然与 `run` 一致。变异验证：去掉这次调用 → `check_rejects_options_that_only_bind_would_catch` 红（`check` 又接受 run 拒收的配置）。注意这只收紧 `check`，不改 `run` 的语义；仓库内所有既有示例与夹具在新规则下仍全绿。 |
+
 
 ## 6. 新歧义的默认裁决顺序
 

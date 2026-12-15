@@ -1338,6 +1338,57 @@ just gate-full                                    -> EXIT=0（74 个 ok 块，0 
 源码核对为不实（v1 `src/rest.rs` 8 条路由、零 metrics 命中），已改判 **v2 独有**；
 `architecture.md` §7.3 重写为 21 条路由 + 诚实边界（无资源侧指标、无鉴权），
 `README.md` 与 `config-reference.md` 的「13 条路由/尚未实现」同步更新。
+### T6.9 — M5 协议面完整可跑示例（M6-B，收口）
+
+**已验证**（2026-12-16）：
+
+```
+$ cargo test -j 2 -p simulator --features full --test examples_faces
+-> 2 passed / 0 failed
+
+$ cargo test -j 2 --workspace
+-> 216 passed / 0 failed（默认档，与 T6.14 后一致）
+
+$ python3 tools/check_schema.py
+-> schema-check: ok (1 example(s), 8 face example(s), 8 type template(s))
+```
+
+启动证据（`--nocapture`，每份示例的驱动都在测试分配的空闲端口上真正监听）：
+
+```
+[dlms] TCP wrapper server listening on 127.0.0.1:41523 (4 objects, ...)
+[eip] explicit tag server listening on 127.0.0.1:44649 (4 tags)
+[eip] Class 1 adapter listening on 127.0.0.1:37007/127.0.0.1:49296 (2 assemblies)
+[fins] UDP server listening on 127.0.0.1:45539
+[fins] TCP server listening on 127.0.0.1:40853 (node 1)
+[melsec] server listening on 127.0.0.1:36155
+[pmu] server listening (mgmt 127.0.0.1:38303, data 127.0.0.1:38304, fps 25)
+[s7] server listening on 127.0.0.1:36483
+```
+
+**顺带修掉的真实缺陷（D84）**：`simulator check` 原先只验证「enabled driver 有 bind + 面已编入」，
+从不解析 `options`；S7 缺 `mappings` 的配置因此 `check` 通过、`run` 失败。修复后实测：
+
+```
+$ cargo run --features full --bin simulator -- check examples/faces/s7.yaml   # 缺 mappings 的变体
+error: /drivers/s7_1/options/mappings is required
+EXIT=1
+```
+
+同一条命令在良构示例上回 `ok: plant=s7-bench types=1 devices=1 drivers=1 ...`，可见拒绝针对选项表
+而非夹具本身。修法复用 `run` 的 `build_driver`（只解析、不开 socket），不是复制校验逻辑。
+
+**变异验证**：去掉 `check` 的 `validate_driver_configs` 调用 → `check_rejects_options_that_only_bind_would_catch`
+红（`check` 又接受 run 拒收的配置）；示例丢整张 `mappings` → 修复前 run 红/check 绿、修复后两者都红；
+MELSEC 改绑 `127.0.0.1:0`（忽略配置端口）→ `nothing is listening on <allocated>` 红。
+**一项存活且应存活**：把 DLMS `status().bind` 改成 `None` 后用例仍绿——`Registry::status` 会回退到
+配置地址且监听器确实还在服务，因此该变异不是缺陷；它促使把断言从「bind 字符串非空」升级为
+「每个 TCP 地址真的 connect 上」，并记录原因。
+
+**诚实边界**：`socat` pty 不承载校验位（8E1 与 8N1 的差异只在配置与帧层）；FINS 的 UDP 端口无法
+用 connect 证明监听者（UDP connect 永远成功），其可达性由 `state=running`（`start` 绑定成功才置位）
+与 TCP 侧 connect 共同覆盖；示例的固定端口只用于照文档运行，测试一律改写为空闲端口。
+
 ### T6.14 — 帧层/边界补测合集（M6-B）
 
 **已验证**（默认档，2026-12-15）：

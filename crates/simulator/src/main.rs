@@ -67,6 +67,11 @@ fn load_and_validate(path: &str) -> anyhow::Result<Model> {
     simulator::registry::Registry::new(model.drivers.clone())
         .validate_all()
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    // ... and resolve each enabled driver's option tables exactly as `run` will.
+    // `Registry::validate_all` only sees `bind` + feature availability; the
+    // per-face constructors are what reject a missing mapping table or a bad
+    // COSEM object list, so `check` has to reach them too (no sockets open here).
+    simulator::manager::validate_driver_configs(&model)?;
     Ok(model)
 }
 
