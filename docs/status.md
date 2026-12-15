@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M4 done**；M5 pending（本轮不进入） |
-| 当前 task | M4 / T4.4 gate 已完成，停在 M4 gate |
-| 下一个动作 | M5 / T5.1 IEC101（需新 goal）；T5.8 Modbus RTU 为协议 parity 补齐项 |
+| 当前 milestone | **M1–M4 done**；M5 in progress（T5.8 Modbus RTU done） |
+| 当前 task | M5 / T5.8 Modbus RTU 已完成；下一个是 T5.1 IEC101 |
+| 下一个动作 | M5 / T5.1 IEC101（串口 pty，T5.8 已验证该测试路径可复用） |
 | 阻塞 | 无 |
 | 最近代码提交 | `2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104、`58b9446` test: cover IEC104 projection rebuild、`f0157a4` fix: report every rejected config change on the event stream、`afee556` test: freeze the sample before comparing cross-protocol timestamps |
-| 门禁 | `just gate` / `just gate-full` 通过（2026-12-15） |
+| 门禁 | `just gate-full` 通过（2026-12-15，含 m5-e2e 与 serialport 归属断言）；测试 121（default：sim-core 29 / sim-lua 13 / simulator 79）/ 126（RTU 档：simulator 84） |
 
 ## 2. 里程碑
 
@@ -23,7 +23,7 @@
 | M2 sim-lua | done | VM/沙箱/ctx/热加载/physics/储罐 |
 | M3 Modbus + OPC UA + REST | done | Modbus 多 unit、OPC UA 地址空间、REST/SSE、跨协议 e2e |
 | M4 DriverManager + IEC104 | done | feature matrix、Manager/动态 config、IEC104 e2e |
-| M5 其余协议 + 迁移 | pending | 依赖 M4 |
+| M5 其余协议 + 迁移 | in_progress | T5.8 Modbus RTU done；其余协议/迁移/类型库 pending |
 
 ## 3. M1 任务
 
@@ -121,9 +121,26 @@
 - T4.4：`just gate-full` 通过；测试总数 115（sim-core 24、sim-lua 13、simulator 78）；四协议启动 smoke 通过。
 - T4.0 收尾：集成测试改为显式 `[[test]] required-features`（D53），否则 minimal 档三档 build 会绿但测试目标编不过；`feature-matrix` 增加 minimal 档 `clippy --all-targets` 与 `cargo test`；补 `tests/feature_gates.rs` 与 IEC104 控制矩阵 e2e；清理 M4 遗留死代码占位。
 
+## 5.1 M5 任务（进行中）
+
+| Task | 状态 | 证据 |
+|---|---|---|
+| T5.8 Modbus RTU | done | `crates/sim-core/src/transport.rs` + `crates/simulator/src/driver_rtu.rs`；`tests/modbus_rtu_e2e.rs` 2 例（pty 实跑）、`m1.rs` face 用例、`feature_gates.rs` rtu 两面、`run_smoke.rs` rtu 面 |
+
+### 2026-12-15 / M5 / T5.8 Modbus RTU
+
+- 重叠判定由按 `Protocol` 改为按 `(protocol, transport)`（D56），使同一设备可同时挂 Modbus TCP 面与 RTU 面；同 transport 内仍拒绝重叠。
+- 新增 `sim-core::transport`：`transport: tcp | rtu` 与串口参数（`baud` 白名单 / `data_bits` 5..=8 / `stop_bits` 1|2 / `parity`）解析，全部在 `simulator check` 阶段拒绝非法值；TCP 实例上出现串口键也拒绝。
+- 新增 `driver_rtu.rs`：RTU 成帧 + CRC16（0xA001/0xFFFF，小端追加，27 帧与 `crc16` crate 交叉复核）+ 复用 `driver_modbus::dispatch_pdu` 的 FC 处理器（D57）；只读 Snapshot、写走统一 `WriteSource`+ack，无独立 image；帧边界按功能码定长探测 + 50 ms 读超时（D58）。
+- 纳入 DriverManager：`protocol()` 报 `modbus-rtu`，`config/status` 的 `bind` 显示串口路径 + 链路（如 `/dev/pts/3 9600 8N1`），打开失败只让该实例 `Failed` 并保留其余面；`transport`/`bind`/串口参数变更一律 `restart-required`。
+- feature：`modbus-rtu = ["modbus", "dep:serialport"]`，不进 `default`，只进 `full`；`available_features()` 编入时报 `modbus-rtu`，未编入时 `transport: rtu` 明确 `Unsupported`。`just feature-matrix` 增加 `--no-default-features --features modbus-rtu` 构建档与 serialport 归属断言。
+- 门禁：`just gate-full` 全绿；default 档 121 测试通过，RTU 档 simulator 84。
+
 ## 6. 已知未覆盖 / 下一步
 
-- M5 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS、Modbus RTU（计划 T5.8）、迁移与差分未开始。
+- M5 剩余协议 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS、迁移与差分、设备类型库未开始。
+- RTU 未做：主站（只做从站）、Modbus ASCII、广播地址 0、串口热插拔自动重连（打不开即 `Failed`，靠 restart 恢复）。
+- RTU 的 3.5 字符间隔计时在 pty 上不可验证，改用定长探测 + 读超时（D58）；真机粘帧风险待物理环回验证。
 - M4 动态 driver PUT 是进程内重建；磁盘配置仍以 `POST /config/reload` 为准，不回写 PUT 到源文件。
 - 物理 RTU/101 串口环回不可达；M3+ 串口测试用 `socat` pty，Windows COM 可选/SKIP。
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。

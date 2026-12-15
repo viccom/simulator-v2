@@ -5,6 +5,8 @@ pub mod driver;
 pub mod driver_modbus;
 #[cfg(feature = "opcua")]
 pub mod driver_opcua;
+#[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
+pub mod driver_rtu;
 #[cfg(feature = "iec104")]
 pub mod iec104;
 pub mod manager;
@@ -18,6 +20,8 @@ pub mod simulation;
 pub use driver_modbus::ModbusServer;
 #[cfg(feature = "opcua")]
 pub use driver_opcua::OpcuaServer;
+#[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
+pub use driver_rtu::ModbusRtuServer;
 #[cfg(feature = "iec104")]
 pub use iec104::Iec104Server;
 #[cfg(feature = "rest")]

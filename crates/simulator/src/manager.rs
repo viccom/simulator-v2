@@ -371,22 +371,31 @@ fn build_driver(model: &Arc<Model>, driver_id: &str) -> anyhow::Result<Box<dyn P
         .get(driver_id)
         .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?
         .protocol;
-    match protocol {
+    let (transport, _) = sim_core::transport::parse_transport(
+        &model.drivers[driver_id].options,
+        &format!("/drivers/{driver_id}/options"),
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    match (protocol, transport) {
         #[cfg(feature = "modbus")]
-        Protocol::Modbus => Ok(Box::new(crate::driver_modbus::ModbusServer::bind(
-            model, driver_id,
-        )?)),
+        (Protocol::Modbus, sim_core::transport::Transport::Tcp) => Ok(Box::new(
+            crate::driver_modbus::ModbusServer::bind(model, driver_id)?,
+        )),
+        #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
+        (Protocol::Modbus, sim_core::transport::Transport::Rtu) => Ok(Box::new(
+            crate::driver_rtu::ModbusRtuServer::bind(model, driver_id)?,
+        )),
         #[cfg(feature = "opcua")]
-        Protocol::Opcua => Ok(Box::new(crate::driver_opcua::OpcuaServer::bind(
-            model, driver_id,
-        )?)),
+        (Protocol::Opcua, sim_core::transport::Transport::Tcp) => Ok(Box::new(
+            crate::driver_opcua::OpcuaServer::bind(model, driver_id)?,
+        )),
         #[cfg(feature = "iec104")]
-        Protocol::Iec104 => Ok(Box::new(crate::iec104::Iec104Server::bind(
-            model, driver_id,
-        )?)),
+        (Protocol::Iec104, sim_core::transport::Transport::Tcp) => Ok(Box::new(
+            crate::iec104::Iec104Server::bind(model, driver_id)?,
+        )),
         other => Err(DriverError::Unsupported(
             driver_id.to_string(),
-            format!("protocol {other:?} is not compiled in"),
+            format!("protocol face {other:?} is not compiled in"),
         )
         .into()),
     }
@@ -396,6 +405,8 @@ pub fn available_features() -> Vec<&'static str> {
     let features: &[&'static str] = &[
         #[cfg(feature = "modbus")]
         "modbus",
+        #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
+        "modbus-rtu",
         #[cfg(feature = "opcua")]
         "opcua",
         #[cfg(feature = "iec104")]

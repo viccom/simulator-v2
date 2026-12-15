@@ -2,7 +2,7 @@
 
 工业协议仿真器 v2：以**设备对象**而不是**扁平点表**为第一实体，用每台设备一份 Lua 脚本表达点位因果，并保持实时、轻量的定位。
 
-当前阶段：**M1–M4 已完成**（core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/OPC UA/IEC104/REST）。已初始化本地 git（`main`，无 remote）。
+当前阶段：**M1–M4 已完成，M5 进行中**（core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/**RTU**/OPC UA/IEC104/REST）。已初始化本地 git（`main`，无 remote）。
 
 - 架构设计：[docs/architecture.md](docs/architecture.md)
 - 配置 schema：[schema/plant.schema.yaml](schema/plant.schema.yaml)
@@ -18,7 +18,30 @@
 - 进度账本：[docs/status.md](docs/status.md)
 - 验收账本：[docs/verification.md](docs/verification.md)
 
-明确不做：历史数据仿真、完整 IEC 61850/OPC UA companion 栈、跨设备因果；M5 才接 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS 与 Modbus RTU（串口从站）。
+明确不做：历史数据仿真、完整 IEC 61850/OPC UA companion 栈、跨设备因果。M5 剩余：IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS 与 v1 迁移差分、设备类型库。
+
+Modbus 在 v2 是**协议族**：`drivers.{id}.options.transport: tcp | rtu`（缺省 `tcp`）。RTU 面的 `bind` 是串口路径（`/dev/ttyUSB0`、`COM4`），串口参数走 `options`（`baud`/`data_bits`/`stop_bits`/`parity`）。设备重叠按 `(protocol, transport)` 判定，所以同一台设备可以同时挂在 Modbus TCP 与 Modbus RTU 两个面上（共用一份模型真相）。RTU 需要 `modbus-rtu` feature（不在 `default`，只在 `full`）。自带示例只开 TCP 面；要开 RTU，给某个
+driver 实例加 `transport: rtu` 与你的串口路径，然后带 feature 运行：
+
+```yaml
+drivers:
+  modbus_rtu1:
+    protocol: modbus
+    bind: "/dev/ttyUSB0"          # 串口设备路径，不是 host:port
+    devices: [tank1]
+    options: { transport: rtu, baud: 9600, data_bits: 8, stop_bits: 1, parity: none }
+```
+
+```bash
+cargo run -j 2 -p simulator --features modbus-rtu -- run <your-plant.yaml>
+# 启动日志：[simulator] modbus-rtu modbus_rtu1 listening on /dev/ttyUSB0 9600 8N1 (1 devices, 4 points)
+```
+
+没有物理环回口时用 `socat` 建虚拟串口对（本仓库串口测试即此做法）：
+
+```bash
+socat -d -d pty,raw,echo=0,link=/tmp/slave pty,raw,echo=0,link=/tmp/master
+```
 
 ## 快速校验
 
@@ -35,7 +58,7 @@ cargo run -j 2 -p simulator -- run examples/plant.example.yaml
 
 示例使用非特权端口：Modbus `1502`、OPC UA `4840`、IEC104 `2404`、REST `28080`；启动日志会打印每个驱动实际绑定的地址。e2e 测试全部使用 `127.0.0.1:0` 动态端口，不依赖固定端口表。
 
-`just gate` 包含 `fmt`、`clippy -D warnings`、workspace 测试与 schema 校验；`just gate-full` 额外跑 feature matrix（minimal 档 clippy + build + test、default、full）、M3/M4 协议 e2e（含第三方 IEC104 master）与 feature 裁剪错误路径。集成测试用 `[[test]] required-features` 声明依赖的 feature，因此裁剪档只编译与自身相关的测试。schema 脚本单独运行时需要 `pyyaml` 与 `jsonschema`：
+`just gate` 包含 `fmt`、`clippy -D warnings`、workspace 测试与 schema 校验；`just gate-full` 额外跑 feature matrix（minimal 档 clippy + build + test、default、full、`modbus-rtu`，并断言 default 档不含 `serialport`）、M3/M4/M5 协议 e2e（含第三方 IEC104 master、RTU 用 `socat` pty）与 feature 裁剪错误路径。集成测试用 `[[test]] required-features` 声明依赖的 feature，因此裁剪档只编译与自身相关的测试。schema 脚本单独运行时需要 `pyyaml` 与 `jsonschema`：
 
 ```bash
 just schema-check

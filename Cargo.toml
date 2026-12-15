@@ -24,5 +24,6 @@ async-opcua = { version = "0.19", default-features = false, features = ["server"
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+serialport = { version = "4.9", default-features = false }
 sim-core = { path = "crates/sim-core" }
 sim-lua = { path = "crates/sim-lua" }

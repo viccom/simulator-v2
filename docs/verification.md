@@ -387,9 +387,87 @@ minimal 二进制（`--no-default-features --features rest`）：
 上面 `<含 script 的配置>` 一节即用自包含临时项目验证 feature 路径；
 `tests/feature_gates.rs` 同理，不依赖仓库示例的位置。
 
+### 2026-12-15 / M5 / T5.8 Modbus RTU（串口从站）
+
+重叠规则修正（功能前提）：`validate::validate_drivers` 改为按 `(protocol, transport)` 分组，
+新增 `crates/sim-core/src/transport.rs`（transport/串口参数解析与校验，D56/D58）。
+
+    cargo test -j 2 -p sim-core
+    -> test driver_overlap_is_scoped_to_a_protocol_face ... ok
+    -> test result: ok. 14 passed  (m1.rs；sim-core 合计 29：15 单元 + 14 集成)
+
+该用例同时证明：TCP 面与 RTU 面可选同一设备且各自有一套投影（`modbus_points()==2`）；
+两个同 transport 实例选同一设备仍被 `already selected by driver` 拒绝；8 组非法
+transport/串口配置（`host:port` 当串口、空 bind、`baud: 100000`、`data_bits: 4`、
+`stop_bits: 3`、`parity: mark`、`transport: ascii`、TCP 上带 `baud`）全部在 `check`
+阶段按 `/drivers/d/...` 指针拒绝。
+
+RTU 成帧/CRC 独立复核（`python3` 逐帧重算，与 `crc16` crate 交叉验证）：27 帧全部一致，
+含 spec 样例 `11 03 00 6B 00 03 -> 76 87`（小端追加）。
+
+e2e（`socat` pty 对，无物理环回口）：
+
+    cargo test -j 2 -p simulator --features modbus-rtu --test modbus_rtu_e2e
+    -> test modbus_rtu_projects_the_model_and_coexists_with_tcp ... ok
+    -> test rtu_face_joins_the_driver_manager_and_requires_restart ... ok
+    -> test result: ok. 2 passed
+
+覆盖：FC1/3/4 读、FC6/FC16 写回模型（含 f32 双寄存器）、写只读点→`01 86 04`、
+未映射地址→`01 83 02`、未映射 unit 静默、坏 CRC 静默丢弃且下一帧仍可用、
+FC5 只读线圈拒绝 / 可写线圈成功、RTU 写在 TCP 面下一拍可见、REST 写在 RTU 面读回、
+stop 后 restart 能重新打开串口（句柄确实释放）；DriverManager 侧：`config/status` 的
+`bind` 显示串口路径 + `9600 8N1`、波特率改为 `restart-required` 且重启后按新链路运行、
+纯描述改动是 `live`、指向不存在设备的变更被拒绝并回滚（`model_version` 不递增、
+其余面保持 running、无残留 `last_error`）。
+
+feature 三档（D57：RTU 不进 default）：
+
+    cargo test -j 2 -p simulator --test feature_gates                      -> 5 passed
+    cargo test -j 2 -p simulator --no-default-features --features rest \
+        --test feature_gates                                               -> 5 passed
+    cargo test -j 2 -p simulator --features modbus-rtu --test feature_gates -> 5 passed
+
+default/minimal 档 `transport: rtu` 报 `not compiled in: modbus-rtu`，full/rtu 档报
+`modbus-rtu` 已进入 `available_features()`；`just feature-matrix` 还断言
+`! cargo tree -p simulator -i serialport`（default 档不含串口依赖）且
+`cargo tree --features modbus-rtu -i serialport` 能查到。
+
+真实进程 smoke（`target/debug/simulator run`，示例 + 追加 RTU 面，非测试夹具）：
+
+    [simulator] modbus-rtu modbus_rtu1 listening on /tmp/rtusmoke-U5kq/slave 9600 8N1 (1 devices, 4 points)
+    [simulator] ready: plant=demo model_version=1 drivers=4
+
+    FC3 valve_cmd      req 01 03 00 06 00 02 24 0A -> resp 01 03 04 00 00 00 00 FA 33
+    FC16 write 44.0    req 01 10 00 06 00 02 04 42 30 00 00 67 F2 -> resp 01 10 00 06 00 02 A1 C9
+    FC3 read back      -> 42 30 00 00 (= 44.0)
+    FC3 unmapped addr  -> 01 83 02 C0 F1
+    FC3 unit 9         -> (none)   # 未映射 unit 静默
+    GET /api/v1/values/tank1/valve_cmd -> {"value":44.0,...}   # RTU 写经统一路径进模型
+    TCP face FC3 addr6 -> 00 01 00 00 00 07 01 03 04 42 30 00 00 (= 44.0)  # 跨面可见
+    GET /api/v1/features -> ["modbus","modbus-rtu","opcua","iec104","rest","lua"]
+    SIGTERM -> [simulator] shutdown requested / [simulator] stopped（进程消失，串口释放）
+
+`tests/run_smoke.rs` 在 `modbus-rtu` 档同覆盖 RTU 面（写 33 → Modbus TCP/REST/OPC UA 三处读回，
+REST 写 44 → RTU 读回），并断言退出码 0：
+
+    cargo test -j 2 -p simulator --features modbus-rtu --test run_smoke
+    -> test simulator_run_smoke_covers_every_protocol_face ... ok
+
+门禁（T5.8 收尾，全量）：
+
+    just gate-full   -> 全绿（fmt / clippy -D warnings / workspace test / schema-check /
+                        m3-e2e / m4-e2e / m5-e2e / feature-matrix，含 serialport 归属断言）
+    cargo test -j 2 --workspace
+    -> 121 passed（sim-core 29、sim-lua 13、simulator 79）；RTU 档 simulator 84（总计 126）
+    just schema-check -> schema-check: ok (1 example(s))
+    cargo clippy -j 2 --workspace --all-targets --features full -- -D warnings -> Finished
+
+结论：pass。唯一 SKIP 项是物理串口环回（本机不存在），已用 `socat` pty 实跑替代，未记为伪通过。
+
 ## 6. 已知不可达 / 待验证
 
-- M1–M4 已实现；M5 的 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS 尚未开始，不能把 M5 门禁视为通过。
-- 物理 RTU/101 串口环回不存在：协议串口 e2e 用 `socat` pty；Windows COM 测试为可选/SKIP。
+- M1–M4 已实现；M5 已完成 T5.8 Modbus RTU，IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS 尚未开始，不能把整个 M5 门禁视为通过。
+- 物理 RTU/101 串口环回不存在：串口 e2e 用 `socat` pty（T5.8 已实跑）；Windows COM 测试为可选/SKIP。
+- RTU 的 3.5 字符静默间隔在 pty 上不可靠（虚拟串口不遵守波特率线速），因此帧边界用「按功能码定长探测 + 50 ms 读超时」（D58）。真机上若出现粘帧/半帧，需要换回间隔计时，这一条只在 pty 上验证过。
 - `PmuSim` 未在本工作区：`SIM_PMUSIM_DIR` 未设置时 PMU 互操作 e2e SKIP。
 - M4 的示例使用非特权端口 `1502/4840/2404/28080`；协议 e2e 仍全部动态端口。

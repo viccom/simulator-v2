@@ -696,7 +696,10 @@ $defs:
         minLength: 1
         not:
           const: "off"
-        description: "host:port；关闭该实例用 enabled: false。"
+        description: >-
+          传输地址：缺省（options.transport: tcp）是 host:port；
+          options.transport: rtu 时是串口设备路径（/dev/ttyUSB0、COM4），
+          该形态下出现冒号由语义校验拒绝。关闭该实例用 enabled: false。
       devices:
         type: array
         items:
@@ -722,6 +725,11 @@ $defs:
       options:
         type: object
         additionalProperties: true
-        description: 协议专属选项；M3 起按协议 schema 收紧。
+        description: >-
+          协议专属选项（开放对象，取值由 sim-core 语义校验强制）。
+          transport: tcp | rtu（缺省 tcp）。transport: rtu 时另有
+          baud（白名单，默认 9600）、data_bits（5..=8，默认 8）、
+          stop_bits（1|2，默认 1）、parity（none|even|odd，默认 none）；
+          这些键出现在 tcp 实例上会被拒绝。
       description:
         type: string

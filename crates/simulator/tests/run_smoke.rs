@@ -65,8 +65,158 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Serial endpoint pair created by `socat`, kept alive for the run. T5.8 uses
+/// this instead of a physical loop-back; a missing `socat` fails the case rather
+/// than skipping it, because the serial path is expected to be covered here.
+#[cfg(feature = "modbus-rtu")]
+struct PtyPair {
+    child: Child,
+    slave: PathBuf,
+    master: PathBuf,
+    ready: bool,
+}
+
+#[cfg(feature = "modbus-rtu")]
+impl Drop for PtyPair {
+    fn drop(&mut self) {
+        // Reaping here covers every early exit, so a failing assertion or a
+        // panic before the child is handed over cannot leave socat behind.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(feature = "modbus-rtu")]
+fn spawn_pty_pair(dir: &Path) -> PtyPair {
+    let slave = dir.join("pty-slave");
+    let master = dir.join("pty-master");
+    let child = Command::new("socat")
+        .args([
+            "-d",
+            "-d",
+            &format!("pty,raw,echo=0,link={}", slave.display()),
+            &format!("pty,raw,echo=0,link={}", master.display()),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn socat for the pty pair");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut pair = PtyPair {
+        child,
+        slave,
+        master,
+        ready: false,
+    };
+    while Instant::now() < deadline {
+        if pair.slave.exists() && pair.master.exists() {
+            pair.ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(pair.ready, "socat never created the pty links");
+    pair
+}
+
+/// Append a second Modbus face (RTU over tank1) to the written plant file. The
+/// example ends inside the `drivers:` mapping, so two-space indented lines land
+/// under it. This coexistence is only legal because overlap is scoped by
+/// (protocol, transport).
+#[cfg(feature = "modbus-rtu")]
+fn append_rtu_driver(path: &Path, slave: &Path) {
+    let mut config = fs::read_to_string(path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("  modbus_rtu1:\n");
+    config.push_str("    protocol: modbus\n");
+    config.push_str(&format!("    bind: \"{}\"\n", slave.display()));
+    config.push_str("    devices: [tank1]\n");
+    config.push_str("    options: { transport: rtu, baud: 9600 }\n");
+    fs::write(path, config).unwrap();
+}
+
+/// RTU master on the free end of the pty pair, using plain file I/O so the test
+/// side needs no serial crate. Reads happen on a helper thread because a pty has
+/// no read timeout of its own, so a missing response fails on a deadline.
+#[cfg(feature = "modbus-rtu")]
+struct RtuMaster {
+    writer: fs::File,
+    rx: mpsc::Receiver<Vec<u8>>,
+}
+
+#[cfg(feature = "modbus-rtu")]
+impl RtuMaster {
+    fn open(path: &Path) -> Self {
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open the master side for writing");
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .open(path)
+            .expect("open the master side for reading");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            let mut chunk = [0u8; 256];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        if tx.send(chunk[..read].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self { writer, rx }
+    }
+
+    /// Write one request and collect exactly `want` response bytes.
+    fn exchange(&mut self, request: &[u8], want: usize) -> Vec<u8> {
+        while self.rx.recv_timeout(Duration::from_millis(20)).is_ok() {}
+        self.writer.write_all(request).expect("write rtu request");
+        self.writer.flush().expect("flush rtu request");
+        let mut got = Vec::new();
+        while got.len() < want {
+            let chunk = self
+                .rx
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap_or_else(|error| panic!("rtu read with {got:02X?} so far: {error}"));
+            got.extend_from_slice(&chunk);
+        }
+        got.truncate(want);
+        got
+    }
+}
+
+/// Holding register 6 is `tank1.valve_cmd`. These are pinned byte vectors whose
+/// CRC was computed with the independent `crc16` crate, so a wrong CRC, unit
+/// byte, or exception code fails the assertion instead of agreeing with this
+/// repository's own encoder.
+#[cfg(feature = "modbus-rtu")]
+const RTU_WRITE_33: &[u8] = &[
+    0x01, 0x10, 0x00, 0x06, 0x00, 0x02, 0x04, 0x42, 0x04, 0x00, 0x00, 0x26, 0x3C,
+];
+
+#[cfg(feature = "modbus-rtu")]
+const RTU_WRITE_33_ACK: &[u8] = &[0x01, 0x10, 0x00, 0x06, 0x00, 0x02, 0xA1, 0xC9];
+
+#[cfg(feature = "modbus-rtu")]
+const RTU_READ_VALVE: &[u8] = &[0x01, 0x03, 0x00, 0x06, 0x00, 0x02, 0x24, 0x0A];
+
+/// Response carrying f32 44.0 (0x42300000) in ab_cd word order.
+#[cfg(feature = "modbus-rtu")]
+const RTU_VALVE_44: &[u8] = &[0x01, 0x03, 0x04, 0x42, 0x30, 0x00, 0x00, 0xEE, 0x44];
+
 struct Endpoints {
     modbus: String,
+    #[cfg(feature = "modbus-rtu")]
+    modbus_rtu: String,
     opcua: String,
     rest: String,
     iec104: String,
@@ -87,6 +237,8 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
     let mut lines = Vec::new();
     let mut endpoints = Endpoints {
         modbus: String::new(),
+        #[cfg(feature = "modbus-rtu")]
+        modbus_rtu: String::new(),
         opcua: String::new(),
         rest: String::new(),
         iec104: String::new(),
@@ -98,17 +250,27 @@ fn wait_for_ready(child: &mut Child) -> anyhow::Result<Endpoints> {
         lines.push(line.clone());
         if let Some((_, tail)) = line.split_once(" listening on ") {
             let endpoint = tail.split_whitespace().next().unwrap_or_default();
-            if line.contains("modbus ") {
-                endpoints.modbus = endpoint.to_string();
-            } else if line.contains("opcua ") {
-                endpoints.opcua = endpoint.to_string();
-            } else if line.contains("rest ") {
-                endpoints.rest = endpoint.to_string();
-            } else if line.contains("iec104 ") {
-                endpoints.iec104 = endpoint.to_string();
+            // Startup lines read `[simulator] <protocol> <id> listening on <addr>`, so
+            // the protocol is always the second word. Matching on it (rather than an
+            // if/else-if chain carrying the attribute) keeps every branch alive when a
+            // feature is compiled out.
+            let protocol = line.split_whitespace().nth(1).unwrap_or_default();
+            match protocol {
+                "modbus" => endpoints.modbus = endpoint.to_string(),
+                "opcua" => endpoints.opcua = endpoint.to_string(),
+                "rest" => endpoints.rest = endpoint.to_string(),
+                "iec104" => endpoints.iec104 = endpoint.to_string(),
+                #[cfg(feature = "modbus-rtu")]
+                "modbus-rtu" => endpoints.modbus_rtu = endpoint.to_string(),
+                _ => {}
             }
         }
+
         if line.contains("[simulator] ready:") {
+            #[cfg(feature = "modbus-rtu")]
+            if endpoints.modbus_rtu.is_empty() {
+                anyhow::bail!("ready without the rtu endpoint: {lines:?}");
+            }
             if endpoints.modbus.is_empty()
                 || endpoints.opcua.is_empty()
                 || endpoints.rest.is_empty()
@@ -365,9 +527,13 @@ impl Iec104Master {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn simulator_run_smoke_covers_all_four_protocols() {
+async fn simulator_run_smoke_covers_every_protocol_face() {
     let dir = temp_dir();
     let config = write_project(&dir);
+    #[cfg(feature = "modbus-rtu")]
+    let pty = spawn_pty_pair(&dir);
+    #[cfg(feature = "modbus-rtu")]
+    append_rtu_driver(&config, &pty.slave);
     let mut child = Command::new(env!("CARGO_BIN_EXE_simulator"))
         .args(["run", config.to_str().unwrap()])
         .stdin(Stdio::null())
@@ -401,6 +567,30 @@ async fn simulator_run_smoke_covers_all_four_protocols() {
     assert!((read_modbus_value(&endpoints.modbus) - 60.0).abs() < 0.01);
     assert!((read_rest_value(&endpoints.rest) - 60.0).abs() < 0.01);
     assert!((read_opcua_value(&session, ns).await - 60.0).abs() < 0.01);
+
+    #[cfg(feature = "modbus-rtu")]
+    {
+        // The RTU face is a second Modbus transport over the same device, so an RTU
+        // write has to show up everywhere else and a shared-path write has to read
+        // back over RTU.
+        let mut rtu = RtuMaster::open(&pty.master);
+        assert_eq!(
+            rtu.exchange(RTU_WRITE_33, 8),
+            RTU_WRITE_33_ACK,
+            "RTU FC16 must echo"
+        );
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!((read_modbus_value(&endpoints.modbus) - 33.0).abs() < 0.01);
+        assert!((read_rest_value(&endpoints.rest) - 33.0).abs() < 0.01);
+        assert!((read_opcua_value(&session, ns).await - 33.0).abs() < 0.01);
+        write_rest_value(&endpoints.rest, 44.0);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(
+            rtu.exchange(RTU_READ_VALVE, 9),
+            RTU_VALVE_44,
+            "a REST write must read back over RTU"
+        );
+    }
 
     let status = guard.stop();
     assert!(status.success(), "simulator shutdown status: {status:?}");

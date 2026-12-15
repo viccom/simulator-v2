@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M1–M4 完成，M5 待开始。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/OPC UA/IEC104/REST 与 `simulator run`。
+> 状态：M1–M4 完成；M5 进行中（T5.8 Modbus RTU 已完成）。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP + RTU/OPC UA/IEC104/REST 与 `simulator run`。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量
@@ -78,7 +78,7 @@ just clippy       # cargo clippy --workspace --all-targets -- -D warnings
 just test         # cargo test -j 2 --workspace
 just schema-check # schema + examples validation
 just gate         # fmt + clippy + test + schema-check
-just gate-full    # default/minimal/full feature matrix + M3/M4 protocol e2e + feature error paths
+just gate-full    # default/minimal/full/modbus-rtu feature matrix + M3/M4/M5 protocol e2e + feature error paths
 ```
 
 M0 阶段临时用 `README.md` 里的 schema 校验片段。任何任务完成前必须跑与改动范围匹配的最窄门禁；milestone 结束必须跑完整门禁。
@@ -87,18 +87,19 @@ Feature 档：
 
 - `minimal`：`--no-default-features --features rest`
 - `default`：`opcua + modbus + iec104 + rest + lua`
-- `full`：全部协议 + `rest + lua`（M5 协议只声明 feature 名，不注册驱动；`modbus-rtu` 同样只进 full）
+- `full`：全部协议 + `rest + lua`（M5 协议只声明 feature 名，不注册驱动）
+- `modbus-rtu`：`["modbus", "dep:serialport"]`，只进 `full`，不进 `default`；`just feature-matrix` 单独构建该档并断言 default 档查不到 `serialport`
 
 新增集成测试时必须同步在 `crates/simulator/Cargo.toml` 写 `[[test]] required-features`，
 否则 minimal 档会出现「三档 build 全绿但测试目标编不过」的假绿（见 `decisions.md` D53）。
 
-M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS + Modbus RTU（`modbus-rtu` feature，不进 default）。Modbus 在 v2 是协议族：TCP 与 RTU 是两个 transport 面，设备重叠按 `(protocol, transport)` 判定（D56）。
+M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 的 T5.8 Modbus RTU 已完成（`modbus-rtu` feature，不进 default），再加 IEC101/PMU/S7/EIP/MELSEC/FINS/DLMS。Modbus 在 v2 是协议族：TCP 与 RTU 是两个 transport 面，设备重叠按 `(protocol, transport)` 判定（D56）。
 
 ## 6. 测试策略
 
 - 任务级 TDD：先写能失败的测试，再实现；测试断言行为，不写永远为真的测试。
 - 协议 e2e 使用动态端口：`127.0.0.1:0` 绑定后读实际端口；不引入新的全局固定端口表。
-- 串口测试用 `socat` pty 对；没有 pty/物理串口时 SKIP，并在 `docs/verification.md` 记录原因。
+- 串口测试用 `socat` pty 对（T5.8 已验证：`pty,raw,echo=0,link=...` 两端 + 裸 `File` I/O 收发帧，测试端不需要串口 crate）；只有 pty 创建失败才 SKIP 并在 `docs/verification.md` 记录原因，不得记成 pass。
 - 第三方客户端沿用 v1 dev-deps：`tokio-modbus`、`async-opcua-client`、`snap7-client`、`plc-comm-slmp`、`omron-fins`、`dlms-cosem-kit`、`iec104sim-core`；`PmuSim` 用 `SIM_PMUSIM_DIR`，缺失则 SKIP。
 - flaky 测试必须报告并隔离，不靠重跑掩盖；连续两次同场景失败按阻塞处理。
 - 每个 milestone 至少有一次“同一 seed/dt 两次运行输出一致”的确定性检查（M2 起）。
@@ -126,6 +127,6 @@ Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全�
 
 ## 10. 当前下一步
 
-M4 已在 gate 停止（HEAD `8c380be`）；下一步是 **M5 / T5.1 IEC101**。M4 的协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
+M4 已在 gate 停止（HEAD `8c380be`）；M5 的 T5.8 Modbus RTU 已完成（transport 配置 + 串口从站 + 按 `(protocol, transport)` 的重叠判定）。下一步是 **M5 / T5.1 IEC101**，其串口测试路径可直接复用 T5.8 的 `socat` pty 夹具。协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
 
-2026-12-15 按用户要求做过一次 M5 范围的**文档级**变更：新增 `docs/implementation-plan.md` T5.8 Modbus RTU（原 T5.8–T5.10 顺延为 T5.9–T5.11），并记录 D56/D57。只改文档，未动代码、schema、示例或 `justfile`。实现时的两个硬前提写在 T5.8 里：重叠判定要改成按 `(protocol, transport)` 分组（`architecture.md` §6.2 的重叠规则已同步改写），以及 `transport: rtu` 时 `bind` 是串口路径不是 `host:port`。
+2026-12-15 T5.8 实现落地：D56（transport 形态 + 重叠按面判定）、D57（RTU 复用同一 PDU 层 + `modbus-rtu` feature）、D58（RTU 寻址与帧边界策略）。`schema/plant.schema.yaml` 的 `bind`/`options` 描述同步；`justfile` 新增 `m5-e2e` recipe 与 `modbus-rtu` 构建档。

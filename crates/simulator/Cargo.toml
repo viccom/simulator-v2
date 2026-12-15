@@ -17,6 +17,7 @@ async-opcua = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-stream = { workspace = true, optional = true }
+serialport = { workspace = true, optional = true }
 
 [lib]
 path = "src/lib.rs"
@@ -73,6 +74,11 @@ path = "tests/modbus_e2e.rs"
 required-features = ["modbus"]
 
 [[test]]
+name = "modbus_rtu_e2e"
+path = "tests/modbus_rtu_e2e.rs"
+required-features = ["modbus", "modbus-rtu"]
+
+[[test]]
 name = "opcua_e2e"
 path = "tests/opcua_e2e.rs"
 required-features = ["opcua", "lua"]
@@ -91,6 +97,7 @@ required-features = ["modbus", "opcua", "iec104", "rest", "lua"]
 default = ["opcua", "modbus", "iec104", "rest", "lua"]
 opcua = ["dep:async-opcua"]
 modbus = []
+modbus-rtu = ["modbus", "dep:serialport"]
 iec104 = []
 iec101 = []
 pmu = []
@@ -104,6 +111,7 @@ lua = ["dep:sim-lua"]
 full = [
     "opcua",
     "modbus",
+    "modbus-rtu",
     "iec104",
     "iec101",
     "pmu",

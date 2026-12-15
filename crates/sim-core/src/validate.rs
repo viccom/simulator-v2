@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::*;
-use crate::error::{Result, ValidationError};
+use crate::error::{Error, Result, ValidationError};
 use crate::model::{Model, VariableDef};
+use crate::transport::{parse_transport, validate_serial_bind, Transport};
 
 pub fn validate_plant_file(file: &PlantFile) -> Result<()> {
     if file.version != 1 {
@@ -295,21 +296,33 @@ fn validate_variable(device: &crate::model::Device, variable: &VariableDef) -> R
 }
 
 fn validate_drivers(model: &Model) -> Result<()> {
-    let mut by_protocol: BTreeMap<Protocol, BTreeMap<String, String>> = BTreeMap::new();
+    // Overlap is scoped to a protocol *face* — (protocol, transport) — so one
+    // device can legitimately be exposed over Modbus TCP and Modbus RTU at the
+    // same time, the way v1 serves one point table on both faces (D56). Within
+    // a single face a device still has exactly one owner.
+    let mut by_face: BTreeMap<(Protocol, Transport), BTreeMap<String, String>> = BTreeMap::new();
     for (driver_id, driver) in &model.drivers {
         if !driver.enabled {
             continue;
         }
-        reject_bind_off(
-            driver.bind.as_deref(),
-            &format!("/drivers/{driver_id}/bind"),
-        )?;
+        let pointer = format!("/drivers/{driver_id}");
+        reject_bind_off(driver.bind.as_deref(), &format!("{pointer}/bind"))?;
+        let (transport, _) = parse_transport(&driver.options, &format!("{pointer}/options"))?;
+        if transport == Transport::Rtu {
+            let bind = driver.bind.as_deref().ok_or_else(|| {
+                Error::Validation(ValidationError::new(
+                    format!("{pointer}/bind"),
+                    "transport: rtu requires a serial device path in bind",
+                ))
+            })?;
+            validate_serial_bind(bind, &format!("{pointer}/bind"))?;
+        }
         let devices = driver_device_set(model, driver_id, driver)?;
-        let slot = by_protocol.entry(driver.protocol).or_default();
+        let slot = by_face.entry((driver.protocol, transport)).or_default();
         for device in devices {
             if let Some(previous) = slot.insert(device.clone(), driver_id.clone()) {
                 return Err(ValidationError::new(
-                    format!("/drivers/{driver_id}/devices"),
+                    format!("{pointer}/devices"),
                     format!("device {device:?} is already selected by driver {previous:?}"),
                 )
                 .into());

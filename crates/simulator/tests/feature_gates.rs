@@ -183,3 +183,44 @@ fn reserved_m5_protocols_are_always_rejected() {
     }
     let _ = fs::remove_dir_all(dir);
 }
+
+/// The RTU face is gated separately from Modbus TCP (D57): `transport: rtu` is
+/// only valid once `modbus-rtu` is compiled in, and `GET /api/v1/features` must
+/// report the face exactly when the driver exists.
+#[cfg(feature = "modbus-rtu")]
+#[test]
+fn rtu_face_is_advertised_when_compiled() {
+    assert!(
+        simulator::manager::available_features().contains(&"modbus-rtu"),
+        "the features list must include the compiled rtu face"
+    );
+    let dir = temp_dir("rtu-compiled");
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  mb_rtu:\n    protocol: modbus\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options: { transport: rtu }",
+    ));
+    assert!(ok, "with `modbus-rtu` the rtu face must validate: {stderr}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(not(feature = "modbus-rtu"))]
+#[test]
+fn rtu_face_is_rejected_when_not_compiled() {
+    assert!(
+        !simulator::manager::available_features().contains(&"modbus-rtu"),
+        "the features list must not advertise a face that is not compiled in"
+    );
+    // TCP compiles but RTU does not, so the same protocol must be accepted on
+    // one face and refused on the other.
+    let dir = temp_dir("rtu-absent");
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  mb_rtu:\n    protocol: modbus\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options: { transport: rtu }",
+    ));
+    assert!(!ok, "without `modbus-rtu` the rtu face must fail");
+    assert!(
+        stderr.contains("not compiled in") && stderr.contains("modbus-rtu"),
+        "the error must name the missing face: {stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

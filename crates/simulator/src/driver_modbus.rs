@@ -311,22 +311,32 @@ fn probe_frame(buffer: &[u8]) -> FrameProbe {
     }
 }
 
-fn respond(frame: &[u8], map: &ModbusMap, state: &SimulationState) -> Vec<u8> {
-    let transaction = u16::from_be_bytes([frame[0], frame[1]]);
-    let unit_id = frame[6];
-    let pdu = &frame[7..];
-    if pdu.is_empty() {
-        return exception(transaction, unit_id, 0, 0x01);
-    }
-    let function = pdu[0];
-    let result = match function {
+/// Function-code dispatch over the PDU alone, shared by the TCP and RTU faces so
+/// both project the same map through the same write-back path (D57).
+pub(crate) fn dispatch_pdu(
+    pdu: &[u8],
+    unit_id: u8,
+    map: &ModbusMap,
+    state: &SimulationState,
+) -> Result<Vec<u8>, u8> {
+    let Some(&function) = pdu.first() else {
+        return Err(0x01);
+    };
+    match function {
         1 | 2 => read_bits(pdu, unit_id, map, state),
         3 | 4 => read_registers(pdu, unit_id, map, state),
         5 | 6 => write_single(pdu, unit_id, map, state),
         15 | 16 => write_multiple(pdu, unit_id, map, state),
         _ => Err(0x01),
-    };
-    match result {
+    }
+}
+
+fn respond(frame: &[u8], map: &ModbusMap, state: &SimulationState) -> Vec<u8> {
+    let transaction = u16::from_be_bytes([frame[0], frame[1]]);
+    let unit_id = frame[6];
+    let pdu = &frame[7..];
+    let function = pdu.first().copied().unwrap_or(0);
+    match dispatch_pdu(pdu, unit_id, map, state) {
         Ok(response_pdu) => success(transaction, unit_id, &response_pdu),
         Err(code) => exception(transaction, unit_id, function, code),
     }

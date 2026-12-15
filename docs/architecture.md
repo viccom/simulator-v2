@@ -1,6 +1,6 @@
 # simulator-v2 架构设计
 
-> 状态：M1–M4 已实现（2026-12-15）；M5 仍按本文设计推进。M4 可执行能力为 feature matrix、DriverManager/动态 config、Modbus TCP、OPC UA、IEC104、REST/SSE 与 `simulator run`。
+> 状态：M1–M4 已实现（2026-12-15）；M5 进行中（T5.8 Modbus RTU 已实现）。可执行能力为 feature matrix、DriverManager/动态 config、Modbus TCP + RTU、OPC UA、IEC104、REST/SSE 与 `simulator run`。
 > 定位：工业协议仿真器。不是协议一致性测试仪，也不是历史数据库；它是物理工业设备在数字世界里的轻量替身。
 
 ## 1. 背景
@@ -347,7 +347,7 @@ lua = ["dep:sim-lua"]
 full = ["opcua", "modbus", "modbus-rtu", "iec104", "iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms", "rest", "lua"]
 ```
 
-`GET /api/v1/features` 返回当前二进制实际编入且可用的驱动集合（编入 `modbus-rtu` 时额外报告 `modbus-rtu`）。未实现协议的 feature 名称可预留，但启用配置时必须返回明确 Unsupported；不得伪实现。CI/门禁至少跑 minimal、default、full 三档。
+`GET /api/v1/features` 返回当前二进制实际编入且可用的驱动集合（编入 `modbus-rtu` 时额外报告 `modbus-rtu`）。未实现协议的 feature 名称可预留，但启用配置时必须返回明确 Unsupported；不得伪实现。CI/门禁至少跑 minimal、default、full 三档，外加 `--no-default-features --features modbus-rtu`（串口面单独一档），并断言 default 档的依赖树里查不到 `serialport`。
 
 ### 6.2 运行期：DriverManager
 

@@ -84,6 +84,7 @@
 | D55 | 断言跨协议 `source_ts/server_ts` 严格相等的用例，必须把被测点用 `interval_ms` 冻结成一次采样 | `constant` 源默认每个 `tick_ms` 重新产生值并刷新两个时标（架构定义 server_ts=快照提交时间，非缺陷）；两次网络读跨一拍就必然不等，严格相等断言会变成竞态。修法是冻结采样，**不是**放宽断言或加容差。 |
 | D56 | Modbus 是**协议族**：`drivers.{id}.options.transport: tcp \| rtu`（缺省 `tcp`）；`rtu` 时 `bind` 是串口路径而非 `host:port`，串口参数（`baud`/`data_bits`/`stop_bits`/`parity`）放 `options` 并在 `simulator check` 阶段校验；驱动重叠判定改为按 `(protocol, transport)` 分组 | v1 允许 TCP 与 RTU 同时服务同一份点表，而 `validate_drivers` 原先只按 `Protocol` 分组，会把这种共存误判为重叠拒绝。同 transport 内仍拒绝重叠，保持「一个协议面只有一个 owner」不变量。 |
 | D57 | RTU 复用 v2 自研的 Modbus **PDU 处理器**（FC 1/2/3/4/5/6/15/16 已按 `&pdu` 入参 / 返回 response PDU 实现），只在外面加 RTU 成帧与 CRC16；串口用 `serialport 4.9`（MPL-2.0，v1 同源同用途），置于 `modbus-rtu` feature，**不进 default**，只进 `full` | v47 已经为了「写回语义 + 异常码可控」自研 TCP 帧层而不引 `rmodbus`；若 RTU 改走 rmodbus，同一套写回/异常映射要维护两份真值。TCP 与 RTU 共用 PDU 层正是「一份点表、两个面」的最小实现。`GET /api/v1/features` 编入时增加 `modbus-rtu`，未编入时 `transport: rtu` 明确 `Unsupported`（延续 D49）。 |
+| D58 | RTU 从站寻址：只对出现在该驱动实例 `ModbusMap` 里的 unit_id 应答，不支持广播地址 0；帧边界用「按功能码定长探测 + 50 ms 读超时」，不用严格 3.5 字符静默间隔 | v1 的 RTU 同样只有单 `default_unit_id` 且无广播；v2 的 map 是按驱动实例的多 unit 表，直接拿 map 的 unit 集合作为应答条件，保持「一个驱动实例一套地址空间」不变量。pty 环回上 3.5t 计时不可靠（虚拟串口不遵守波特率线速），长度探测 + 读超时与 v1 行为一致且可自动化测试。 |
 
 ## 6. 新歧义的默认裁决顺序
 

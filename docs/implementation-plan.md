@@ -1,6 +1,6 @@
 # simulator-v2 实施计划
 
-> 状态：M1–M4 完成，M5 待开始。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
+> 状态：M1–M4 完成；M5 进行中（T5.8 Modbus RTU 已完成）。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
 > 执行方式：逐任务 TDD；每任务更新 `status.md` 与 `verification.md`；每 milestone 跑完整门禁。
 > 未决项按 `decisions.md` 默认值裁决，不请求人工确认。
 
@@ -328,7 +328,7 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - 测试：TCP wrapper、GET/SET、with-list、HLS-GMAC、suite0。
 - 验收：`cargo test -j 2 -p simulator --test dlms_e2e`。
 
-### T5.8 Modbus RTU（serial 从站）
+### T5.8 Modbus RTU（serial 从站）— **done（2026-12-15）**
 
 - 依赖：T3.1（PDU 处理器）、T4.1（DriverManager 生命周期）
 - 文件：`crates/simulator/src/driver_rtu.rs`、`crates/sim-core/src/config.rs`、`crates/sim-core/src/validate.rs`、`schema/plant.schema.yaml`、`crates/simulator/Cargo.toml`
@@ -344,6 +344,20 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - 测试：`tests/modbus_rtu_e2e.rs`（`required-features = ["modbus-rtu"]`）。本机无物理环回口，用 `socat` pty 对建虚拟串口对（AGENTS §6）；自构 RTU 帧覆盖 FC3/FC4 读、FC6/FC16 写回模型、坏 CRC 被丢弃且连接可用、未映射地址→异常码、写拒绝→异常码、CRC 前的地址不匹配不回包。TCP + RTU 双面同设备再加一例：一侧写、另一侧下一拍可见（跨协议同值不变量）。无 `socat`/pty 时按 AGENTS §6 SKIP，并在 `docs/verification.md` 记原因与影响，**不得记成 pass**。
 - 验收：`cargo test -j 2 -p simulator --test modbus_rtu_e2e`；`cargo build -j 2 -p simulator --no-default-features --features rest` 成功且 `Cargo.lock` 不因 default 档引入 serialport；`cargo build -j 2 -p simulator --features full` 成功；`gate-full` 增加 rtu 档（`--features modbus-rtu`）与上面这条 e2e。
 - 明确不做：RTU **主站**（只做从站）、Modbus ASCII、串口热插拔自动重连策略（首版打不开就 `Failed`，由 restart 恢复）、为 RTU 引入第三方协议栈。
+
+#### T5.8 完成记录
+
+- 落地文件：`crates/sim-core/src/transport.rs`（新增）、`crates/simulator/src/driver_rtu.rs`（新增）、
+  `crates/sim-core/src/validate.rs`（重叠改按 `(protocol, transport)`）、`crates/simulator/src/registry.rs`
+  （`DriverHandle.transport` + `face_compiled`/`face_name`）、`crates/simulator/src/manager.rs`
+  （`build_driver` 按 `(protocol, transport)` 分派 + features 报 `modbus-rtu`）、
+  `crates/simulator/src/driver_modbus.rs`（拆出 `dispatch_pdu`）、`schema/plant.schema.yaml`、`justfile`（`m5-e2e` + rtu 构建档 + serialport 归属断言）。
+- 测试：`tests/modbus_rtu_e2e.rs` 2 例（pty 帧矩阵 + DriverManager 生命周期/隔离/restart-required）、
+  `crates/sim-core/tests/m1.rs` 新增 face 用例（含 8 组非法串口配置）、
+  `tests/feature_gates.rs` 新增 rtu 编入/未编入两面、`tests/run_smoke.rs` 增加 RTU 面（写 33/读 44 跨面一致 + 退出码 0）。
+- 决策：D58（RTU 只对 map 内 unit 应答、无广播 0；帧边界用定长探测 + 50 ms 读超时替代 3.5 字符间隔，因 pty 不遵守线速）。
+- 门禁：`just gate-full` 全绿（default 档 121 测试，RTU 档 simulator 84）；证据见 `docs/verification.md`「2026-12-15 / M5 / T5.8」。
+- 与计划的偏差：无。串口 e2e 按硬边界用 `socat` pty 实跑，未 SKIP。
 
 ### T5.9 v1 migration + differential
 

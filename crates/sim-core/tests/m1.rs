@@ -224,6 +224,112 @@ fn model_rejects_driver_overlap_and_off() {
     let _ = fs::remove_file(off);
 }
 
+/// A sensor carrying a Modbus projection, so both faces have points to map.
+const PROJECTED: &str = r#"
+version: 1
+plant: { id: demo }
+device_types:
+  sensor:
+    variables:
+      - id: value
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        source: { constant: { value: 1.0 } }
+        bindings: { modbus: { kind: holding_register, address: 0, type: f32 } }
+devices:
+  - { id: dev1, type: sensor, bindings: { modbus: { unit_id: 1 } } }
+"#;
+
+fn with_drivers(drivers: &str) -> String {
+    PROJECTED.replacen("devices:\n", &format!("drivers:\n{drivers}devices:\n"), 1)
+}
+
+#[test]
+fn driver_overlap_is_scoped_to_a_protocol_face() {
+    // Two Modbus faces (TCP + RTU) may select the same device: v1 serves one
+    // point table over both, and D56 keeps that in v2.
+    let coexist = temp_config(
+        "driver-faces-coexist",
+        &with_drivers(
+            "  tcp: { protocol: modbus, bind: '127.0.0.1:0', devices: [dev1] }\n  rtu: { protocol: modbus, bind: '/dev/ttyUSB-sim-v2', devices: [dev1], options: { transport: rtu } }\n",
+        ),
+    );
+    let model = Model::load(&coexist).expect("tcp + rtu faces on one device must load");
+    assert_eq!(model.drivers.len(), 2);
+    // Each face gets its own projection over the same device, so the point is
+    // mapped twice rather than served from one shared global table.
+    assert_eq!(model.modbus_map("tcp").expect("tcp map").points.len(), 1);
+    assert_eq!(model.modbus_map("rtu").expect("rtu map").points.len(), 1);
+    assert_eq!(model.modbus_points(), 2);
+    let _ = fs::remove_file(coexist);
+
+    // Two instances of the *same* face still collide.
+    let same_face = temp_config(
+        "driver-same-face",
+        &with_drivers(
+            "  a: { protocol: modbus, bind: '/dev/ttyA', devices: [dev1], options: { transport: rtu } }\n  b: { protocol: modbus, bind: '/dev/ttyB', devices: [dev1], options: { transport: rtu } }\n",
+        ),
+    );
+    let error = Model::load(&same_face).expect_err("two rtu instances on one device");
+    assert!(
+        error.to_string().contains("already selected by driver"),
+        "{error}"
+    );
+    let _ = fs::remove_file(same_face);
+
+    // A serial face must not be handed a host:port bind, and its serial options
+    // are domain-checked at load time so `check` catches them before any open().
+    for (name, options, bind) in [
+        ("rtu-tcp-bind", "{ transport: rtu }", "'127.0.0.1:1502'"),
+        ("rtu-empty-bind", "{ transport: rtu }", "''"),
+        (
+            "rtu-bad-baud",
+            "{ transport: rtu, baud: 100000 }",
+            "'/dev/ttyA'",
+        ),
+        (
+            "rtu-bad-databits",
+            "{ transport: rtu, data_bits: 4 }",
+            "'/dev/ttyA'",
+        ),
+        (
+            "rtu-bad-stopbits",
+            "{ transport: rtu, stop_bits: 3 }",
+            "'/dev/ttyA'",
+        ),
+        (
+            "rtu-bad-parity",
+            "{ transport: rtu, parity: mark }",
+            "'/dev/ttyA'",
+        ),
+        ("rtu-bad-transport", "{ transport: ascii }", "'/dev/ttyA'"),
+        ("tcp-with-serial-key", "{ baud: 9600 }", "'127.0.0.1:0'"),
+    ] {
+        let path = temp_config(
+            name,
+            &with_drivers(&format!(
+                "  d: {{ protocol: modbus, bind: {bind}, devices: [dev1], options: {options} }}\n"
+            )),
+        );
+        let error = Model::load(&path).expect_err("{name} must be rejected");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!(
+                "/drivers/d/{}",
+                if bind.contains(':') && name == "rtu-tcp-bind" {
+                    "bind"
+                } else {
+                    "options"
+                }
+            )) || message.contains("/drivers/d/bind"),
+            "{name}: {message}"
+        );
+        let _ = fs::remove_file(path);
+    }
+}
+
 #[test]
 fn modbus_auto_allocation_and_explicit_priority() {
     let cfg = r#"

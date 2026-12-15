@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use sim_core::config::DriverCfg;
+use sim_core::transport::Transport;
 
 use crate::driver::{DriverResult, DriverState, DriverStatus};
 
@@ -14,6 +15,9 @@ pub struct DriverHandle {
     pub devices: usize,
     pub points: usize,
     pub model_version: u64,
+    /// Transport face parsed from `cfg.options`; `cfg.protocol` alone cannot
+    /// name the face, so status and the compile check both key on this pair.
+    pub transport: Transport,
 }
 
 impl fmt::Display for DriverHandle {
@@ -32,6 +36,8 @@ impl Registry {
             drivers: drivers
                 .into_iter()
                 .map(|(id, cfg)| {
+                    // Resolved before `cfg` moves into the handle.
+                    let transport = transport_of(&cfg);
                     (
                         id.clone(),
                         DriverHandle {
@@ -39,6 +45,7 @@ impl Registry {
                             cfg,
                             state: DriverState::Stopped,
                             last_error: None,
+                            transport,
                             bind: None,
                             devices: 0,
                             points: 0,
@@ -61,10 +68,11 @@ impl Registry {
                     "enabled driver requires bind".to_string(),
                 ));
             }
-            if !protocol_compiled(handle.cfg.protocol) {
+            let transport = handle.transport;
+            if !face_compiled(handle.cfg.protocol, transport) {
                 return Err(crate::driver::DriverError::Unsupported(
                     handle.id.clone(),
-                    protocol_name(handle.cfg.protocol).to_string(),
+                    face_name(handle.cfg.protocol, transport).to_string(),
                 ));
             }
         }
@@ -107,7 +115,7 @@ impl Registry {
             .values()
             .map(|handle| DriverStatus {
                 id: handle.id.clone(),
-                protocol: protocol_name(handle.cfg.protocol),
+                protocol: face_name(handle.cfg.protocol, handle.transport),
                 enabled: handle.cfg.enabled,
                 state: handle.state,
                 bind: handle.bind.clone().or_else(|| handle.cfg.bind.clone()),
@@ -143,19 +151,46 @@ fn protocol_name(protocol: sim_core::config::Protocol) -> &'static str {
     }
 }
 
-fn protocol_compiled(protocol: sim_core::config::Protocol) -> bool {
+/// Whether the driver's protocol face is compiled in.
+///
+/// Modbus TCP and Modbus RTU are separate faces (D56): the RTU face needs the
+/// `modbus-rtu` feature on top of `modbus`, so an RTU instance is `Unsupported`
+/// in a default build instead of silently opening no port.
+fn face_compiled(protocol: sim_core::config::Protocol, transport: Transport) -> bool {
+    use sim_core::config::Protocol;
+    // Each arm names the features gating its driver module. Reserved faces
+    // (every M5 protocol, and rtu on a non-Modbus protocol) fall through and
+    // report Unsupported.
     match protocol {
-        sim_core::config::Protocol::Modbus => cfg!(feature = "modbus"),
-        sim_core::config::Protocol::Opcua => cfg!(feature = "opcua"),
-        sim_core::config::Protocol::Iec104 => cfg!(feature = "iec104"),
-        sim_core::config::Protocol::Iec101
-        | sim_core::config::Protocol::Pmu
-        | sim_core::config::Protocol::S7
-        | sim_core::config::Protocol::Eip
-        | sim_core::config::Protocol::Melsec
-        | sim_core::config::Protocol::Fins
-        | sim_core::config::Protocol::Dlms => false,
+        Protocol::Modbus => {
+            cfg!(feature = "modbus")
+                && (transport == Transport::Tcp || cfg!(feature = "modbus-rtu"))
+        }
+        Protocol::Opcua => cfg!(feature = "opcua") && transport == Transport::Tcp,
+        Protocol::Iec104 => cfg!(feature = "iec104") && transport == Transport::Tcp,
+        _ => false,
     }
+}
+
+/// Stable, whitespace-free name for a protocol face.
+///
+/// The startup log line and the smoke parser both take the second
+/// whitespace-delimited word as the protocol, so this never contains a space.
+fn face_name(protocol: sim_core::config::Protocol, transport: Transport) -> &'static str {
+    use sim_core::config::Protocol;
+    match (protocol, transport) {
+        (Protocol::Modbus, Transport::Rtu) => "modbus-rtu",
+        _ => protocol_name(protocol),
+    }
+}
+
+/// Transport face of a driver, defaulting to TCP when the options cannot be
+/// parsed. `validate_all` reports a bad transport before any status is read, so
+/// constructing a handle must not fail here.
+fn transport_of(cfg: &DriverCfg) -> Transport {
+    sim_core::transport::parse_transport(&cfg.options, "/drivers/x/options")
+        .map(|(transport, _)| transport)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

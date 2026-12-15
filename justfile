@@ -27,6 +27,12 @@ feature-matrix:
     cargo test -j 2 -p simulator --no-default-features --features rest
     cargo build -j 2 -p simulator
     cargo build -j 2 -p simulator --features full
+    cargo build -j 2 -p simulator --no-default-features --features modbus-rtu
+    cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings
+    # The RTU face must stay out of the default build: serialport only appears
+    # when modbus-rtu is enabled, so this lookup has to fail on default features.
+    ! cargo tree -p simulator -i serialport
+    cargo tree -p simulator --features modbus-rtu -i serialport
 
 m4-e2e:
     cargo test -j 2 -p simulator --test driver_manager
@@ -35,4 +41,10 @@ m4-e2e:
     cargo test -j 2 -p simulator --test iec104_third_party
     cargo test -j 2 -p simulator --test feature_gates
 
-gate-full: gate m3-e2e m4-e2e feature-matrix
+# M5 protocol faces. Each case lands with its task; keep the recipe name stable
+# so gate-full grows instead of being rewritten.
+m5-e2e:
+    cargo test -j 2 -p simulator --features modbus-rtu --test modbus_rtu_e2e
+    cargo test -j 2 -p simulator --features modbus-rtu --test run_smoke
+
+gate-full: gate m3-e2e m4-e2e m5-e2e feature-matrix
