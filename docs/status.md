@@ -11,7 +11,7 @@
 | 当前 task | 无进行中项。T6.4（IEC104 非数值映射 + SQ）与 T6.12（S7 测试债 + D79/D80 裁决）已关闭；backlog 见 `implementation-plan.md` §9 |
 | 下一个动作 | §9.2 剩余项 **T6.13**（EIP 测试债：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧拒绝），其后 §9.3 的 T6.2（REST 产品面）/ T6.14（帧层边界合集）→ §9.4 的 T6.9 |
 | 阻塞 | 无 |
-| 最近代码提交 | M6-B：`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
+| 最近代码提交 | M6-B：`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，70 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **193 passed / 0 failed**（默认档；T6.12 的 13 条 S7 测试在 full 档）；full 档 `--lib` **164 passed**；full 档 S7 三套 **14 passed**（s7_e2e 1 + s7_types 6 + s7_lifecycle 7）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
 
 ## 2. 里程碑
