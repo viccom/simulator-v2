@@ -486,8 +486,10 @@ REST 写 44 → RTU 读回），并断言退出码 0：
 逐点保留；无源点成 `owner: client`/`RW`（v1 客户端最后写入语义，D60）；
 S7/MELSEC/FINS/EIP/DLMS/RTU opt-in 段的 `point:` 引用改写为 `device.variable`。
 
-差分（**未做 v1/v2 双进程响应比对**：v1 无 lib target，属偏差 D64 → T6.1；此处的基线是
-按 v1 `src/model.rs` 源码语义钉死的首拍值 + 迁移投影逐点比对，因此**线格式级差异未被覆盖**）：
+差分（**未做 v1/v2 双进程响应比对**：v1 无 lib target，曾记为偏差 D64；该项原拟转 T6.1，
+现依 D66/D67 **作废而非欠账**——对齐尺度是协议覆盖度而非逐字节等价，v1 的实现副作用不进基线。
+此处的基线是按 v1 `src/model.rs` 源码语义钉死的首拍值 + 迁移投影逐点比对；
+线格式级差异由 `docs/coverage-matrix.md` 按能力清单回答）：
 
     cargo test -j 2 -p simulator --test differential
     -> source_values_match_v1_first_tick ... ok
@@ -851,3 +853,95 @@ IDCODE 8 + FORMAT/PHNMR/ANNMR/DGNMR 8 + CHNAM 18×16 = 346 起）：
     cargo test -j 2 -p simulator --features full --lib -> 162 passed
 
 结论：pass。
+
+### 2026-12-16 / 覆盖度对照表 + M6 backlog 重排（docs-only）
+
+**交付**：`docs/coverage-matrix.md`（377 行，逐协议三列 + v2 超出项 + 缺口→backlog 映射）。
+**性质**：纯文档，未改任何实现或测试。
+
+方法（D68）：「v2 有」一列一律读 `crates/simulator/tests/*.rs` 的实际断言得出，**不引用
+`docs/status.md` 状态位**；「实现有但无断言」判 `部分`，「代码路径不存在」判 `缺口`——
+后者靠读 `crates/simulator/src/<proto>/` 确认。
+
+已验证（读码定位，含 `file:line` 证据）：
+
+- IEC104 **实现缺口**三条：`k` 被解析并可由 `options.k` 配置，但 `push_changes` 形参写的是
+  `_k`（`iec104/server.rs:517`）→ 发送侧不节流；`SeqState::in_flight` 存在（`link.rs:235`）
+  却不被 server 使用；server 循环（`server.rs:316` 起）只有 `push` interval，无 `Instant`
+  超时 → 无 t1/t2/t3、不主动发 TESTFR（只应答对端 ACT）。
+- IEC104 非数值类型：`value_as_f64`（`server.rs:543`）把非数值折叠成 `0.0`，无 String/Bytes/
+  Timestamp 的 TI 编码路径；每帧单信息对象，无 SQ 打包。
+- IEC104 **伪确认码与 v1/标准不符**（写表过程中纠正了我最初的误判）：
+  v1 `src/iec104/server.rs:1304-1306` 定义 `PSEUDO_UNKNOWN_TYPE=44` / `PSEUDO_UNKNOWN_COT=45` /
+  `PSEUDO_UNKNOWN_CA=46`，unknown TI 走 `754`、foreign CA 走 `764`，且
+  `../simulator/tests/integration_iec104.rs:507-515` 断言 `44|0x40`。
+  v2 `asdu.rs` 只有 45/47 且仅 clock-sync 路径使用；未识别 TI 与 foreign CA 都落到
+  `server.rs:507` 的 `_ => COT_ACTCON | pn::NEG`（`7|0x40`）。
+  **同时纠正**：strict-GI reject v2 是**已实现**的（`asdu.rs:342` `check_gi` →
+  `GiVerdict::{RejectNotIc,RejectBadVsq,RejectBadQoi}`，`server.rs:422-431` 非 Accept 不应 GI），
+  只是 e2e 无这三例断言 → 判「部分」并归入 T6.14，不算缺口。
+- S7 属**测试债**而非缺口的证据：`S7Type::U8/I8` 变体与 `NumType` 宽度映射在 `s7/config.rs:67-68`；
+  `max_connections`/`idle_timeout_s` 从解析到使用全接线（`s7/server.rs:29,30,86,87,116,117,166,167`）；
+  `validate_maps`（`s7/config.rs:183`）存在——而 `s7_e2e.rs` 全文无对应断言。
+  同时确认**真缺口**：`S7Area` 只有 `Db/Mk/Pe/Pa`（`s7/config.rs:31-38`），TIMER/COUNTER 区不可映射。
+- EIP 属测试债：`EipTagType` 11 个变体 + `cip_type()` 全映射（`eip/config.rs:70-82`），
+  但 `eip_e2e.rs` 只断言 Real/Uint/Bool 三种（读 1 写 3）。
+- OPC UA 属真缺口：端点构造固定 `SecurityPolicy::None` + `MessageSecurityMode::None` +
+  `ANONYMOUS_USER_TOKEN_ID`（`driver_opcua.rs:139-141`），另有 `create_sample_keypair(true)`
+  自签样例但无证书配置路径；schema 无 `security_policies`/`users` 字段。
+- OPC UA subscription **判定为「部分」而非「缺口」**：v2 每个变量都 `add_read_callback`
+  （`driver_opcua.rs:375`），而 async-opcua 0.19 的
+  `SimpleNodeManagerImpl::create_value_monitored_items`
+  （`~/.cargo/registry/.../async-opcua-server-0.19.0/src/node_manager/memory/simple.rs:187`）
+  在存在 read callback 时把它 `add_sampler` 装成周期采样源。即能力很可能已具备，但 v2 零测试
+  → 立 T6.11a 先证实，不通再升级为缺口。
+- 101 未知 FC 属测试债：`session.rs:308` `_ => vec![self.fixed(FC_RESP_NOT_IMPL)]` 已实现，
+  e2e 无该用例。
+- DLMS ACTION / selective-access 经核对**已覆盖**（此前疑似缺口不成立）：
+  `store.rs:137-140`（selective access 显式拒绝）、`store.rs:245`（ACTION → `ObjectUndefined`）、
+  `dlms_e2e.rs:216-223` 有对应断言。
+- RTU 8E1：参数校验有（`schema` baud/data/stop/parity 域 + check 拒绝），但 `modbus_rtu_e2e.rs:96`
+  夹具固定 `parity: none`，**无偶校验实际流量**（v1 `integration_rtu.rs` 有第二阶段 8E1 复放）。
+
+回归（本轮无代码改动，仅确认文档编辑未影响门禁）：
+
+    cargo test -j 2 --workspace -> 149 passed; 0 failed
+    just schema-check           -> ok
+
+同步修改：`docs/decisions.md` 追加 D66/D67/D68；`docs/implementation-plan.md` §9 改为
+P0/P1/P2/P3 四档重排（T6.1 作废，新增 T6.11/T6.11a/T6.12/T6.13/T6.14），并修正 T5.9 段口径；
+`docs/status.md` §1/§6 与 `docs/verification.md` T5.9 段同步；`README.md` 挂上覆盖度表链接、
+限制段补 OPC UA 与 IEC104 缺口。
+
+结论：pass（docs-only）。本表只回答覆盖度是否对齐，**不声称字节等价**（D66）。
+
+#### 写表过程中的自查纠正（重要，避免把「缺 e2e」误报成「无断言」）
+
+初稿有 6 条把状态写重了（判成 `缺口` / 「无断言」），逐条回读测试与源码后修正：
+
+- **strict-GI reject**：v2 **已实现**（`asdu.rs:342` `check_gi` → `GiVerdict::{RejectNotIc,
+  RejectBadVsq,RejectBadQoi}`，`server.rs:422-431` 非 Accept 只 echo 不做 GI），只是 e2e 无三例
+  → 由 `缺口` 改判 `部分`（归 T6.14）。
+- **unknown TI / unknown CA 伪确认码**：不是缺功能，而是**响应码与标准不符**——v1 回 `44|0x40` /
+  `46|0x40`（`v1 iec104/server.rs:1304-1306,754,764` + `integration_iec104.rs:507-515` 断言），
+  v2 一律回 `7|0x40`（`server.rs:507`）→ 保留为缺口但重述性质，**新增 T6.15（P0）**。
+- **S7 / MELSEC / FINS / EIP 的「重叠映射拒绝启动」**：v2 **两层都有测试**，不是零断言：
+  `sim-core/tests/m1.rs:205`（`model_rejects_driver_overlap_and_off`）与 `:250`
+  （`driver_overlap_is_scoped_to_a_protocol_face`）覆盖驱动间重叠；协议内映射重叠各有单测
+  `s7/config.rs:268,296`、`melsec/server.rs:656`、`fins/server.rs:838`、`eip/image.rs:446`。
+  真正缺的是**本面 e2e**（真起 server 后验端口不监听）→ 改判 `覆盖（补 e2e → T6.14）`。
+- **Modbus「地址 >9999 拒绝启动」**：v1 的 `0..=9999` 是它自己的 storage bank 大小
+  （`v1 config.rs:1332`），**不是 Modbus 规范限制**；v2 校验到完整 16 位地址空间
+  （`modbus_map.rs:205,224`：`0..=65535`）→ 改判 `不适用（v2 超出）`，按 D66 不进基线。
+- **Modbus「数值型 coil 拒绝」**：v2 **两道校验都在**（`modbus_map.rs:172` 变量级、`:195`
+  binding 级，消息 `coil/discrete_input ... must be bool`），但全仓**无一条断言这两条消息**
+  → 维持 `部分`，归 T6.14（这条初稿方向对、措辞含糊，已写实）。
+- **DLMS selective-access / ACTION**：疑似缺口**不成立**，v2 已实现且已测
+  （`store.rs:137-140` / `:245` + `dlms_e2e.rs:216-223`）→ 判 `覆盖`。
+- **运行时增删点**：`rebuild` 换投影机制本身**已在 Modbus / OPC UA / IEC104 三面 e2e 验证**
+  （`modbus_e2e.rs:282`、`opcua_e2e.rs:315`、`iec104_e2e.rs:482`，后者断言旧 IOA 不残留）；
+  M5 五个 PLC 面缺的是**本面** e2e，不是机制未证 → 措辞改为「机制已证，缺本面 e2e」。
+
+教训与 D68 同源：判断「有没有覆盖」必须同时读 **e2e 测试**与 **`src/**/config.rs`、
+`server.rs` 里的 `#[test]` 单测**，只看前者会把已闭合的能力报成缺口，只看后者会把
+线上行为报成已验证。

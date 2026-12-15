@@ -18,19 +18,25 @@
 - 决策记录：[docs/decisions.md](docs/decisions.md)
 - 进度账本：[docs/status.md](docs/status.md)
 - 验收账本：[docs/verification.md](docs/verification.md)
+- 协议覆盖度对照（v1 vs v2）：[docs/coverage-matrix.md](docs/coverage-matrix.md)
 
 明确不做：历史数据仿真、完整 IEC 61850/OPC UA companion 栈、跨设备因果。
 
 当前限制（与文档承诺的差异，2026-12-16 审查记录）：
 
-- **v1 差分是 v2 内的基线比对**（按 v1 源码语义钉值 + 投影逐点比对），**未做 v1/v2 双进程
-  响应差分**，线格式级差异未覆盖（D64 → M6 T6.1）。
+- **对齐 v1 的尺度是协议覆盖度，不是逐字节等价**（D66）：差分是 v2 内的基线比对（按 v1
+  源码语义钉值 + 投影逐点比对）；原计划的 v1/v2 双进程响应差分已作废（D67），改由
+  [docs/coverage-matrix.md](docs/coverage-matrix.md) 回答「v2 覆盖了 v1 的哪些能力」。
+  v1 的实现副作用（如 Modbus 独立线程刷存储、比 REST 滞后一拍）**不进基线**。
 - **REST 只有 13 条路由**：`GET /metrics`、`GET /api/v1/drivers`、
   `POST /api/v1/drivers/{id}/start|stop|reload`、`POST /api/v1/devices/{id}/reload`
   等尚未实现（D62 → T6.2）；`rest.enable_web` 是无效果的保留字段。
 - 无质量协议面（Modbus/S7/EIP/MELSEC/FINS/PMU/DLMS）不伪造 quality：坏值照读，
   但按点位劣化一次性告警（D37/D63）。
-- IEC104 未实现发送侧 k 窗口节流与 t1/t2/t3 超时；String/Bytes/Timestamp 未映射。
+- IEC104 未实现发送侧 k 窗口节流与 t1/t2/t3 超时（对接带监督窗口的生产 master 会暴露）；
+  String/Bytes/Timestamp 未映射，无 SQ 打包（→ T6.3/T6.4）。
+- OPC UA **只有 `none` 安全策略 + anonymous**：无 security policy 配置、无证书加载、无用户名密码，
+  subscription/monitored item 零测试（→ T6.11/T6.11a）。
 - `PmuSim` 第三方互操作未跑（不在工作区）；PMU 自构帧 e2e 已实跑。
 
 完整清单见 `docs/status.md` §6 与 `docs/implementation-plan.md` §9（M6 backlog）。

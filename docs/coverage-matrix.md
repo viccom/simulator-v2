@@ -1,0 +1,387 @@
+# 协议能力覆盖度对照表（v1 vs v2）
+
+> 生成日期：2026-12-16。基线：v2 HEAD `21e58df`（M5 收口 + T5.12/T5.13/T6.5–T6.10）。
+
+## 0. 本表回答什么、不回答什么
+
+**回答**：v2 的工业协议能力覆盖度是否已经对齐 v1，以及**对齐到 v1 的哪一层**（实现 + 测试）。
+**不回答**：v2 的线上响应是否与 v1 **逐字节等价**。这不是目标。
+
+定位（用户 2026-12-16 定级，见 D66）：
+
+- **业务功能** = 协议仿真器价值：让 rs-iot 这类采集端在没有真实 PLC/表计时，拿到跨协议、
+  语义正确的实时数据。衡量尺度是**协议面覆盖度 + 规范正确性**，裁判是**标准第三方客户端**
+  （UaExpert / snap7 / plc-comm-slmp / omron-fins / ethernetip / dlms-cosem-kit /
+  iec104sim-core master）。**v1 只是覆盖度基线，不是正确性裁判。**
+- **软件功能** = v2 自身产品定义（设备对象模型、每设备 Lua 因果、feature 裁剪、
+  DriverManager 动态生命周期、动态配置、实时 only、单线程确定性、迁移工具、类型库）。
+  这部分见 §15「v2 超出 v1」，v1 没有对照物。
+
+由此推论，v1 的**实现副作用不进基线**：例如 v1 Modbus 由独立线程刷存储、比 REST 滞后一个
+`update_ms`，v2 单线程共享同一份 truth 快照因此**不存在**该滞后 —— 这是设计优势，不是偏差。
+原 T6.1「v1/v2 双进程响应差分」据此作废（D67）。
+
+## 1. 怎么读这张表
+
+| 状态 | 含义 | 判定依据 |
+|---|---|---|
+| `覆盖` | v2 实现有该能力，且有测试断言 | 逐条读 v2 测试断言 |
+| `部分` | 实现具备该能力，但 v2 测试未断言 | 读实现 + 读测试，只有一边成立 |
+| `缺口` | v2 实现本身没有该能力 | 读实现确认无对应代码路径 |
+| `不适用` | v1 有，但 v2 按产品定义不做 | 引用范围决策 |
+| `SKIP` | 环境不可达，未验证 | 标注原因与影响 |
+
+**方法说明（重要）**：本表的「v2 有」一列**一律逐条读 v2 测试断言核实，不引用
+`docs/status.md` 的状态位**。M5 收口审查暴露的教训正是：按状态位打勾会漏掉
+`word_order` 配置项已存在但零断言、D37 已写进决策但未落地这两类 P0。
+「部分」与「缺口」的区分靠读 `crates/simulator/src/<proto>/`：配置枚举里有 = 部分，
+代码路径不存在 = 缺口。
+
+## 2. 结论速览
+
+| 协议 / 面 | 判定 | 未闭环项 |
+|---|---|---|
+| Modbus TCP | 接近覆盖 | 帧层边界、qty=0 偏离、coil 类型校验未测（地址空间反而**宽于** v1） |
+| Modbus RTU | 接近覆盖 | 8E1 实际流量未测（参数校验有） |
+| IEC 60870-5-104 | **缺口最集中** | 链路监督三件套、非数值 TI、SQ 打包、伪确认码与 v1/标准不符 |
+| IEC 60870-5-101 | 接近覆盖 | 未知 FC 未测 |
+| PMU (GB/T 26865.2) | 接近覆盖 | SOC/FRACSEC 递增未测；PmuSim 互操作 SKIP |
+| S7comm | **部分最多** | u8/i8、clock 往返、length 语义、multi-item、连接数/超时/并发/畸形帧无 e2e；T/C 区与跨 PDU 分片是实现缺口 |
+| EtherNet/IP | **部分较多** | 8 种 CIP 类型读写、run/idle header、运行时增删点无 e2e（重复 tag 拒绝已有单测） |
+| MELSEC MC | 接近覆盖 | 畸形/半帧隔离、运行时增删点无 e2e（重叠校验已有单测） |
+| Omron FINS | 覆盖最好 | 仅剩运行时增删点无该协议 e2e |
+| DLMS/COSEM | 接近覆盖 | AARQ 前请求无门控断言、删除点 typed zero 未测 |
+| OPC UA | **安全面缺口最大** | 安全策略/证书/用户认证是实现缺口；subscription 是实现可能有、测试零（T6.11a 先证实） |
+| REST / SSE | 接近覆盖 | `/metrics` 与单实例生命周期端点缺（属 v2 产品面，非 v1 基线） |
+| Web 控制台 / 日志流 | **不适用** | v1 有内嵌 dashboard 与日志 tail；v2 有意不做（D62、§15.2） |
+
+**优先级判断**：在新定位下，T6.3 / T6.4（IEC104 链路监督与类型）和
+新提的 T6.11（OPC UA 安全面：策略/证书/账号）是**协议正确性缺口**，
+排在其余 M6 项之前；S7/EIP 的「部分」是**测试债**（实现已在），补测便宜、收益直接。
+
+## 3. Modbus TCP
+
+v1 证据：`../simulator/tests/integration_modbus_full.rs`、`integration_modbus_exceptions.rs`、
+`integration_framing.rs`。v2 证据：`crates/simulator/tests/modbus_e2e.rs`、
+`quality_projection.rs`、`driver_manager.rs`、`run_smoke.rs`。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| FC1/2/3/4 读（线圈/离散/保持/输入） | 有 | `modbus_reads_all_function_codes_and_multiple_units` | 覆盖 |
+| FC5/6/15/16 写 | 有 | `modbus_writes_flow_through_the_model_and_32bit_word_order_roundtrips` | 覆盖 |
+| 写回模型 + 跨协议可见 | 有 | `cross_protocol.rs::same_variable_is_consistent_across_three_protocols` | 覆盖 |
+| 多 unit id | v1 单 unit/进程 | v2 支持多 unit（**超出 v1**） | 覆盖 |
+| 32 位四字节序 | 有 | 同上（`split_dword` 双序断言） | 覆盖 |
+| 异常 0x02 / 0x04（越界、只读写） | 有（0x01/0x03/0x02） | `modbus_maps_unknown_address_and_rejected_write_to_exceptions` | 覆盖 |
+| 连接数上限 | 有 | `modbus_connection_limit_closes_extra_connections` | 覆盖 |
+| rebuild 换投影 | 无 | `modbus_rebuild_replaces_projection_and_reports_new_model_version` | 覆盖（v2 独有） |
+| TCP 半帧重组 / 流水线双响应 / 无脏字节 | `integration_framing.rs` | **实现有**：`driver_modbus.rs:297` `probe_frame` 按 MBAP length 判断不足即等待；测试无 | 部分 |
+| qty=0 边界行为锁定（FC03 返空、FC16 echo 两个 rmodbus 偏离） | v1 显式钉死 | 实现分支在（`driver_modbus.rs:373,412,504`），测试无 | 部分 |
+| 启动拒绝「数值型点位挂 coil/discrete」 | 有（v1 `config.rs:1297` + 单测 `numeric_coil_or_discrete_rejected`） | **实现有**：`modbus_map.rs:172`（变量级）与 `:195`（binding 级）两道校验；**全仓无断言这两条消息的测试** | 部分 → T6.14 |
+| 地址上界 | v1 自限 `0..=9999`（v1 `config.rs:1332`，是它自己的 storage bank 大小） | v2 校验到**完整 16 位 Modbus 地址空间** `0..=65535`（`modbus_map.rs:205,224`）→ **覆盖面比 v1 更大**，v1 的 9999 限制不是 Modbus 规范限制，不进基线（D66） | 不适用（v2 超出） |
+
+## 4. Modbus RTU
+
+v1 证据：`../simulator/tests/integration_rtu.rs`。v2 证据：`modbus_rtu_e2e.rs`、`run_smoke.rs`。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| 8 个 FC 过串口 | 有 | `modbus_rtu_projects_the_model_and_coexists_with_tcp`（pty 实跑） | 覆盖 |
+| CRC16（0xA001/0xFFFF，小端追加） | 有 | 独立复核：`crc16` crate + python 27 帧交叉验证 | 覆盖 |
+| 坏 CRC 静默丢弃且下帧可用 | 有 | 有断言 | 覆盖 |
+| 未映射 unit 静默无响应 | 有 | 有断言 | 覆盖 |
+| 串口参数校验（check 阶段拒绝非法值） | 无 | schema + check 有（baud 白名单、data/stop/parity 域） | 覆盖（v2 独有） |
+| TCP 面 + RTU 面同设备共存、跨面可见 | 无 | 有断言（D56/D57 重叠规则修正） | 覆盖（v2 独有） |
+| stop 释放串口可 restart | 无 | `rtu_face_joins_the_driver_manager_and_requires_restart` | 覆盖 |
+| **8E1 偶校验实际流量复放**（第二阶段带 sine/输入读/写读回） | 有 | 参数能配、check 通过；**e2e 只用 8N1** | 部分 |
+| 3.5 字符间隔（t3.5）帧界定 | 有 | pty 上不可验证，改定长探测 + 读超时（D58） | 缺口（环境限制，真机待验） |
+
+## 5. IEC 60870-5-104
+
+v1 证据：`integration_iec104.rs`、`integration_iec104_control.rs`、`integration_iec104_flow.rs`、
+`integration_iec104_third_party.rs`。v2 证据：`iec104_e2e.rs`、`iec104_third_party.rs`。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| pre-STARTDT 静默 / STARTDT / STOPDT | 有 | `iec104_gi_cot3_quality_control_clock_and_reconnect` | 覆盖 |
+| 总召 GI（ActCon → COT=20 有序 → ACTTERM） | 有 | 有断言 | 覆盖 |
+| 变化上送 COT=3、序列连续、类型推断 | 有 | 有断言 | 覆盖 |
+| 时钟同步 echo、CP56Time2a | 有 | 有断言 | 覆盖 |
+| quality/QDS 映射 | 有 | 有断言 | 覆盖 |
+| 重连 | 有 | 有断言 | 覆盖 |
+| 控制方向 C_SC/C_DC/C_RC/C_SE_NA/NB/NC/C_BO 全矩阵 | 有 | `iec104_select_execute_matrix_and_negative_confirms` | 覆盖 |
+| select 只 ActCon 不写 / execute 写 + push | 有 | 有断言 | 覆盖 |
+| 各类负确认（只读、未映射 IOA、类型不匹配、未实现 TI） | 有 | 有断言 | 覆盖 |
+| 第三方 master 对测 | 有 | `iec104_third_party.rs`（iec104sim-core，dev-dep） | 覆盖 |
+| rebuild 换投影 + model_version | 无 | `iec104_rebuild_replaces_projection...` | 覆盖（v2 独有） |
+| **发送侧 k 窗口节流** | 有 | `k` 可配但 `push_changes` 形参是 `_k`（`server.rs:517`）未使用；`SeqState::in_flight` 存在（`link.rs:236`）却不被 server 调用 | **缺口** → T6.3 |
+| **t1/t2/t3 超时 + 主动 TESTFR** | 有（t3 空闲发 TESTFR、t1 缺 CON 断开） | server 循环只有 `push` interval（`server.rs:316`），无 `Instant`/超时分支；只**应答**对端 TESTFR，从不主动发 | **缺口** → T6.3 |
+| strict GI reject（非 `TI_C_IC` / VSQ≠single / QOI≠20 → 不应 GI） | 有 | **实现有**：`check_gi` → `GiVerdict::{RejectNotIc,RejectBadVsq,RejectBadQoi}`，server 对非 Accept 只回 echo 不做 GI（`server.rs:422-431`）；**测试无该三例** | 部分 → T6.14 |
+| **unknown TI / unknown CA 的伪确认码** | 有：unknown TI → `COT 44\|0x40`、unknown CA → `COT 46\|0x40`（`v1 iec104/server.rs:754,764` + `integration_iec104.rs:507-515`） | **行为不符**：v2 对未识别 TI 与 foreign CA 一律回 `COT 7\|0x40`（ACTCON\|NEG，`server.rs:507`；`asdu.rs` 未定义 44/46 伪码，只在 clock-sync 路径用 45/47）。master 能从 NEG 位判出失败，但读到的 cause 不是标准伪码 | **缺口** → T6.15 |
+| **String/Bytes/Timestamp → 104 TI 映射** | 有 | `value_as_f64`（`server.rs:543`）把非数值折叠成 0.0，无对应 TI | **缺口** → T6.4 |
+| **SQ 打包（多信息元素单帧）** | 有 | 每帧一个信息对象 | **缺口** → T6.4 |
+
+对接严格监督窗口的**生产级 master** 时，前两条会暴露：v2 可无限堆积在途 I 帧、
+链路静默也不断开（对端只能靠 TCP 超时发现）。这是本表里对真实采集端影响最大的一组缺口。
+
+第三条是**响应码语义**问题而非缺功能：v2 的负确认逻辑完整（只读点、未映射 IOA、
+类型不匹配都能拒），但未识别 TI 与 foreign CA 都回 `7|0x40`，而 v1 与标准蓝图分别回
+`44|0x40`（unknown type identification）和 `46|0x40`（unknown CA）。master 靠 NEG 位
+仍能判出失败，但按 cause 码统计/告警的上位机会把这两种情况误归为"普通拒绝"。
+
+## 6. IEC 60870-5-101
+
+v1 证据：`integration_iec101.rs`。v2 证据：`iec101_e2e.rs`（socat pty 实跑）。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| RESET / 链路状态 golden ACK（含 ACD=1） | 有 | 有断言；ACD 实现见 `session.rs:491` | 覆盖 |
+| FCB 重复帧去重 | 有 | 有断言 | 覆盖 |
+| class-1 排空（逐帧 CKS/CA/COT=3/IOA） | 有 | 有断言 | 覆盖 |
+| 总召有序 + ACTTERM | 有 | 有断言 | 覆盖 |
+| clock-sync CP56 echo | 有 | 有断言 | 覆盖 |
+| 控制方向执行 + 负确认（COT=0x47） | 有 | 有断言 | 覆盖 |
+| foreign address 静默 / foreign-CA 负确认 | 有 | 有断言（`iec101_e2e.rs:454,470`） | 覆盖 |
+| 坏帧丢弃 | 有 | 有断言 | 覆盖 |
+| **未知 FC → FC=15 应答** | 有 | **实现有**：`session.rs:308` `_ => FC_RESP_NOT_IMPL`；测试无 | 部分 |
+| 同 IOA 不同 TI 不重复发送 | 有 | 去重键含 TI（`pending_selects: (u32, u8)` 同形态），无该场景断言 | 部分 |
+| 非平衡从站不做 t1/t2/t3（master 职责） | v1 明示 | 与 v1 同语义（照搬，不自己发明） | 不适用 |
+
+## 7. PMU（GB/T 26865.2）
+
+v1 证据：`integration_pmu.rs`、`integration_pmu_interop.rs`。v2 证据：`pmu_e2e.rs`。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| CFG-1/CFG-2 握手（SYNC/SIZE/CRC/STN/PHNMR/ANNMR/DGNMR/PERIOD/TIME_BASE） | 有 | `pmu_substation_serves_cfg_data_and_rate_download` | 覆盖 |
+| PHUNIT/ANUNIT/DIGUNIT/FNOM 单位字 | 有 | 有断言（T6.6 本轮补） | 覆盖 |
+| DATA 帧编码 FREQ/DFREQ/analog/digital + 逐帧 CRC | 有 | 有断言 | 覆盖 |
+| phasor 由 script 点驱动、帧间变化 | 有 | 有断言 | 覆盖 |
+| one-shot trigger `0x0800` 后清零 | 有 | 有断言 | 覆盖 |
+| CloseData 停流 / heartbeat echo | 有 | 有断言 | 覆盖 |
+| 两步 CFG-2 速率下载 + PERIOD-0 NACK | 有 | 有断言 | 覆盖 |
+| 占位地址 CFG 查询应答 | 有 | 有断言 | 覆盖 |
+| 管理+数据双管道 | 有 | 有断言（`status().bind` 报告两路地址） | 覆盖 |
+| **SOC/FRACSEC 递增** | 有 | **实现有**：codec 填时间戳；e2e 未断言跨帧递增 | 部分 |
+| **STAT=0 明确断言** | 有 | 常量 `STAT_TRIGGER` 在测试中用于触发位，无「无触发时 STAT=0」断言 | 部分 |
+| 帧间变化率 / fps 生效（100fps 10ms 步进） | 有 | fps 与 PERIOD 下载有断言；逐毫秒间隔未测 | 部分 |
+| **PmuSim 第三方主站互操作** | env-gated | `SIM_PMUSIM_DIR` 未设置、PmuSim 不在工作区 | **SKIP**（自构帧 e2e 已实跑，不影响自证正确性） |
+
+## 8. S7comm
+
+v1 证据：`integration_s7.rs`。v2 证据：`s7_e2e.rs`（snap7-client，vendor 补丁见 `vendor/snap7-server/`）。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| DB / MK 读 | 有 | `s7_server_serves_the_model_over_snap7_client` | 覆盖 |
+| **PE / PA 读 + 写回统一路径** | 有 | 有断言（T6.5 本轮补） | 覆盖 |
+| f32 / i16 / i32 / u16 / u32 大端标量 | 有 | 有断言 | 覆盖 |
+| DBX bit 写、相邻位保留（patched dispatch） | 有 | 有断言（W1） | 覆盖 |
+| SZL 0x0424 | 有 | 有断言（返回非空 + RUN 状态） | 覆盖 |
+| clock set/read 往返 | 有 | **实现有**（upstream handler，测试注释确认"still answer"）；无断言 | 部分 |
+| stop / restart 重开同端口 | 有 | 有断言 | 覆盖 |
+| **u8 / i8 类型** | 有 | **实现有**：`S7Type::U8/I8`（`s7/config.rs:67-68`，含 `NumType` 宽度）；测试无 | 部分 |
+| **T/C 区与元素索引（T5 不 alias T0）** | 有 | `S7Area` 只有 Db/Mk/Pe/Pa（`config.rs:31-38`）→ **TIMER/COUNTER 区不可映射** | **缺口** |
+| **WORD/INT/DWORD/REAL 的 length 语义（2/2/4/4）** | 有 | 实现按 `width()` 计算 extent；无逐类型 length 断言 | 部分 |
+| **26 项读（超 20 项 PDU 上限分两批）** | 有 | 未见分片逻辑与断言 | **缺口** |
+| **multi-item write** | 有 | 测试只覆盖单项写 | 部分 |
+| **`max_connections` 关超限 + 释放后接受** | 有 | **实现有**：`server.rs:29,86,116,166` 完整接线；测试无 | 部分 |
+| **`idle_timeout_s` 关静默连接** | 有 | **实现有**：`server.rs:30,87,117,167`；测试无 | 部分 |
+| 两并发客户端 / 流水线双请求 | 有 | 测试无 | 部分 |
+| 畸形 / 半 TPKT 隔离 | 有 | 测试无 | 部分 |
+| 重叠映射拒绝启动 | 有 | **两层都已测**：驱动间重叠 `m1.rs:205` `model_rejects_driver_overlap_and_off`、按面分组 `m1.rs:250`；DB 区间重叠 + 错位 + duplicate 由 `s7/config.rs:268,296` 单测覆盖。仅缺**该协议 e2e**（真起 server 后验端口不监听） | 覆盖（补 e2e → T6.14） |
+| PLC RUN/STOP 状态影响 SZL（0x29/0x28） | 有 | `S7CpuState::Run/Stop` 配置存在，无该行为断言 | 部分 |
+
+S7 是「实现已在、测试债最厚」的一个面：绝大多数条目属"部分"（配置/映射校验已有单测，缺的是**真起 server 的 e2e**），补测基本不需要动实现；只有 **T/C 区**（`S7Area` 无对应变体）与**跨 PDU 26 项分片**两条是实现缺口，要先裁决做不做。
+
+## 9. EtherNet/IP
+
+v1 证据：`integration_eip.rs`。v2 证据：`eip_e2e.rs`。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| 显式 tag 读 | 有（11 种 CIP 类型） | 3 种断言：Real / Uint / Bool | 部分 |
+| 显式写经 REST 观察 | 有（SINT/INT/DINT/LINT/USINT/UINT/UDINT/ULINT/REAL/LREAL/BOOL） | 3 种断言：Real / Bool / Uint | 部分 |
+| **LREAL / SINT / INT / DINT / LINT / USINT / UDINT / ULINT** | 有 | **实现有**：`EipTagType` 11 个变体齐全，`cip_type()` 全映射（`eip/config.rs:70-82`） | 部分 |
+| Class 1 scanner Forward_Open | 有 | 有断言 | 覆盖 |
+| T→O input assembly（两 bool 共享一字节） | 有 | 有断言（`read(100)` + 位打包） | 覆盖 |
+| O→T output 写 REAL/UINT + bool 位 | 有 | 有断言 | 覆盖 |
+| run/idle header | 有 | 未见显式断言 | 部分 |
+| 干净关闭 / stop 双管道 / restart | 有 | 有断言 | 覆盖 |
+| 第二显式客户端 | 有 | 有断言（`client2.read_tag("Temp")`） | 覆盖 |
+| **运行时新建点出现在 tag + input assembly** | 有 | 走通用 rebuild 机制（`eip/image.rs` 由模型构建），**EIP 无该 e2e**；仅 104/S7 侧有同类覆盖 | 部分 |
+| **删除点清零 tag 与 input-assembly 字节** | 有 | 无断言 | 部分 |
+| **重复 tag 映射拒绝启动** | 有 | **实现 + 单测都有**：`eip/config.rs:207` `overlaps`，`eip/image.rs:446` `mappings_validator_catches_overlap_and_bad_assembly`（断言重叠被拒）。缺 e2e 侧的启动拒绝 | 覆盖（补 e2e 归 T6.14） |
+
+## 10. MELSEC MC（3E/4E）
+
+v1 证据：`integration_melsec.rs`。v2 证据：`melsec_e2e.rs`。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| QnU 3E 与 iQ-R 4E **并发**读 | 有 | `melsec_3e_4e_words_bits_and_writeback`（两 profile 同时在线） | 覆盖 |
+| D/W 字读 + 32 位 u32/i32/f32 | 有 | 有断言 | 覆盖 |
+| M/X/Y/B/F 位设备，2 位与 3 位打包（奇数尾） | 有 | 有断言（`read_bits` 2/3 + tail，`melsec_e2e.rs:204-247`） | 覆盖 |
+| 写 D / M 经 REST | 有 | 有断言 | 覆盖 |
+| 错误码（out-of-range / unknown-command / short-write） | 有（裸 3E 帧） | 有断言（走 `plc-comm-slmp` 客户端） | 覆盖 |
+| **`word_order: high_low`** | 有 | `melsec_high_low_word_order_reverses_32bit_values`（T5.12 本轮补，读写双向 + 裸字） | 覆盖 |
+| 运行时建点 / 删除清零且邻位存活 | 有 | `rebuild` 换投影**已在 Modbus / OPC UA / IEC104 三面 e2e 验证**（`modbus_e2e.rs:282`、`opcua_e2e.rs:315`、`iec104_e2e.rs:482`，后者还断言旧 IOA 不残留）；**MELSEC 本面无** | 部分（机制已证，缺本面 e2e） |
+| **畸形 / 半帧不影响已建立客户端** | 有 | 无断言 | 部分 |
+| **重复映射拒绝启动** | 有 | **配置层 + 协议层都已测**：`m1.rs:205`（驱动间重叠）、`melsec/server.rs:656` `mappings_validator_catches_overlap_and_misplacement`（D/W 重叠 + 位/词错配）。缺本面 e2e | 覆盖（补 e2e → T6.14） |
+
+## 11. Omron FINS
+
+v1 证据：`integration_fins.rs`。v2 证据：`fins_e2e.rs`。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| UDP 读 DM/HR/WR/AR 字 + CIO/WR/HR/AR 位 | 有 | `fins_udp_and_tcp_words_bits_and_writeback` | 覆盖 |
+| TCP node-address 握手（client/server node、auto 0xFE） | 有 | 有断言（`fins_e2e.rs:238-250`） | 覆盖 |
+| 0101 / 0102 / 0104 + per-item area code | 有 | 有断言 | 覆盖 |
+| 32 位裸字 | 有 | 有断言 | 覆盖 |
+| 写 DM / CIO bit 经 REST | 有 | 有断言 | 覆盖 |
+| W342 错误码 | 有 | 有断言 | 覆盖 |
+| 两位写被拒则无部分更新 | 有 | 有断言 | 覆盖 |
+| 畸形帧回错误且连接可用 / UDP 坏数据报隔离 | 有 | 有断言 | 覆盖 |
+| `word_order: high_low` | 有 | `fins_high_low_word_order_reverses_32bit_values`（T5.12） | 覆盖 |
+| 运行时建点 / 删除 | 有 | 同 MELSEC：`rebuild` 机制已在 Modbus/OPC UA/104 三面 e2e 证明，**FINS 本面无** | 部分（缺本面 e2e） |
+
+FINS 是与 v1 对齐度最高的一个面。
+
+## 12. DLMS/COSEM
+
+v1 证据：`integration_dlms.rs`。v2 证据：`dlms_e2e.rs`（dlms-cosem-kit）。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| LN 关联 / 释放 / 重连 | 有 | `plain_association_services_and_writeback` | 覆盖 |
+| GET attr1 / attr2 | 有 | 有断言 | 覆盖 |
+| register `read_scaled`（值 + scaler + unit） | 有 | 有断言 | 覆盖 |
+| with-list（好对象 + 未知对象） | 有 | 有断言 | 覆盖 |
+| 类未定义属性 → ObjectUndefined | 有 | 有断言 | 覆盖 |
+| SET 写回经 REST | 有 | 有断言 | 覆盖 |
+| 类型不匹配 / 只读拒绝 | 有 | 有断言 | 覆盖 |
+| **ACTION（已知与未知对象）** | 有 | 有断言（`ClientError::ActionFailed(ObjectUndefined)`） | 覆盖 |
+| **selective-access 拒绝** | 有 | 有断言（`store.rs:137-140` 显式拒绝，测试有） | 覆盖 |
+| 3 KiB VisibleString：general block transfer + 服务级 DataBlockG | 有 | 有断言（双路径） | 覆盖 |
+| 畸形 wrapper 版本 / 错误逻辑 SAP 只关该连接 | 有 | 有断言 | 覆盖 |
+| idle timeout / 两并发客户端 / `max_connections=1` | 有 | 有断言 | 覆盖 |
+| LOW 密码接受 / 错密码拒绝 | 有 | `low_level_password_authentication` | 覆盖 |
+| HLS-GMAC + AES-GCM suite0 的读/SET/block transfer | 有 | `hls_gmac_aes_gcm_association` | 覆盖 |
+| ramp 点在两次读之间变化 | 有 | 有断言 | 覆盖 |
+| REST 建点出现（typed zero）/ 写可见 | 有 | 有断言 | 覆盖 |
+| **AARQ 之前发 GET/SET 的拒绝** | 有（v1 断言 `operation-not-possible`） | v2 未见显式 association 状态门控，行为由 `dlms-cosem-kit` 内部状态机决定，亦无断言 | **缺口**（库层行为需实测）→ T6.14 |
+| **删除点返回 typed zero 且永不 serve 旧值** | 有 | 建点侧有断言，删除侧无 | 部分 → T6.14 |
+
+## 13. OPC UA
+
+v1 证据：`integration_e2e.rs`（地址空间 + subscription）、`integration_security.rs`（安全矩阵）。
+v2 证据：`opcua_e2e.rs`、`cross_protocol.rs`。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| browse `Objects/Points`、多读 | 有 | `opcua_browses_reads_writes_and_projects_quality`（Device→Object/Variable） | 覆盖 |
+| 写经其他协议可见 | 有 | 有断言 + `cross_protocol.rs` | 覆盖 |
+| 只写保护（写只读节点被拒） | 有 | `opcua_rejects_write_to_read_only_node` | 覆盖 |
+| DataType / AccessLevel / EU / EURange | 有 | 有断言 | 覆盖 |
+| quality + 双时标（source/server） | 有 | 有断言 | 覆盖 |
+| 稳定字符串 NodeId | 有 | 有断言 | 覆盖 |
+| rebuild 后旧会话失效 | 无 | `opcua_rebuild_uses_new_model_version_and_invalidates_old_session` | 覆盖（v2 独有） |
+| **subscription + monitored item 推送** | 有（v1 实测 counter ≥1） | v2 不写订阅代码也不需要：每个变量都 `add_read_callback`（`driver_opcua.rs:375`），而 async-opcua 0.19 的 `SimpleNodeManagerImpl::create_value_monitored_items`（`node_manager/memory/simple.rs:187`）在存在 read callback 时**把它装成 sampler** 周期拉取并做变化通知。即能力**很可能已具备**，但 v2 **零测试**，未证实 | 部分 → T6.11a（补测） |
+| **security_policies（Basic256 / Basic256Sha256 + SignAndEncrypt）** | 有（v1 端点矩阵由配置派生） | 端点硬编码 `SecurityPolicy::None` + `MessageSecurityMode::None`（`driver_opcua.rs:139-141`）；schema 无对应字段 | **缺口** → T6.11 |
+| **certificate / private key 加载** | 有 | 仅 `create_sample_keypair(true)`（自签样例），无配置路径 | **缺口** → T6.11 |
+| **user/token：`anonymous:false` + 用户名密码 + 错密码拒绝** | 有 | 只有 `ANONYMOUS_USER_TOKEN_ID`；schema 无 `users`/`password` | **缺口** → T6.11 |
+
+OPC UA 的**真缺口是安全面**：真实采集端（含 rs-iot 的 opcua 插件）在生产环境普遍要求带加密与
+账号的端点。security policy / 证书 / 用户密码三条是实现本身没有（配置项都没有），不是补测能解决的。
+subscription 一条按上面分析降级为测试债：先写一个 e2e 证实它能用，如果确实不通再升级为缺口。
+
+## 14. REST / SSE（v2 产品面）
+
+v1 证据：`integration_rest.rs`、`integration_web.rs`。v2 证据：`rest_e2e.rs`、`config_api.rs`。
+
+| 能力点 | v1 | v2 | 状态 |
+|---|---|---|---|
+| values 快照读 | 有 | `rest_exposes_features_model_devices_values_and_health` | 覆盖 |
+| 写 + 模型校验 | 有 | `rest_write_uses_model_validation_and_sse_is_live` | 覆盖 |
+| SSE 值流实时 | 有 | 有断言 | 覆盖 |
+| health / readyz | 部分 | 有断言，且 readyz 反映 enabled driver 全 Running | 覆盖 |
+| features 报告**实际编入** | 无 | 有断言（编译期裁剪，不硬编码全集） | 覆盖（v2 独有） |
+| `/api/v1/drivers/{id}` PUT live/restart-required | 无 | `config_api.rs` | 覆盖（v2 独有） |
+| `/api/v1/config/reload` 事务式 + 失败保旧 | 无 | 有断言（旧模型/旧驱动/旧快照全保） | 覆盖（v2 独有） |
+| `/api/v1/config/status` + `/api/v1/events/stream` | 无 | 有断言 | 覆盖（v2 独有） |
+| **`GET /metrics`** | v1 有 Prometheus 风格指标 | 未实现（`simulation.rs:76` 注释称留作 future face） | **缺口** → T6.2 |
+| **`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start\|stop\|reload`** | v1 有运行期实例管理 | 未实现；且 manager 层 `enabled:false` **不是**单实例停止（D65） | **缺口** → T6.2 |
+| **`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`** | 有 | 未实现 | **缺口** → T6.2 |
+| **内嵌 Web dashboard HTML** | 有 | 不做（见 §15.2） | 不适用 |
+| **日志流实时 tail + 历史回放** | 有 | 不做（v2 日志走 stdout/stderr；SSE 只发值与事件） | 不适用（D62：`rest.enable_web` 保留字段、不读取） |
+| per-point `interval_ms` 多档刷新 | 有（`integration_intervals.rs`） | v2 有 `step.hold_s` 与 per-source `interval_s`（`source.rs:348-372`），形态不同、语义等价；SSE `?interval_ms=` 查询参数无 | 部分 |
+
+## 15. v2 超出 v1 的能力（无 v1 对照物）
+
+这些不是"协议覆盖度"，而是 v2 产品定义里的**软件功能**。列在这里是为了避免下一轮把
+v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存在。
+
+### 15.1 模型与因果
+
+- **设备对象模型**：Plant → Device → Variable，带 `kind`/`access`/`owner`/`group`/单位与
+  EU 范围；v1 是一张扁平点表（`points-*.yaml`），无设备语义。
+- **每设备独立 Lua VM**（mlua）实现点位的设备内因果：脚本可读同设备其他点、可被写入触发、
+  带沙箱限额与 degraded 隔离（一台设备脚本出错不影响其他设备，见 `degraded.rs`），
+  支持热加载并保留状态、坏脚本回滚（`deterministic_tank.rs::hot_reload_preserves_state_...`）。
+  v1 完全没有脚本层因果。
+- **单线程确定性 tick + seed 派生**：`simulation: {tick_ms, clock: virtual, epoch_ms}` + seed
+  可复现首拍值（`differential.rs::source_values_match_v1_first_tick` 钉死）。v1 是真时钟多线程，
+  结果不可复现。
+- **统一 WriteSource + ack**：任何来源（客户端 / Lua / REST / 另一协议）的写走同一条路径，
+  返回 accept/reject；v1 各协议各写各的存储。
+- **quality 显式建模**（Good/Uncertain/Bad + QDS 投影 + 双时标），并在无质量字段的协议面上
+  按 episode 一次性告警（D63，`quality_projection.rs`）。v1 无 quality 概念。
+
+### 15.2 运行期形态
+
+- **feature 编译期裁剪**：`--no-default-features --features rest` 的 minimal 档不含 Lua/协议栈，
+  且配置含 `script` 时**明确拒绝**而不是忽略；三/四档矩阵入闸（`feature_gates.rs` 6 例 +
+  `just feature-matrix` 含 full 档 `--lib`）。v1 是单体二进制，全协议恒编译。
+- **命名 driver 实例 + 各自地址空间**：同一协议可开多个面（如两路 Modbus、TCP+RTU 双面），
+  每实例一套映射；v1 一协议一面、全局单地址空间。
+- **DriverManager 动态生命周期**：start/stop/reload/status、单实例失败不拖垮其他面、
+  失败启动回滚、禁用 live 生效（`driver_manager.rs` 6 例）。v1 只能改文件重启。
+- **动态配置 API**：`PUT /api/v1/drivers/{id}` 返回 ApplyMode（live / restart-required）、
+  `POST /api/v1/config/reload` 先全量校验后提交、失败保留旧模型+旧驱动+旧快照、
+  `GET /api/v1/config/status` + `/api/v1/events/stream` 报告 applied/rejected。
+- **模型版本单调递增 + 投影 rebuild**：改模型后每个驱动 `rebuild` 到新 model_version，
+  旧 OPC UA 会话失效、旧地址映射不残留（104/S7/Modbus 各有断言）。
+- **`rest.enable_web`** 是保留字段（当前实现不读取、无效果，D62）。v1 的内嵌 dashboard 与
+  日志 tail **不在 v2 范围**：v2 的可观测性走 REST/SSE + 结构化 stdout，Web 大屏归 hmi 侧，
+  不在仿真器里做 UI。
+
+### 15.3 工具链
+
+- `simulator check`（schema + 语义 + Lua 语法，拒绝非法配置，`cli_check.rs` 3 例）
+- `simulator run`（多协议同进程 smoke，动态端口 + 启动日志打印实际地址 + 优雅停止，
+  `run_smoke.rs` 现已覆盖全部 12 个面）
+- `simulator migrate`（v1 `config-*.yaml` + `points-*.yaml` → v2 plant.yaml，逐映射保真 +
+  opt-in 段转 driver options，`migration.rs` 2 例）
+- `simulator new-device`（从 8 类设备类型模板复制，自动分配 unit / CA，`examples.rs`）
+- **JSON-Schema 校验**（`schema/plant.schema.yaml`，`additionalProperties: false`）+ 类型库
+  `types/*/type.yaml + default.lua`
+- **每协议独立集成测试 + `[[test]] required-features`**（D53），保证 minimal 档测试也能编过。
+
+## 16. 缺口 → backlog 映射（含优先级重排）
+
+按新定位重排：**协议正确性缺口 > 测试债 > 产品面补齐**。
+
+| backlog | 内容 | 本表来源 | 优先级 |
+|---|---|---|---|
+| T6.3 | IEC104 发送侧 k 窗口节流 + t1/t2/t3 超时 + 空闲主动 TESTFR + 超时断开 | §5 | **P0** |
+| T6.15（新） | IEC104 **伪确认码对齐**：未识别 TI → `COT 44\|NEG`、unknown CA → `COT 46\|NEG`（现在一律 `7\|NEG`，`server.rs:507`）；顺带补 strict-GI 三例拒绝断言 | §5 | **P0** |
+| T6.11（新） | OPC UA 安全面：`security_policies`（Basic256Sha256 + SignAndEncrypt）+ 证书/私钥加载 + `users`（用户名密码、`anonymous: false`、错密码拒绝）+ 加密会话读写 e2e。**先满足 D42 依赖审查**（async-opcua 已带 crypto，预计无新依赖） | §13 | **P0** |
+| T6.11a（新） | OPC UA subscription + monitored item e2e：先证实 §13 的分析（read callback 被装成 sampler）是否成立；通则补断言并记为覆盖，不通则升级为缺口并按 T6.11 同批修 | §13 | P1 |
+| T6.4 | IEC104 非数值类型（String/Bytes/Timestamp）+ SQ 打包 | §5 | P1 |
+| T6.12（新） | S7 测试债补齐（e2e 层）：u8/i8、clock 往返、length 语义、multi-item write、max_connections、idle_timeout_s、两并发/流水线、畸形与半 TPKT；**并裁决 T/C 区映射与跨 PDU 26 项分片是否做**（这两条是实现缺口） | §8 | P1 |
+| T6.13（新） | EIP 测试债补齐：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧启动拒绝（校验单测已在 `eip/image.rs:446`） | §9 | P1 |
+| T6.2 | REST `/metrics` + 单实例生命周期端点 + devices 端点（需新 manager 方法，不复用 `apply_driver_cfg`） | §14 | P2 |
+| T6.14（新） | 帧层/边界补测小项合集：Modbus 半帧+流水线+qty=0、RTU 8E1 流量、101 未知 FC、MELSEC 畸形帧与重复映射、EIP 重复 tag 拒绝、DLMS 删除 typed-zero、PMU SOC/STAT、per-point interval 多档、IEC104 strict-GI 三例拒绝断言 | §3,4,6,7,9,10,12,14 | P2 |
+| T6.9 | M5 协议面完整可跑示例 | — | P3 |
+| ~~T6.1~~ | ~~v1/v2 双进程响应差分~~ | §0 | **作废（D67）** |

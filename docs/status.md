@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done** + 收口补漏（T5.12/T5.13 + T6.7/T6.8 提前做）完成 |
-| 当前 task | T5.12、T5.13、T6.5、T6.6、T6.7、T6.8、T6.10 均已完成 |
-| 下一个动作 | 无（M5 及收口补漏已关闭）；剩余项见 `implementation-plan.md` §9（T6.1–T6.4、T6.9） |
+| 当前 milestone | **M1–M5 done** + 收口补漏（T5.12/T5.13、T6.5–T6.10）完成；M6 未开工 |
+| 当前 task | 无进行中项。已交付 `docs/coverage-matrix.md`（v1↔v2 协议能力覆盖度对照，D68 口径）并据此重排 M6 backlog |
+| 下一个动作 | M6 起手做 P0 三条：**T6.3**（IEC104 k 节流 + t1/t2/t3 + 主动 TESTFR）、**T6.15**（IEC104 伪确认码 `44/46`，现一律 `7|NEG`）、**T6.11**（OPC UA 安全面：策略/证书/账号）。全量见 `implementation-plan.md` §9 |
 | 阻塞 | 无 |
 | 最近代码提交 | M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration/differential、`6a8afb2` type library；final gate commit 见 HEAD |
-| 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0）：workspace 141 例；七协议 e2e + RTU + migration/differential/examples + full smoke + feature matrix |
+| 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0 / 59 项 ok）；`cargo test -j 2 --workspace` 在 HEAD `21e58df` 复跑 **149 passed / 0 failed**（2026-12-16 实测，含七协议 e2e + RTU pty + migration/differential/examples + full smoke + feature matrix）；full 档 `--lib` 162 passed |
 
 ## 2. 里程碑
 
@@ -157,9 +157,10 @@
 
 ### 2026-12-16 审查结论（计划 vs 代码，逐条读断言核对）
 
-- **T5.9 的「v1/v2 双跑响应差分」未实现**，正式记为偏差 D64，转 T6.1。当前差分是
-  「按 v1 源码语义钉死首拍值 + 投影逐点比对」，**线格式级差异未覆盖**（如 v1 Modbus
-  由独立线程刷存储、比 REST 滞后一个 `update_ms`）。
+- **T5.9 的「v1/v2 双跑响应差分」未实现**（D64），原拟转 T6.1；现依 D66/D67 **作废**：
+  对齐尺度改为「协议面覆盖度 + 规范正确性」，裁判是标准第三方客户端，v1 只是覆盖度基线。
+  v1 Modbus 由独立线程刷存储、比 REST 滞后一个 `update_ms` 属其**实现副作用**，不进基线；
+  v2 单线程共享同一份 truth 快照因此不存在该滞后。覆盖度问题由 `docs/coverage-matrix.md` 回答。
 - **MELSEC/FINS `word_order: high_low` 零测试** → T5.12（本轮已补，含读写两侧线序断言）。
 - **D37 在无质量协议上未落地**（degraded 的 Bad 值静默返回）→ T5.13（本轮已补，形态见 D63：值不变，按 episode 告警一次）。
 - 覆盖不足项随后已清（2026-12-16 同日第二轮）：S7 PE/PA（T6.5）、PMU 单位字（T6.6）、
@@ -169,8 +170,11 @@
   `POST /api/v1/devices/{id}/reload` 均未实现；`architecture.md` §7.3 已拆成
   「已实现 / 尚未实现」两组，`rest.enable_web` 标注为保留字段（D62）→ T6.2。
 
-- M5 已收口。后续候选：IEC104 发送侧 k 窗口/t1/t2/t3、跨设备因果、历史数据、完整 61850/companion、
-  Web/云/多租户/认证——均**未**在 M5 实现，另行立项。
+- M5 已收口。**2026-12-16 覆盖度审查补充的缺口**（详见 `docs/coverage-matrix.md`）：
+  OPC UA 安全面（策略/证书/账号）与 subscription 零测试（§13 → T6.11/T6.11a）；
+  S7 的 T/C 区不可映射 + 跨 PDU 多 Item 未分片（§8）；DLMS 缺 AARQ 前请求路径（§12）；
+  EIP/MELSEC/DLMS 的「运行时增删点」在各自协议上无断言（通用 rebuild 机制存在）。
+  跨设备因果、历史数据、完整 61850/companion、Web 大屏、云、多租户、认证体系仍未立项。
 - `PmuSim` 第三方互操作未跑（不在工作区，`SIM_PMUSIM_DIR` 未设置）；PMU 自构帧 e2e 已实跑。
 - RTU 未做：主站（只做从站）、Modbus ASCII、广播地址 0、串口热插拔自动重连（打不开即 `Failed`，靠 restart 恢复）。
 - RTU 的 3.5 字符间隔计时在 pty 上不可验证，改用定长探测 + 读超时（D58）；真机粘帧风险待物理环回验证。

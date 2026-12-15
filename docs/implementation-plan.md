@@ -377,9 +377,11 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - 差分（**部分完成，见 D64**）：常量/step/sine/ramp/expr 的首拍值按 v1 `src/model.rs` 源码语义钉死比对，
   映射投影逐点比对；差异白名单见 `tests/differential.rs`（`update_ms→tick_ms`、random 的
   v1 thread_rng vs v2 种子流、104 timing、OPC UA URL/auth、101 dormant）。
-  **未做**：计划要求的「同场景 v1/v2 双进程响应差分」。v1 是 bin-only crate（无 lib target），
-  双跑要跨仓库起进程比线格式；因此**线格式级差异目前没有被覆盖**（例如 v1 Modbus 由独立线程
-  刷存储、比 REST 滞后一个 `update_ms`）。该项转为 T6.1。
+  **未做**：计划原先要求的「同场景 v1/v2 双进程响应差分」。因此线格式级差异没有被覆盖（例如
+  v1 Modbus 由独立线程刷存储、比 REST 滞后一个 `update_ms`）——但依 D66 这类差异是 v1 的
+  **实现副作用**而非正确性要求，v2 单线程共享同一份 truth 快照因此不存在该滞后，属设计优势。
+  该项原拟转 T6.1，现依 D66/D67 **作废（不是欠账）**，改由 `docs/coverage-matrix.md` 回答
+  「v2 是否覆盖 v1」，并明确不声称字节等价。
 - 门禁：`cargo test -j 2 -p simulator --test migration --test differential` 6 例通过。
 
 ### T5.10 Device type library + examples + docs
@@ -530,18 +532,56 @@ M5 gate 后做了「计划 vs 代码」逐项审查（读断言，不看状态�
 - 协议规范细节冲突：优先按 v1 已验证行为 + 第三方客户端实测；在 `decisions.md` 记录取舍。
 - 性能不达标但功能正确：先记录基准，不在 M1–M5 内做非必要优化；除非阻塞测试稳定性。
 
-## 9. M6 Backlog（已确认不在 M5 范围，按优先级）
+## 9. M6 Backlog（2026-12-16 依 `docs/coverage-matrix.md` 重排）
 
-| 项 | 内容 | 依据 |
+**排序依据变更**：原表按「发现顺序」列，现按 D66 的定位重排——
+**协议正确性缺口 > 测试债（实现已在，补测即可）> 产品面补齐 > 示例**。
+每条右侧「来源」指向 `coverage-matrix.md` 的章节，缺口性质（实现无 / 测试无）已在表内标注。
+
+### 9.1 P0 — 协议正确性缺口（实现本身没有，影响真实采集端）
+
+| 项 | 内容 | 来源 |
 |---|---|---|
-| T6.1 | v1/v2 **双进程响应差分**：同场景起 v1 与 v2 比对线格式响应，白名单显式化 | D64（T5.9 偏差） |
-| T6.2 | REST 补齐 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`。注意 manager 层的 `enabled: false` **不是**单实例停止（`apply_model` 会整套重绑，见 §7.2），实现单实例端点需要新的 manager 方法，不能复用 `apply_driver_cfg` | D62、`architecture.md` §7.3 |
-| T6.3 | IEC104 发送侧 k 窗口节流 + t1/t2/t3 超时 + 主动 TESTFR | `docs/status.md` §6 |
-| T6.4 | IEC104 非数值类型（String/Bytes/Timestamp）映射；SQ 打包 | `docs/status.md` §6 |
-| ~~T6.5~~ | **done（2026-12-16）**：S7 e2e 覆盖 PE/PA 读 + 写回统一路径 | 本轮实施 |
-| ~~T6.6~~ | **done（2026-12-16）**：PMU e2e 断言 PHUNIT/ANUNIT/DIGUNIT/FNOM 字节偏移与值 | 本轮实施 |
-| ~~T6.7~~ | **done（2026-12-16）**：`feature-matrix` 增加 full 档 `cargo test --lib`，并反向验证有效性 | §7.2 |
-| ~~T6.8~~ | **done（2026-12-16）**：驱动层单实例 stop 隔离 + manager 禁用/停机状态上报；顺带修 `stop()` 谎报 running | §7.2 |
+| T6.3 | **IEC104 链路监督**：发送侧 k 窗口节流（`k` 已可配但 `push_changes` 形参是 `_k`、`SeqState::in_flight` 未被 server 使用）+ t1/t2/t3 三个计时器 + 空闲主动 TESTFR + 超时断开 | §5 |
+| T6.15 | **IEC104 伪确认码对齐**：未识别 TI 应回 `COT 44\|NEG`、unknown CA 应回 `COT 46\|NEG`（v1 `iec104/server.rs:754,764` 即如此并有断言），v2 现在一律回 `COT 7\|NEG`（`server.rs:507`，`asdu.rs` 只有 45/47 且仅 clock-sync 路径用）。master 靠 NEG 位仍能判失败，但 cause 不是标准伪码 → 属规范正确性缺口，不是测试债。顺带补 strict-GI 三例拒绝断言（`check_gi`/`GiVerdict` 已实现，零测试） | §5 |
+| T6.11 | **OPC UA 安全面**：`security_policies`（Basic256Sha256 + SignAndEncrypt）+ 证书/私钥加载配置路径 + `users`（用户名密码、`anonymous: false`、错密码拒绝）+ 加密会话读写 e2e。当前端点硬编码 `SecurityPolicy::None`（`driver_opcua.rs:139`），schema 无对应字段。按 D42 先做依赖审查（async-opcua 已带 crypto，预计不新增依赖） | §13 |
+
+理由：v2 可无限堆积在途 I 帧、链路静默也不断开——对接带监督窗口的生产 master 会暴露；
+OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试"能关掉的。
+
+### 9.2 P1 — 实现已在、测试债（补测不动实现，收益直接）
+
+| 项 | 内容 | 来源 |
+|---|---|---|
+| T6.11a | OPC UA **subscription + monitored item** e2e：`SimpleNodeManagerImpl::create_value_monitored_items`（async-opcua 0.19 `node_manager/memory/simple.rs:187`）在节点存在 read callback 时把它装成 sampler，v2 每个变量都 `add_read_callback`，故能力很可能已具备但未证实。先用一个 e2e 判定，通则记覆盖，不通升级为缺口 | §13 |
+| T6.4 | IEC104 非数值类型映射（String/Bytes/Timestamp → 对应 TI；现在 `value_as_f64` 折叠成 0.0）+ SQ 打包 | §5 |
+| T6.12 | **S7 测试债（e2e 层）**：u8/i8（`S7Type:67-68` 已有变体）、clock 往返、WORD/INT/DWORD/REAL length 语义、multi-item write、`max_connections`、`idle_timeout_s`（`s7/server.rs:29-30,86-87,116-117,166-167` 已全接线）、两并发/流水线、畸形与半 TPKT。**注**：重叠映射拒绝**已有单测**（`m1.rs:205,250` + `s7/config.rs:268,296`），不在本条。附带**裁决** T/C 区（`S7Area` 只有 Db/Mk/Pe/Pa，`config.rs:31-38` → 实现缺口）与跨 PDU 26 项分片是否做 | §8 |
+| T6.13 | **EIP 测试债**：11 种 CIP 类型读写（`EipTagType` 全映射已在 `eip/config.rs:70-82`）、run/idle header、运行时新建点出现在 tag + input assembly、删除点清零；重复 tag 拒绝**已有单测**（`eip/image.rs:446`），本条只补 e2e 侧启动拒绝 | §9 |
+
+### 9.3 P2 — 产品面补齐与小项合集
+
+| 项 | 内容 | 来源 |
+|---|---|---|
+| T6.2 | REST 补齐 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start\|stop\|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`。单实例端点需要**新的 manager 方法**，不能复用 `apply_driver_cfg`（会整套重绑，D65） | §14、D62 |
+| T6.14 | 帧层/边界补测合集：Modbus 半帧重组 + 流水线双响应 + qty=0 两个 rmodbus 偏离锁定；RTU **8E1 实际流量**（参数校验已有，e2e 只跑 8N1）；IEC101 未知 FC → FC=15（`session.rs:308` 已实现）与同 IOA 不同 TI 不重复发送；MELSEC/FINS 畸形半帧隔离与运行时增删点的本面 e2e（重叠/错配校验已有单测：`melsec/server.rs:656`、`fins/server.rs:838`）；DLMS 删除点返回 typed zero；PMU SOC/FRACSEC 递增 + STAT=0 断言；per-point `interval_ms` 多档刷新对齐 v1 `integration_intervals.rs` 语义 | §3,4,6,7,9,10,12,14 |
+
+### 9.4 P3 — 交付物打磨
+
+| 项 | 内容 | 来源 |
+|---|---|---|
 | T6.9 | M5 协议面的完整可跑示例（现仅 1 份 M3/M4 示例） | 本轮审查 |
-| ~~T6.10~~ | **done（2026-12-16）**：`omron-fins`/`plc-comm-slmp`/`snap7-client` 移入 dev-dependencies（三者本就 test-only）；`melsec`/`fins` feature 改为空 feature；`unused dependency` warning 清零 | 本轮实施 |
-| — | 跨设备因果、历史数据、完整 61850/companion、Web/云/多租户/认证：**仍未立项** | §0 范围锁定 |
+
+### 9.5 已完成 / 已作废
+
+| 项 | 状态 | 依据 |
+|---|---|---|
+| ~~T6.1~~ | **作废**：v1/v2 双进程响应差分。改由 `docs/coverage-matrix.md` 回答「v2 是否覆盖 v1」，不声称字节等价 | D66、D67 |
+| ~~T6.5~~ | done（2026-12-16）：S7 e2e 覆盖 PE/PA 读 + 写回统一路径 | 本轮实施 |
+| ~~T6.6~~ | done（2026-12-16）：PMU e2e 断言 PHUNIT/ANUNIT/DIGUNIT/FNOM 字节偏移与值 | 本轮实施 |
+| ~~T6.7~~ | done（2026-12-16）：`feature-matrix` 增加 full 档 `cargo test --lib`，并反向验证有效性 | §7.2 |
+| ~~T6.8~~ | done（2026-12-16）：驱动层单实例 stop 隔离 + manager 禁用/停机状态上报；顺带修 `stop()` 谎报 running | §7.2 |
+| ~~T6.10~~ | done（2026-12-16）：`omron-fins`/`plc-comm-slmp`/`snap7-client` 移入 dev-dependencies；`melsec`/`fins` 改空 feature；unused dependency warning 清零 | 本轮实施 |
+| ~~T5.12~~ | done：MELSEC / FINS `word_order: high_low` 读写双向断言 | §7.1 |
+| ~~T5.13~~ | done：无质量协议面的 degraded 一次性告警（D63 形态） | §7.1 |
+| — | 跨设备因果、历史数据、完整 61850/companion、Web 大屏、云、多租户、认证体系：**仍未立项** | §0 范围锁定、§15.2 |
+
