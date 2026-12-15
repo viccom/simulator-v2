@@ -1,0 +1,44 @@
+description: 压力变送器（压力、传感器温度、高压告警、零点漂移）
+default_script: default.lua
+variables:
+  - id: pressure_mpa
+    type: f32
+    kind: measurement
+    access: R
+    owner: source
+    unit: "MPa"
+    range: [0, 1]
+    source:
+      sine: { amplitude: 0.05, period_s: 20, offset: 0.6 }
+    bindings:
+      modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: sensor_temp_c
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "C"
+    bindings:
+      modbus: { kind: holding_register, address: 2, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: drift
+    type: f32
+    kind: diagnostic
+    access: R
+    owner: script
+    bindings:
+      modbus: { kind: holding_register, address: 4, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: high_alarm
+    type: bool
+    kind: status
+    access: R
+    owner: script
+    bindings:
+      modbus: { kind: coil, address: 0 }
+      opcua: {}
+      iec104: {}

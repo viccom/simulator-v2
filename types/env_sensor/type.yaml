@@ -1,0 +1,59 @@
+description: 环境传感器（温度、湿度、气压、露点、舒适度）
+default_script: default.lua
+variables:
+  - id: temperature_c
+    type: f32
+    kind: measurement
+    access: R
+    owner: source
+    unit: "C"
+    range: [-40, 80]
+    source:
+      sine: { amplitude: 3, period_s: 120, offset: 22 }
+    bindings:
+      modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: humidity_pct
+    type: f32
+    kind: measurement
+    access: R
+    owner: source
+    unit: "%"
+    range: [0, 100]
+    source:
+      sine: { amplitude: 8, period_s: 90, offset: 55 }
+    bindings:
+      modbus: { kind: holding_register, address: 2, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: pressure_hpa
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "hPa"
+    range: [900, 1100]
+    bindings:
+      modbus: { kind: holding_register, address: 4, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: dew_point_c
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "C"
+    bindings:
+      modbus: { kind: holding_register, address: 6, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: comfort
+    type: bool
+    kind: status
+    access: R
+    owner: script
+    bindings:
+      modbus: { kind: coil, address: 0 }
+      opcua: {}
+      iec104: {}

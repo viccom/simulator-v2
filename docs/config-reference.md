@@ -1,0 +1,197 @@
+# simulator-v2 配置参考
+
+> 面向写 `plant.yaml`、设备类型模板和迁移脚本的人。Schema 是最终权威：
+> `schema/plant.schema.yaml`；本文解释字段意图与常见组合。
+
+## 1. 顶层结构
+
+```yaml
+version: 1
+plant: { id: demo, name: Demo }
+simulation: { tick_ms: 100, clock: real, seed: 1 }
+scripts_root: scripts
+types_root: types
+rest: { enabled: true, bind: "127.0.0.1:8080" }
+log: { level: info, format: text }
+device_types: { ... }
+devices: [ ... ]
+drivers: { ... }
+```
+
+- `version` 只支持 `1`（pre-release）。
+- `simulation.clock`：`real` 按墙钟推进；`virtual` 每个 tick 固定推进 `tick_ms`（确定性测试）。
+- `simulation.seed`：根种子；随机源按 FNV-1a 派生设备/变量流（D18）。
+- `scripts_root`/`types_root`：相对**配置文件所在目录**。
+- `rest.enabled: false` 关闭 REST；禁止用 `bind: "off"` 魔法（D26）。
+
+## 2. Device 与 Variable
+
+```yaml
+device_types:
+  water_meter:
+    description: 水表
+    default_script: water_meter.lua
+    variables:
+      - id: flow_m3h
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "m3/h"
+        range: [0, 10]
+        source: { sine: { amplitude: 1.5, period_s: 30, offset: 3 } }
+        bindings:
+          modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+          opcua: {}
+          iec104: {}
+
+devices:
+  - id: wm1
+    type: water_meter
+    bindings:
+      modbus: { unit_id: 1 }
+      iec104: { ca: 1, ioa_base: 1 }
+```
+
+- `type` 指向 `device_types` 的键；`device_types` 内联在 plant 中，`types/` 只是模板库（D29）。
+- 变量 `id` 在设备内唯一；`group` 只是可选分组，不引入 61850 层级。
+- `owner/access` 矩阵（D9）：
+  - `source` → `R`，必须写 `source`；
+  - `script` → `R`，不能写 `source`；
+  - `client` → `RW`，可写 `default`。
+- `kind`：`measurement/status/control/setpoint/configuration/diagnostic`。
+- `type`：`bool/i16/u16/i32/u32/i64/u64/f32/f64/string/bytes/timestamp`。
+- `interval_ms` 只对 `owner: source` 有意义；实际间隔向上取整到设备 tick。
+- 设备级 `tick_ms` 覆盖全局 tick；Lua `on_tick` 周期同设备 tick。
+
+### 2.1 绑定合并
+
+`bindings` 按 `device_type → device → variable` 深合并（D20）：对象递归、标量/数组替换、
+`null` 删除继承键。`unit_id` 只能出现在设备级 `bindings.modbus`（D22）。
+
+### 2.2 Modbus
+
+- 变量级支持 `kind`（`coil/discrete_input/holding_register/input_register`）、
+  `address`、`type`、`byte_order`、`scale/offset`。
+- 设备/类型级可用 `blocks: { holding_register: { base, size } }`；变量 `address` 相对
+  `base`，没有 block 时是绝对地址。
+- 32 位类型 `i32/u32/f32` 占两个寄存器；`byte_order: ab_cd|cd_ab|ba_dc|dc_ba`。
+- 地址冲突按 `(driver, unit, kind, address)` 拒绝。
+- Modbus 是协议族：`drivers.<id>.options.transport: tcp|rtu`（D56）；RTU 的 `bind` 是
+  串口路径，参数 `baud/data_bits/stop_bits/parity` 在 `options`。
+
+### 2.3 IEC104 / IEC101
+
+- 设备级：`bindings.iec104.ca`、`ioa_base`；变量级：`ioa`、`asdu_type`、`access`。
+- 缺省 CA=1，缺省 IOA 从 1 按声明顺序自动分配；`(ca, ioa)` 冲突拒绝。
+- 支持 TI：`m_sp_na_1(1)`、`m_dp_na_1(3)`、`m_st_na_1(5)`、`m_bo_na_1(7)`、
+  `m_me_na_1(9)`、`m_me_nb_1(11)`、`m_me_nc_1(13)`；缺省 bool→1，数值→13。
+- 101 用独立 `bindings.iec101` 地址空间（1 字节 CA、独立 IOA）；串口参数在驱动
+  `options`（`baud/data_bits/stop_bits/parity/link_addr`）。
+
+### 2.4 其他协议
+
+OPC UA 暴露所选设备的全部变量；PMU/S7/EIP/MELSEC/FINS/DLMS 的通道/映射表在
+`drivers.<id>.options`（`channels` / `mappings` / `tags` / `objects`），点引用统一为
+`device.variable`。详细键见 `docs/status.md` 的协议实现记录与各 driver 模块注释。
+
+## 3. 内置源
+
+`source` 必须且只能有 `constant/sine/random/ramp/step/expr` 之一。
+
+| 源 | 字段 |
+|---|---|
+| `constant` | `value` |
+| `sine` | `amplitude`、`period_s`、`offset`、可选 `phase` |
+| `random` | `min`、`max`、可选 `seed` |
+| `ramp` | `step`、`min`、`max`、可选 `initial` |
+| `step` | `values`、可选 `hold_s` |
+| `expr` | `expr` |
+
+`expr` 兼容 v1：可用 `t`、`iteration`、`pi`、`e`，以及
+`sin/cos/tan/sqrt/abs/ln/exp/floor/ceil/min/max/pow`。
+
+```yaml
+source: { expr: "50 + 50 * sin(t / 15)" }
+```
+
+点位之间的相关性不要塞进 expr；用 Lua。
+
+## 4. Lua
+
+每台设备一份脚本、一个 VM、一份独立 `ctx.state`（D2）。脚本只允许访问本设备变量。
+
+```lua
+function on_init(ctx) end
+function on_tick(ctx, dt)
+  local a = ctx:get("flow")
+  ctx:set("total", (ctx.state.total or 0) + a * dt)
+end
+function on_write(ctx, tag, value) return true end
+```
+
+- 可用 `ctx:get/set/param/now/set_quality`；禁止 `io/os/debug/package`。
+- `on_write` 返回 `true` 接受；`false/nil` 拒绝。
+- 连续失败达到 `fail_threshold`：设备 degraded，保持最后值并置 Bad，写拒绝；
+  reload/restart 恢复。
+- `params` 放实例差异（额定流量、面积等），不要复制修改脚本。
+
+## 5. 设备类型库
+
+`types/<type>/type.yaml` + `types/<type>/default.lua` 是模板，不是运行时加载源（D29）。
+模板中的 `type.yaml` 形状就是 `device_types.<type>` 的值。
+
+```bash
+simulator new-device plant.yaml --type water_meter --id wm1
+simulator new-device plant.yaml --type water_meter --id wm2 --copy-script
+```
+
+行为：
+
+- 若 `device_types` 还没有该类型：复制模板；默认把 `default.lua` 复制为
+  `scripts/<type>.lua`（共享脚本）并把 `default_script` 指向它。
+- `--copy-script`：复制为 `scripts/<id>.lua`，设备 `script` 指向它（可独立修改）。
+- 自动分配下一个空闲 Modbus `unit_id` 与 IEC104 `ca`（避免同类多设备地址冲突）。
+- 新设备**不会**自动加入驱动的显式 `devices` 列表；驱动用 `"*"` 或手工追加。
+- plant 会先写临时文件并完成 Model/Lua/Registry 校验，成功后才原子替换。
+- 注意：该命令用 `serde_yaml` 重写文件，YAML 注释不会保留；建议先提交/备份。
+
+内置类型：`water_meter`、`gas_meter`、`power_meter`、`env_sensor`、`pressure`、
+`pump`、`valve`、`tank`。
+
+## 6. 驱动实例
+
+```yaml
+drivers:
+  modbus_gw1:
+    protocol: modbus
+    bind: "0.0.0.0:1502"
+    devices: [wm1, wm2]        # 缺省 = 全部；可用 filter.types/groups
+    options: { max_connections: 50 }
+```
+
+- `enabled: false` 关闭实例；不要写 `bind: "off"`。
+- 同一设备在同一 `(protocol, transport)` 面最多属于一个实例（D23/D56）。
+- `GET /api/v1/features` 只报告实际编入的驱动；未编入的协议启用时报 Unsupported。
+- `POST /api/v1/config/reload` 重新读取当前配置文件；`PUT /api/v1/drivers/{id}` 只允许
+  live 兼容变更，`bind/protocol/options/transport` 变更返回 `restart-required`。
+
+## 7. v1 迁移
+
+```bash
+simulator migrate <v1-config.yaml> [v1-points.yaml] [--out plant.yaml]
+```
+
+省略 points 时读取 v1 config 的 `points_file`。规则见 D60：每个 point 一个 device；
+Modbus 地址/字节序、104/101 IOA、PMU 通道、`interval_ms`、`source.script.expr` 保留；
+无源点成为客户端可写；协议段缺省端口按 v1 补齐。random 源的值流不逐值一致
+（v1 thread_rng vs v2 种子流）。
+
+## 8. 校验
+
+```bash
+simulator check plant.yaml          # schema + 语义 + Lua dry-run + driver 校验
+simulator check plant.yaml --print-model
+just schema-check                   # 所有 examples 与 types 模板
+just gate-full                      # 全量门禁
+```

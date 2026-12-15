@@ -48,5 +48,6 @@ m5-e2e:
     cargo test -j 2 -p simulator --features modbus-rtu --test run_smoke
     cargo test -j 2 -p simulator --test migration
     cargo test -j 2 -p simulator --test differential
+    cargo test -j 2 -p simulator --test examples
 
 gate-full: gate m3-e2e m4-e2e m5-e2e feature-matrix

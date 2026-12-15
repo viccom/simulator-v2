@@ -385,6 +385,21 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - 测试：`simulator check` 所有示例；`new-device` 生成文件可加载。
 - 验收：`just schema-check` + `cargo test -j 2 -p simulator --test examples`。
 
+#### T5.10 完成记录（2026-12-15）
+
+- 类型库：`types/{water_meter,gas_meter,power_meter,env_sensor,pressure,pump,valve,tank}/`
+  各 `type.yaml` + `default.lua`；每类 3–6 个变量，脚本实现设备内因果（积分/派生量/告警/执行器跟随），
+  无跨设备访问。
+- CLI：`simulator new-device <plant.yaml> --type <type> --id <id> [--copy-script] [--types-root <dir>]`。
+  首次使用类型时把 `default.lua` 复制到 `scripts/<type>.lua`（共享）；`--copy-script` 复制到
+  `scripts/<id>.lua`；自动分配下一个 Modbus unit 与 IEC104 CA；plant 临时文件通过
+  Model/Lua/Registry 校验后才原子替换，失败回滚并删除新建脚本。
+- schema：`tools/check_schema.py` 现在同时校验 `examples/*.yaml` 与 8 份 `types/*/type.yaml`，
+  并检查每类 `default.lua` 存在。
+- 测试：`tests/examples.rs` 3 例（所有 example `simulator check`、8 类模板加载 + Lua dry-run、
+  new-device 两次添加 water_meter 并断言 unit=3/4、ca=3/4 与脚本复制）。
+- 文档：`docs/config-reference.md`（顶层/变量/source/Lua/类型库/驱动/迁移/校验）；README 同步。
+
 ### T5.11 Final gate
 
 - 动作：`just gate-full`；协议面 e2e（含 Modbus TCP + RTU）；差分；更新 status/verification；最终提交。

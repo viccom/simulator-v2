@@ -7,9 +7,9 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M4 done**；M5 in progress（T5.1–T5.9 done） |
-| 当前 task | M5 / T5.9 v1 migration + differential 已完成；下一个是 T5.10 类型库 |
-| 下一个动作 | M5 / T5.10 设备类型库 + `simulator new-device` |
+| 当前 milestone | **M1–M4 done**；M5 in progress（T5.1–T5.10 done） |
+| 当前 task | M5 / T5.10 类型库已完成；下一个是 T5.11 final gate |
+| 下一个动作 | M5 / T5.11 final gate（完整门禁 + 文档收口 + milestone 提交） |
 | 阻塞 | 无 |
 | 最近代码提交 | `2bf6777` feat: add M4 feature matrix driver lifecycle and IEC104、`58b9446` test: cover IEC104 projection rebuild、`f0157a4` fix: report every rejected config change on the event stream、`afee556` test: freeze the sample before comparing cross-protocol timestamps |
 | 门禁 | `just gate-full` 通过（2026-12-15，含 m5-e2e 与 serialport 归属断言）；测试 121（default：sim-core 29 / sim-lua 13 / simulator 79）/ 126（RTU 档：simulator 84） |
@@ -23,7 +23,7 @@
 | M2 sim-lua | done | VM/沙箱/ctx/热加载/physics/储罐 |
 | M3 Modbus + OPC UA + REST | done | Modbus 多 unit、OPC UA 地址空间、REST/SSE、跨协议 e2e |
 | M4 DriverManager + IEC104 | done | feature matrix、Manager/动态 config、IEC104 e2e |
-| M5 其余协议 + 迁移 | in_progress | T5.1–T5.9 done；T5.10 类型库、T5.11 final gate pending |
+| M5 其余协议 + 迁移 | in_progress | T5.1–T5.10 done；T5.11 final gate pending |
 
 ## 3. M1 任务
 
@@ -127,6 +127,7 @@
 |---|---|---|
 | T5.8 Modbus RTU | done | `crates/sim-core/src/transport.rs` + `crates/simulator/src/driver_rtu.rs`；`tests/modbus_rtu_e2e.rs` 2 例（pty 实跑）、`m1.rs` face 用例、`feature_gates.rs` rtu 两面、`run_smoke.rs` rtu 面 |
 | T5.9 v1 migration + differential | done | `migrate.rs` + `simulator migrate` CLI；`tests/migration.rs` 2 例、`tests/differential.rs` 4 例；真实 100 点 v1 fixture |
+| T5.10 设备类型库 + examples | done | `types/` 8 类模板；`new-device` CLI；`tests/examples.rs` 3 例；`docs/config-reference.md` |
 
 ### 2026-12-15 / M5 / T5.8 Modbus RTU
 
@@ -139,7 +140,7 @@
 
 ## 6. 已知未覆盖 / 下一步
 
-- M5 剩余：T5.10 设备类型库、T5.11 final gate。T5.1–T5.9 已落地。
+- M5 剩余：T5.11 final gate。T5.1–T5.10 已落地。
 - RTU 未做：主站（只做从站）、Modbus ASCII、广播地址 0、串口热插拔自动重连（打不开即 `Failed`，靠 restart 恢复）。
 - RTU 的 3.5 字符间隔计时在 pty 上不可验证，改用定长探测 + 读超时（D58）；真机粘帧风险待物理环回验证。
 - M4 动态 driver PUT 是进程内重建；磁盘配置仍以 `POST /config/reload` 为准，不回写 PUT 到源文件。

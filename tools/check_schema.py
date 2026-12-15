@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = ROOT / "schema" / "plant.schema.yaml"
 EXAMPLES = sorted((ROOT / "examples").glob("*.yaml"))
+TYPES = sorted((ROOT / "types").glob("*/type.yaml"))
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -106,6 +107,24 @@ def main() -> int:
             for error in errors:
                 print(f"{example.name}: {error.message}", file=sys.stderr)
             return 1
+
+    for type_path in TYPES:
+        type_def = load(type_path)
+        name = type_path.parent.name
+        wrapped = {
+            "version": 1,
+            "plant": {"id": f"type-{name}"},
+            "device_types": {name: type_def},
+            "devices": [{"id": "d1", "type": name}],
+        }
+        errors = sorted(validator.iter_errors(wrapped), key=lambda e: list(e.path))
+        if errors:
+            for error in errors:
+                print(f"{type_path}: {error.message}", file=sys.stderr)
+            return 1
+        if not (type_path.parent / "default.lua").is_file():
+            print(f"{type_path}: default.lua is missing", file=sys.stderr)
+            return 1
         type_hits = type_level_unit_ids(config)
         if type_hits:
             print(
@@ -120,7 +139,9 @@ def main() -> int:
         for failure in failures:
             print(f"schema-check: {failure}", file=sys.stderr)
         return 1
-    print(f"schema-check: ok ({len(EXAMPLES)} example(s))")
+    print(
+        f"schema-check: ok ({len(EXAMPLES)} example(s), {len(TYPES)} type template(s))"
+    )
     return 0
 
 

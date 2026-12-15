@@ -1,0 +1,59 @@
+description: 电表（电压、电流、功率、电能、功率因数）
+default_script: default.lua
+variables:
+  - id: voltage_v
+    type: f32
+    kind: measurement
+    access: R
+    owner: source
+    unit: "V"
+    range: [0, 300]
+    source:
+      sine: { amplitude: 5, period_s: 60, offset: 220 }
+    bindings:
+      modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: current_a
+    type: f32
+    kind: measurement
+    access: R
+    owner: source
+    unit: "A"
+    range: [0, 50]
+    source:
+      sine: { amplitude: 2, period_s: 30, offset: 10 }
+    bindings:
+      modbus: { kind: holding_register, address: 2, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: power_kw
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "kW"
+    range: [0, 20]
+    bindings:
+      modbus: { kind: holding_register, address: 4, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: energy_kwh
+    type: f64
+    kind: measurement
+    access: R
+    owner: script
+    unit: "kWh"
+    bindings:
+      opcua: {}
+      iec104: {}
+  - id: power_factor
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    range: [0, 1]
+    bindings:
+      modbus: { kind: holding_register, address: 6, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}

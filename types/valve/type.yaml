@@ -1,0 +1,46 @@
+description: 调节阀（开度命令、实际开度、流量、故障）
+default_script: default.lua
+variables:
+  - id: position_cmd
+    type: f32
+    kind: setpoint
+    access: RW
+    owner: client
+    unit: "%"
+    range: [0, 100]
+    default: 0
+    bindings:
+      modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: { access: read_write }
+  - id: position_pct
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "%"
+    range: [0, 100]
+    bindings:
+      modbus: { kind: holding_register, address: 2, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: flow_m3h
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "m3/h"
+    range: [0, 100]
+    bindings:
+      modbus: { kind: holding_register, address: 4, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: fault
+    type: bool
+    kind: status
+    access: R
+    owner: script
+    bindings:
+      modbus: { kind: coil, address: 0 }
+      opcua: {}
+      iec104: {}

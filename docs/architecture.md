@@ -211,7 +211,7 @@ DataValue {
 
 - 设备实例通过 `script` 指向 `scripts_root` 下的 `.lua` 文件；不写则用类型的 `default_script`。
 - 每台设备一个独立 Lua VM、独立 `ctx.state`；即使两台设备指向同一个脚本文件，状态也不共享。
-- 复制工作流（M1+ 计划命令）：`simulator new-device --type tank --id tank2 --copy-script` 会把类型脚本复制成 `scripts/tank2.lua`；改不改都能用。
+- 复制工作流：`simulator new-device plant.yaml --type tank --id tank2 --copy-script` 会把类型脚本复制成 `scripts/tank2.lua`；改不改都能用。
 - 同一脚本不改也能复用的关键是参数化：`ctx:param("rated_flow")`；实例差异放 `params`，不放代码。
 - 共享脚本被修改时，引用它的所有设备重载；复制脚本被修改时，只影响该设备。
 

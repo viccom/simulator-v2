@@ -514,3 +514,37 @@ CLI：
 `points_file` 自动定位点表；无 `--out` 时输出到 stdout。
 
 结论：pass。
+
+### 2026-12-15 / M5 / T5.10 设备类型库 + new-device
+
+类型库（8 类，每类 `type.yaml` + `default.lua`）：
+
+    water_meter / gas_meter / power_meter / env_sensor / pressure / pump / valve / tank
+
+schema 与模板同校验：
+
+    just schema-check
+    -> schema-check: ok (1 example(s), 8 type template(s))
+
+`tests/examples.rs`：
+
+    cargo test -j 2 -p simulator --test examples
+    -> every_example_passes_simulator_check ... ok
+    -> every_type_template_loads_and_dry_runs ... ok
+    -> new_device_copies_templates_and_allocates_unit_and_ca ... ok
+    -> test result: ok. 3 passed
+
+`new-device` 实测（临时副本，不修改仓库示例）：
+
+    simulator new-device plant.yaml --type water_meter --id wm1 --types-root <repo>/types
+    -> added device wm1 (type water_meter); unit=3 ca=3
+    simulator new-device plant.yaml --type water_meter --id wm2 --copy-script --types-root <repo>/types
+    -> added device wm2 (type water_meter); unit=4 ca=4
+    simulator check plant.yaml
+    -> ok: plant=demo types=2 devices=4 drivers=3 modbus_points=8 iec104_points=8
+
+生成脚本：`scripts/water_meter.lua`（共享）与 `scripts/wm2.lua`（设备私有）；
+plant 在写入前通过 Model/Lua dry-run/Registry 校验，失败会回滚并删除新建脚本。
+显式 `devices: [...]` 的驱动不会自动追加新设备（文档已说明；用 `"*"` 或手工追加）。
+
+结论：pass。

@@ -1,0 +1,45 @@
+description: 水表（流量、累计水量、压力、泄漏告警）
+default_script: default.lua
+variables:
+  - id: flow_m3h
+    type: f32
+    kind: measurement
+    access: R
+    owner: source
+    unit: "m3/h"
+    range: [0, 10]
+    source:
+      sine: { amplitude: 1.5, period_s: 30, offset: 3 }
+    bindings:
+      modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: total_m3
+    type: f64
+    kind: measurement
+    access: R
+    owner: script
+    unit: "m3"
+    bindings:
+      opcua: {}
+      iec104: {}
+  - id: pressure_mpa
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "MPa"
+    range: [0, 1]
+    bindings:
+      modbus: { kind: holding_register, address: 2, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: leak
+    type: bool
+    kind: status
+    access: R
+    owner: script
+    bindings:
+      modbus: { kind: coil, address: 0 }
+      opcua: {}
+      iec104: {}

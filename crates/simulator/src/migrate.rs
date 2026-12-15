@@ -26,15 +26,8 @@ fn bindings_from_point(point: &Mapping) -> Mapping {
     let kind = point.get(Value::from("kind")).and_then(Value::as_str);
     let address = point.get(Value::from("address")).and_then(Value::as_u64);
     if let (Some(kind), Some(address)) = (kind, address) {
-        let modbus_kind = match kind {
-            "coil" => "coil",
-            "discrete_input" => "discrete_input",
-            "input_register" => "input_register",
-            "holding_register" => "holding_register",
-            _ => kind,
-        };
         let mut mb = Mapping::new();
-        mb.insert(Value::from("kind"), Value::from(modbus_kind));
+        mb.insert(Value::from("kind"), Value::from(kind));
         mb.insert(Value::from("address"), Value::from(address));
         if let Some(order) = point.get(Value::from("byte_order")) {
             mb.insert(Value::from("byte_order"), order.clone());

@@ -1,0 +1,46 @@
+description: 燃气表（工况流量、累计气量、温度、阀门状态）
+default_script: default.lua
+variables:
+  - id: flow_m3h
+    type: f32
+    kind: measurement
+    access: R
+    owner: source
+    unit: "m3/h"
+    range: [0, 5]
+    source:
+      sine: { amplitude: 0.8, period_s: 40, offset: 1.2 }
+    bindings:
+      modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: total_m3
+    type: f64
+    kind: measurement
+    access: R
+    owner: script
+    unit: "m3"
+    bindings:
+      opcua: {}
+      iec104: {}
+  - id: temperature_c
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "C"
+    range: [-20, 60]
+    bindings:
+      modbus: { kind: holding_register, address: 2, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: valve_open
+    type: bool
+    kind: control
+    access: RW
+    owner: client
+    default: true
+    bindings:
+      modbus: { kind: coil, address: 0 }
+      opcua: {}
+      iec104: { access: read_write }

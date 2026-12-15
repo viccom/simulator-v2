@@ -1,0 +1,50 @@
+description: 储罐（进液、出液、液位、阀门命令）
+default_script: default.lua
+variables:
+  - id: inflow
+    type: f32
+    kind: measurement
+    access: R
+    owner: source
+    unit: "m3/h"
+    range: [0, 60]
+    source:
+      sine: { amplitude: 2, period_s: 60, offset: 30 }
+    bindings:
+      modbus: { kind: holding_register, address: 0, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: outflow
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "m3/h"
+    range: [0, 60]
+    bindings:
+      modbus: { kind: holding_register, address: 2, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: level
+    type: f32
+    kind: measurement
+    access: R
+    owner: script
+    unit: "m"
+    range: [0, 10]
+    bindings:
+      modbus: { kind: holding_register, address: 4, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: {}
+  - id: valve_cmd
+    type: f32
+    kind: control
+    access: RW
+    owner: client
+    unit: "%"
+    range: [0, 100]
+    default: 0
+    bindings:
+      modbus: { kind: holding_register, address: 6, type: f32, byte_order: ab_cd }
+      opcua: {}
+      iec104: { access: read_write }
