@@ -898,10 +898,11 @@ IDCODE 8 + FORMAT/PHNMR/ANNMR/DGNMR 8 + CHNAM 18×16 = 346 起）：
 - 101 未知 FC 属测试债：`session.rs:308` `_ => vec![self.fixed(FC_RESP_NOT_IMPL)]` 已实现，
   e2e 无该用例。
 - DLMS ACTION / selective-access 经核对**已覆盖**（此前疑似缺口不成立）：
-  `store.rs:137-140`（selective access 显式拒绝）、`store.rs:245`（ACTION → `ObjectUndefined`）、
+  `store.rs:145-147`（selective access 显式拒绝）、`store.rs:247-250`（ACTION → `ObjectUndefined`）、
   `dlms_e2e.rs:216-223` 有对应断言。
-- RTU 8E1：参数校验有（`schema` baud/data/stop/parity 域 + check 拒绝），但 `modbus_rtu_e2e.rs:96`
+- RTU 8E1：参数校验有（`schema` baud/data/stop/parity 域 + check 拒绝），但当时 `modbus_rtu_e2e`
   夹具固定 `parity: none`，**无偶校验实际流量**（v1 `integration_rtu.rs` 有第二阶段 8E1 复放）。
+  ——**T6.14 已补**（夹具参数化 + `modbus_rtu_serves_traffic_over_an_8e1_frame`），见下文该节。
 
 回归（本轮无代码改动，仅确认文档编辑未影响门禁）：
 
@@ -937,9 +938,9 @@ P0/P1/P2/P3 四档重排（T6.1 作废，新增 T6.11/T6.11a/T6.12/T6.13/T6.14�
   binding 级，消息 `coil/discrete_input ... must be bool`），但全仓**无一条断言这两条消息**
   → 维持 `部分`，归 T6.14（这条初稿方向对、措辞含糊，已写实）。
 - **DLMS selective-access / ACTION**：疑似缺口**不成立**，v2 已实现且已测
-  （`store.rs:137-140` / `:245` + `dlms_e2e.rs:216-223`）→ 判 `覆盖`。
+  （`store.rs:145-147` / `:247-250` + `dlms_e2e.rs:216-223`）→ 判 `覆盖`。
 - **运行时增删点**：`rebuild` 换投影机制本身**已在 Modbus / OPC UA / IEC104 三面 e2e 验证**
-  （`modbus_e2e.rs:282`、`opcua_e2e.rs:315`、`iec104_e2e.rs:482`，后者断言旧 IOA 不残留）；
+  （`modbus_e2e.rs:282`、`opcua_e2e.rs:315`、`iec104_e2e.rs:517`，后者断言旧 IOA 不残留）；
   M5 五个 PLC 面缺的是**本面** e2e，不是机制未证 → 措辞改为「机制已证，缺本面 e2e」。
 
 教训与 D68 同源：判断「有没有覆盖」必须同时读 **e2e 测试**与 **`src/**/config.rs`、
@@ -1453,10 +1454,10 @@ $ echo $?   -> 1        # 且 v2b.yaml 不存在（未写半成品）
 | 更正 | 实际断言位置 |
 |---|---|
 | §6 101 未知 FC → FC=15 | `iec101/session.rs:803-806`（M5 起，`376ffad`） |
-| §7 PMU STAT=0 | `pmu_e2e.rs:343`，对窗口内**每帧**断言 + `:360-368` 断言触发帧**恰好 1** |
+| §7 PMU STAT=0 | `pmu_e2e.rs:343`，对窗口内**每帧**断言 + `:360-370` 断言触发帧**恰好 1** |
 | §7 PMU SOC/FRACSEC 递增 | `pmu_e2e.rs:350-357`（25 fps → 严格 40 000 µs）与 `:427`（100 fps → 严格 10 000 µs） |
 | §7 PMU 帧间变化率 / fps 生效 | 同一处：间隔不是墙钟计时，而是从帧内 `SOC/FRACSEC` 算出的**逐帧等值**断言（`:415-420` 另有 600 ms 窗口帧数 ≥ 40） |
-| §10 MELSEC 畸形/半帧隔离 | `melsec_e2e.rs:256-272` |
+| §10 MELSEC 畸形/半帧隔离 | `melsec_e2e.rs:318-334`（T6.14 补 `free_port` 后位移，已核） |
 
 **修掉的文档/注释谎言（不是代码缺陷）**：`dlms/store.rs`、`dlms/config.rs` 的文件头仍写着 v1 的
 「曾见过类型则读 typed zero」，而 v2 的 store **没有**那份 `last_types` 缓存；`dlms/mod.rs` 里还残留

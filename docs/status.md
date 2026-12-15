@@ -160,7 +160,7 @@
   IEC101、PMU、MELSEC、FINS、DLMS 七面由「接近覆盖」升为**覆盖**。
 - **本表原判定有 5 条是错的**（能力早已断言，只是登记在单测里而非 e2e 文件）：
   101 未知 FC→FC=15（`session.rs:803-806`，M5 起）、PMU STAT=0 与 SOC/FRACSEC 严格增量
-  （`pmu_e2e.rs:343/350-357/427`）、MELSEC 畸形/半帧隔离（`melsec_e2e.rs:256-272`）。
+  （`pmu_e2e.rs:343/350-357/427`）、MELSEC 畸形/半帧隔离（`melsec_e2e.rs:318-334`）。
 - **两条真实破坏**（不是测试债）：① `migrate` 会产出 `check` 拒收的 plant（v1 允许同 IOA
   不同 TI，v2 键是 `(ca,ioa)`）→ 改为生成前失败并点名两点（**D82**），已确认无 v1 生产点表
   使用该形态；② `dlms/store.rs`、`dlms/config.rs` 文件头仍在描述 v1 的 typed-zero 类型记忆，

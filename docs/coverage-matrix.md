@@ -51,7 +51,7 @@
 | MELSEC MC | **覆盖（M6-B / T6.14 后）** | 无 |
 | Omron FINS | **覆盖（M6-B / T6.14 后）** | 无 |
 | DLMS/COSEM | **覆盖（M6-B / T6.14 后）** | 无（AARQ 前门控已实测断言；删点读 `Null` 与 v1 typed zero 的差异经 D83 裁决） |
-| OPC UA | **接近覆盖（M6-A 后）** | 安全策略/证书/用户账号已实现并有 e2e；subscription 已证实工作（T6.11/T6.11a） |
+| OPC UA | **覆盖（M6-A 后）** | 无（§13 逐行均为「覆盖」：地址空间、双时标、安全面、证书/账号、subscription 都有 e2e；companion / History / Events / Methods / PubSub 是 §0 非目标，不计入覆盖度） |
 | REST / SSE | **覆盖（M6-B / T6.2+T6.14 后）** | 缺资源侧指标（CPU/RSS/fd）、REST 鉴权（§2.2 非目标）、以及 v1 的 SSE `?interval_ms=` 周期查询参数（v2 固定 200 ms，已裁决不做，见 §14） |
 | Web 控制台 / 日志流 | **不适用** | v1 有内嵌 dashboard 与日志 tail；v2 有意不做（D62、§15.2） |
 
@@ -173,7 +173,7 @@ v1 证据：`integration_pmu.rs`、`integration_pmu_interop.rs`。v2 证据：`p
 | 占位地址 CFG 查询应答 | 有 | 有断言 | 覆盖 |
 | 管理+数据双管道 | 有 | 有断言（`status().bind` 报告两路地址） | 覆盖 |
 | **SOC/FRACSEC 递增** | 有 | **已有断言**（T6.14 核对时更正本表）：`pmu_e2e.rs:350-358` 取每帧 `SOC`(偏移 12) 与 `FRACSEC`(16)，断言 `soc > 0` 并把 `soc*1e6 + fracsec` 组装成微秒，对**每一帧**断言严格增量：初建 25 fps 面为 40 000 µs（`:355`），速率下载后回到 100 fps 面为 10 000 µs（`:427`）——两处都是等值断言，不是范围 | 覆盖 |
-| **STAT=0 明确断言** | 有 | **已有断言**（T6.14 核对时更正本表）：`pmu_e2e.rs:343` 对采集窗口内**每一帧**断言 `u16_at(f, 20) == 0`（STAT clean），随后 `:360-368` 在触发后的另一批帧里统计带 `0x0800` 的帧数并断言**恰好 1**（one-shot 语义：不清零就会一直带位） | 覆盖 |
+| **STAT=0 明确断言** | 有 | **已有断言**（T6.14 核对时更正本表）：`pmu_e2e.rs:343` 对采集窗口内**每一帧**断言 `u16_at(f, 20) == 0`（STAT clean），随后 `:360-370` 在触发后的另一批帧里统计带 `0x0800` 的帧数并断言**恰好 1**（one-shot 语义：不清零就会一直带位） | 覆盖 |
 | 帧间变化率 / fps 生效（100fps 10ms 步进） | 有 | **已有断言**（T6.14 核对时更正本表，同上两行的同一个漏判）：`pmu_e2e.rs:427` 对速率下载后 100 fps 流的**每一帧**断言 `SOC/FRACSEC` 增量**恰好 10 000 µs**（初建 25 fps 档在 `:355` 断言恰好 40 000 µs），且 `:415-420` 同时断言 600 ms 窗口内帧数 ≥ 40。「逐毫秒间隔未测」不成立——间隔不是靠墙钟计时，而是从帧内时标算出的等值断言 | 覆盖 |
 | **PmuSim 第三方主站互操作** | env-gated | `SIM_PMUSIM_DIR` 未设置、PmuSim 不在工作区 | **SKIP**（自构帧 e2e 已实跑，不影响自证正确性） |
 
@@ -235,12 +235,12 @@ v1 证据：`integration_melsec.rs`。v2 证据：`melsec_e2e.rs`。
 |---|---|---|---|
 | QnU 3E 与 iQ-R 4E **并发**读 | 有 | `melsec_3e_4e_words_bits_and_writeback`（两 profile 同时在线） | 覆盖 |
 | D/W 字读 + 32 位 u32/i32/f32 | 有 | 有断言 | 覆盖 |
-| M/X/Y/B/F 位设备，2 位与 3 位打包（奇数尾） | 有 | 有断言（`read_bits` 2/3 + tail，`melsec_e2e.rs:204-247`） | 覆盖 |
+| M/X/Y/B/F 位设备，2 位与 3 位打包（奇数尾） | 有 | 有断言（`read_bits` 2/3 + tail，`melsec_e2e.rs:263-275`） | 覆盖 |
 | 写 D / M 经 REST | 有 | 有断言 | 覆盖 |
 | 错误码（out-of-range / unknown-command / short-write） | 有（裸 3E 帧） | 有断言（走 `plc-comm-slmp` 客户端） | 覆盖 |
 | **`word_order: high_low`** | 有 | `melsec_high_low_word_order_reverses_32bit_values`（T5.12 本轮补，读写双向 + 裸字） | 覆盖 |
 | 运行时建点 / 删除清零且邻位存活 | 有 | **本面已断言**（T6.14）：`melsec_rebuild_removes_points_and_shrinks_the_device_extent` — 撤掉 D300（D 区仍留 D100/D101，故是**真实缩界** 301→101 而非整区消失），断言新监听器对 D300 **拒绝**而不是回 `[0]`、邻位 D100/D101 与 W/M 照常投影、写 M30 仍回到模型。变异：把 extent 固定为 4096（不随表收缩）→ 红，且失败输出正是泄漏形态 `Ok([0])` | 覆盖（T6.14） |
-| **畸形 / 半帧不影响已建立客户端** | 有 | **已有断言**（T6.14 核对时更正本表）：`melsec_e2e.rs:256-272` — 一条 `DE AD BE EF` 垃圾连接与一条「只发 4 字节 3E 头就 EOF」的半帧连接各自隔离，随后既有客户端读 D100 仍得 4660 | 覆盖 |
+| **畸形 / 半帧不影响已建立客户端** | 有 | **已有断言**（T6.14 核对时更正本表）：`melsec_e2e.rs:318-334` — 一条 `DE AD BE EF` 垃圾连接与一条「只发 4 字节 3E 头就 EOF」的半帧连接各自隔离，随后既有客户端读 D100 仍得 4660 | 覆盖 |
 | **重复映射拒绝启动** | 有 | **已断言到入口**（T6.14）：`mapping_guardrails::melsec_bind_refuses_overlapping_and_misplaced_mappings` 经 `MelsecServer::bind` 覆盖 u32 与 u16 的 D 区重叠（消息含 `overlap`）与「词设备挂 bool」（消息含 `is word but type bool`）。变异：去掉 `server.rs:136` 的校验生效 → 红。原单测 `melsec/server.rs:656` 仍在 | 覆盖（T6.14） |
 
 ## 11. Omron FINS
@@ -250,7 +250,7 @@ v1 证据：`integration_fins.rs`。v2 证据：`fins_e2e.rs`。
 | 能力点 | v1 | v2 | 状态 |
 |---|---|---|---|
 | UDP 读 DM/HR/WR/AR 字 + CIO/WR/HR/AR 位 | 有 | `fins_udp_and_tcp_words_bits_and_writeback` | 覆盖 |
-| TCP node-address 握手（client/server node、auto 0xFE） | 有 | 有断言（`fins_e2e.rs:238-250`） | 覆盖 |
+| TCP node-address 握手（client/server node、auto 0xFE） | 有 | 有断言（`fins_e2e.rs:251-267`） | 覆盖 |
 | 0101 / 0102 / 0104 + per-item area code | 有 | 有断言 | 覆盖 |
 | 32 位裸字 | 有 | 有断言 | 覆盖 |
 | 写 DM / CIO bit 经 REST | 有 | 有断言 | 覆盖 |

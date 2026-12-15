@@ -401,7 +401,7 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
   `scripts/<id>.lua`；自动分配下一个 Modbus unit 与 IEC104 CA；plant 临时文件通过
   Model/Lua/Registry 校验后才原子替换，失败回滚并删除新建脚本。
 - schema：`tools/check_schema.py` 现在同时校验 `examples/*.yaml` 与 8 份 `types/*/type.yaml`，
-  并检查每类 `default.lua` 存在。
+  并检查每类 `default.lua` 存在。（T6.9 起另加 `examples/faces/*.yaml` 8 份，见 §11.6。）
 - 测试：`tests/examples.rs` 3 例（所有 example `simulator check`、8 类模板加载 + Lua dry-run、
   new-device 两次添加 water_meter 并断言 unit=3/4、ca=3/4 与脚本复制）。
 - 文档：`docs/config-reference.md`（顶层/变量/source/Lua/类型库/驱动/迁移/校验）；README 同步。
@@ -907,7 +907,7 @@ REST 无鉴权（§2.2 非目标）。
 | §7 SOC/FRACSEC、§7 STAT=0、§7 帧间变化率 | 部分 | 覆盖 | **原判定错**：`pmu_e2e.rs:343,350-357,427` 早已逐帧断言（25 fps 档恰好 40 000 µs、100 fps 档恰好 10 000 µs，均为等值而非范围） |
 | §8 S7 重叠映射拒绝 | 覆盖（补 e2e → T6.14） | 覆盖（T6.14） | 断言入口从「起 server 后验端口不监听」改为 `bind`：失败即证明未打开 socket（D31 同一机制），更强 |
 | §9 EIP 重复 tag 启动拒绝 | 覆盖（补 e2e 归 T6.14） | 覆盖（T6.14） | `mapping_guardrails` |
-| §10 MELSEC 增删点 / 畸形半帧 | 部分 | 覆盖（T6.14） | 前者新增；后者**原判定错**：`melsec_e2e.rs:256-272` 早有断言 |
+| §10 MELSEC 增删点 / 畸形半帧 | 部分 | 覆盖（T6.14） | 前者新增；后者**原判定错**：`melsec_e2e.rs:318-334` 早有断言 |
 | §11 FINS 增删点 | 部分（缺本面 e2e） | 覆盖（T6.14） | `fins_rebuild_…` |
 | §12 AARQ 前拒绝 | **缺口** | 覆盖（T6.14） | 实测线上字节，判别性用未知 tag→`d8 02 02` 反证 |
 | §12 删点 | 部分 → T6.14 | 覆盖（含偏离裁决 D83） | 实测行为是 `Null`，非 typed zero |
@@ -1015,7 +1015,7 @@ S7 的真实端口 102 需要 root，示例改用 **1102** 并在文件与 READM
 $ cargo test -j 2 -p simulator --features full --test examples_faces
 -> 2 passed（每份示例先 check，再真正启动）
 $ cargo test -j 2 --workspace            -> 216 passed / 0 failed（默认档，与 T6.14 后一致）
-$ python3 tools/check_schema.py          -> ok (1 + 8 examples, 8 type templates)
+$ python3 tools/check_schema.py          -> ok (1 example(s), 8 face example(s), 8 type template(s))
 ```
 
 `every_face_example_really_runs` 会把每份示例的端口改写成测试自己分配的空闲端口（串口面换
