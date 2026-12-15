@@ -585,3 +585,94 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 | ~~T5.13~~ | done：无质量协议面的 degraded 一次性告警（D63 形态） | §7.1 |
 | — | 跨设备因果、历史数据、完整 61850/companion、Web 大屏、云、多租户、认证体系：**仍未立项** | §0 范围锁定、§15.2 |
 
+
+## 10. M6-A 协议覆盖面收口（2026-12-16 立项）
+
+依 `docs/coverage-matrix.md` 的 P0/P1 判定，本轮只做**协议覆盖面**（D66 定位下的业务功能）。
+不含 T6.2（REST 产品面）、T6.9（示例）、T6.4（104 类型/SQ）、T6.14（边界补测合集）——
+它们留 M6-B。
+
+### T6.3 IEC104 链路监督
+
+- **v1 语义基线**（`../simulator/src/iec104/server.rs`、`config.rs:510-530`）：
+  `t1` = 一个完整 k 窗口保持未确认的上限，超过即**断开该 master**（v1 日志
+  `k-window unacknowledged past t1, disconnecting master`）；`t2` = 收到 I 帧后延迟确认上限；
+  `t3` = 空闲心跳周期，t3 内无入向字节则**主动发 TESTFR ACT**，再给对端 t1 应答；
+  约束 `k >= 1`、`t2 < t1 < t3`（k=0 会让窗口门永久 false 而死锁）。
+- **v2 现状**：`Config{max_connections, push_ms, k, w}`（`iec104/server.rs:34-39`），
+  `k`/`w` 已解析，`w` 用于收方向 S 帧触发；`k` 传到 `push_changes` 时形参写作 `_k`（`:517`）
+  所以**发送侧无节流**；`SeqState::in_flight()`（`link.rs:236`）存在但无人调用；
+  `serve_connection` 的 `select!` 只有 `stop` / `push` interval / `read`（`:316-355`），
+  **没有任何计时器分支**。
+- **实现要点**：① `push_changes` 用 `in_flight() < k` 做门，窗口满时保留 diff 到下一轮
+  （不得丢变化，也不得无界缓存——缓存策略写进新决策）；② GI 响应同样过窗口门；
+  ③ `select!` 增 `sleep_until` 分支实现 t1/t2/t3，t1 超时返回 Err 让连接拆除。
+- **配置**：`drivers.{id}.options.{t1_ms,t2_ms,t3_ms}`（v1 用秒，v2 已有 `push_ms`/`tick_ms`
+  毫秒惯例，沿用毫秒并记决策）。这三项属协议栈参数 → **restart-required**（M4 语义）。
+- **测试**：`iec104_flow`（新测试文件，名字对齐 v1 `integration_iec104_flow.rs`）：
+  停发 S/I 帧使窗口满 → 断言在途数不超过 k 且停止后恢复；空转 > t3 → 断言收到 TESTFR ACT
+  并回应后连接保持；只发 STARTDT 不应答 → 断言 t1 后**连接被断开**；非法 `t2 >= t1` 配置拒绝。
+
+### T6.15 IEC104 伪确认码对齐（**行为变更**）
+
+- v1：未识别 TI → `COT 44|0x40`，foreign CA → `COT 46|0x40`
+  （`v1 iec104/server.rs:1304-1306` 定义 `PSEUDO_UNKNOWN_TYPE=44`/`PSEUDO_UNKNOWN_CA=46`，
+  用在 `:754`/`:764`；断言在 `integration_iec104.rs:507-515`）。
+- v2：两者都落到 `_ => send_echo(.., COT_ACTCON | pn::NEG)`（`server.rs:507`）即 `7|0x40`；
+  `asdu.rs` 只有 45/47 且仅 clock-sync 路径使用。
+- **对称性论据**：v2 的 **IEC101 已经正确**——`iec101_e2e.rs:461` 断言 foreign CA 回
+  `46 | pn::NEG`。所以这不是"两种设计选择"，而是 104 面漏了对齐，101 面已给出本仓库内的正确形态。
+- **必须同步改写的现有断言**（否则等于放宽测试）：`iec104_e2e.rs:347`
+  （`wait_for_echo(.., 52, asdu::COT_ACTCON, true)`）、`:362`（`assert_eq!(other_ca.cot, COT_ACTCON)`）。
+  先追加决策记录「采用标准伪码，改写这两条断言的理由」，再动代码。
+- 顺带补 strict-GI 三例拒绝断言：`asdu::check_gi` → `GiVerdict::{RejectNotIc,RejectBadVsq,RejectBadQoi}`
+  已实现（`asdu.rs:342-356`、`server.rs:422-431`），零测试。
+
+### T6.11 OPC UA 安全面
+
+- **v2 现状**：端点硬编码单条 `none`——`SecurityPolicy::None` + `MessageSecurityMode::None` +
+  `&[ANONYMOUS_USER_TOKEN_ID]`（`driver_opcua.rs:137-143`），另有 `.pki_dir(temp)` 与
+  `.create_sample_keypair(true)`（`:118-124,129`）——**证书基础设施已在**，缺的是配置与端点矩阵。
+  schema 的 `drivers.*.options` 是 `additionalProperties: true` 开放对象，取值由 sim-core 语义校验强制。
+- **依赖前提（已核实，不新增依赖）**：`async-opcua-crypto 0.19` 已在 `cargo tree -p simulator` 内
+  （纯 Rust：aes/cbc/hmac/rsa/const-oid，**无 openssl、无 ring**），`ServerBuilder` 已暴露
+  `certificate_path` / `private_key_path` / `pki_dir` / `trust_client_certs` / `add_user_token` /
+  `with_authenticator`；`ServerUserToken::user_pass(user, pass)` 即 v1 用的形态。
+  故按 D42 无需新增第三方 crate。
+- **配置形态**（`drivers.{id}.options`，全部 restart-required）：`security_policies`
+  （`none | basic128rsa15 | basic256 | basic256sha256`，可多条）、`anonymous: bool`（默认 true，
+  保持现网兼容）、`users: [{username, password}]`、`certificate` / `private_key`（可选路径，
+  缺省用 sample keypair）、`trust_client_certs: bool`。
+- **必须继承的 v1 安全约束**（`v1 src/config.rs:209-218`）：只配了 `none` 却提供明文
+  username/password 时**拒绝加载**，错误信息要提示「加一条 secured policy」。这是防止
+  凭据在 NoSecurity 通道上裸奔的门禁，不能为了易用放宽。
+- **测试**（新 `opcua_security_e2e`，`[[test]] required-features = ["opcua","lua"]`）：
+  ① `GetEndpoints` 广告出 `Basic256Sha256` + `SignAndEncrypt`，且 `anonymous: false` 时
+  token 列表不含 anonymous；② 错密码会话不可用（读不到 Good 值）；③ 正确密码在
+  SignAndEncrypt 通道上读到与 REST 同值、写回模型；④ 非法组合（none+users、未知策略名、
+  证书路径不存在）在 `simulator check` 阶段拒绝。测试证书生成到 temp 并互相信任，
+  **不得把证书/私钥提交进仓库**。
+
+### T6.11a OPC UA subscription 证实
+
+- **已验证的前提**：async-opcua 0.19 `SimpleNodeManagerImpl::create_value_monitored_items`
+  （`async-opcua-server-0.19.0/src/node_manager/memory/simple.rs:187-230`）在节点**已注册
+  read callback** 时调用 `self.samplers.add_sampler(.. cb ..)`，即把 callback 当采样源；
+  v2 对每个变量都 `add_read_callback`（`driver_opcua.rs:375`）。故订阅**很可能无需实现代码即可工作**。
+- **任务**：写 e2e（同文件即可）：`create_subscription` + `MonitoredItemCreateRequest` +
+  `DataChangeCallback`，改模型值（REST 写或 tick 推进）后断言回调至少触发一次且值正确；
+  再断言 `send_initial_values` 的首值正确。
+- **失败分支**：若订阅确实不通，升级为缺口并在同批内实现（届时若需要 `trust_client_certs`
+  之外的库能力，先按 D42 记决策）。
+- **顺带钉死一个语义**：callback 在点缺失时返回 `BadNodeIdUnknown`，所以模型删点后
+  订阅通知应带该 status 而非静默停发——写成断言。
+
+### M6-A gate
+
+- `just gate-full` 全绿，且新增 `m6a-e2e` recipe：`iec104_flow`、`iec104_e2e`、`iec104_third_party`、
+  `opcua_e2e`、`opcua_security_e2e`；`feature-matrix` 三/四档不得因新代码破功
+  （`opcua` 关掉时 security 测试不编、minimal 档 `cargo test` 仍绿）。
+- `simulator run` smoke 增一条：带 `security_policies` 的 opcua 实例能启动、日志打印实际地址、
+  优雅停止退出码 0。
+- 文档同步：`coverage-matrix.md` 对应行改判、`status.md` §6、`verification.md` 证据、
+  `config-reference.md` 新增 opcua/iec104 options、`decisions.md` 追加 D69+。
