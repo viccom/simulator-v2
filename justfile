@@ -64,4 +64,13 @@ m5-e2e:
     cargo test -j 2 -p simulator --test examples
     cargo test -j 2 -p simulator --test quality_projection
 
-gate-full: gate m3-e2e m4-e2e m5-e2e feature-matrix
+# M6-A protocol-coverage closure: IEC104 link supervision (T6.3/T6.15) and the
+# OPC UA security surface + subscriptions (T6.11/T6.11a). Keep this recipe and
+# grow gate-full, rather than folding new faces into m3/m4/m5.
+m6a-e2e:
+    cargo test -j 2 -p simulator --test iec104_flow
+    cargo test -j 2 -p simulator --test iec104_e2e
+    cargo test -j 2 -p simulator --test iec104_third_party
+    # T6.11 adds: cargo test -j 2 -p simulator --features full --test opcua_security_e2e
+
+gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e feature-matrix

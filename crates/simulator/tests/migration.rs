@@ -268,3 +268,69 @@ points:
         "temp.temp"
     );
 }
+
+/// v1 keeps the 104 flow-control numbers in a nested `timing:` block with the
+/// timers in seconds; v2 flattens them into `options` and uses milliseconds
+/// (D69). The conversion has to preserve the ordering, because v2 validates
+/// `t2 < t1 < t3` at load — a wrong unit would make every migrated master
+/// un-loadable, and dropping the block would silently retune it.
+#[test]
+fn iec104_timing_seconds_become_millisecond_options() {
+    let config = r#"
+modbus:
+  bind: "off"
+opcua:
+  endpoint: "off"
+iec104:
+  bind: "127.0.0.1:2404"
+  push_ms: 120
+  max_connections: 4
+  timing: { t1: 8, t2: 4, t3: 12, k: 6, w: 4 }
+update_ms: 100
+"#;
+    let points = r#"
+points:
+  - name: temp
+    data_type: f32
+    source: { constant: { value: 21.5 } }
+    iec104: { ioa: 7 }
+"#;
+    let yaml = simulator::migrate::migrate_str(config, points).unwrap();
+    let plant: Value = serde_yaml::from_str(&yaml).unwrap();
+    let options = plant
+        .get("drivers")
+        .and_then(|d| d.get("iec104_main"))
+        .and_then(|d| d.get("options"))
+        .and_then(Value::as_mapping)
+        .expect("migrated iec104 options");
+    assert_eq!(options.get("t1_ms").and_then(Value::as_u64), Some(8000));
+    assert_eq!(options.get("t2_ms").and_then(Value::as_u64), Some(4000));
+    assert_eq!(options.get("t3_ms").and_then(Value::as_u64), Some(12000));
+    assert_eq!(options.get("k").and_then(Value::as_u64), Some(6));
+    assert_eq!(options.get("w").and_then(Value::as_u64), Some(4));
+    assert_eq!(options.get("push_ms").and_then(Value::as_u64), Some(120));
+    assert_eq!(
+        options.get("max_connections").and_then(Value::as_u64),
+        Some(4)
+    );
+    // The nested block itself must not leak into v2 options.
+    assert!(
+        options.get("timing").is_none(),
+        "v1's nested timing block must be flattened"
+    );
+
+    // And the migrated file must actually load: the ordering survived scaling.
+    let dir = temp_dir("timing");
+    let path = dir.join("plant.yaml");
+    std::fs::write(&path, &yaml).unwrap();
+    let model = sim_core::model::Model::load(&path)
+        .unwrap_or_else(|error| panic!("migrated timing must load: {error}"));
+    let flow = sim_core::iec104_flow::Iec104Flow::from_options(
+        &model.drivers["iec104_main"].options,
+        "/drivers/iec104_main/options",
+    )
+    .expect("flow options resolve");
+    assert_eq!((flow.k, flow.w), (6, 4));
+    assert_eq!(flow.t1, std::time::Duration::from_secs(8));
+    let _ = std::fs::remove_dir_all(dir);
+}

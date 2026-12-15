@@ -148,6 +148,14 @@ impl Iec104Map {
         Ok(map)
     }
 
+    /// Common addresses this projection actually serves. A 104 slave answers
+    /// an ASDU for any other CA with the unknown-CA pseudo cause instead of
+    /// pretending the object exists (same gate the 101 face applies).
+    #[must_use]
+    pub fn has_ca(&self, ca: u16) -> bool {
+        self.points.iter().any(|point| point.ca == ca)
+    }
+
     pub fn get(&self, ca: u16, ioa: u32) -> Option<&Iec104Point> {
         self.index
             .get(&(ca, ioa))

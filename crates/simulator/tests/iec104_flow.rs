@@ -1,0 +1,636 @@
+//! T6.3: IEC 60870-5-104 link supervision — the k send window, t1, t2 and t3.
+//!
+//! Named after v1's `integration_iec104_flow.rs` because it pins the same
+//! contract: the slave paces itself to k unacknowledged APDUs, cuts a master
+//! that stops acknowledging after t1, heartbeats with TESTFR after t3 of
+//! inbound silence, and answers its own heartbeat's silence the same way.
+//!
+//! Every case uses a master that deliberately withholds acknowledgements, so
+//! these tests also prove the window is real: before T6.3 the slave sent as
+//! fast as it liked and a silent master changed nothing.
+
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Tests run in parallel, so every fixture directory needs its own name.
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+use sim_core::model::Model;
+use simulator::driver::{DriverCtx, ProtocolDriver};
+use simulator::iec104::Iec104Server;
+use simulator::iec104::{asdu, link};
+use simulator::SimulationHandle;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "simulator-v2-iec104-flow-{name}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Four mapped points: an ungated station interrogation would answer with
+/// ActCon + 4 data frames + ACTTERM (6 I-frames), so a k of 2 or 3 is small
+/// enough to observe the window closing mid-stream.
+fn project(options: &str) -> String {
+    format!(
+        r#"
+version: 1
+plant: {{ id: iec104-flow }}
+simulation: {{ tick_ms: 20, clock: real, epoch_ms: 0 }}
+rest: {{ enabled: false }}
+device_types:
+  bench:
+    variables:
+      - {{ id: a, type: f32, kind: measurement, access: R, owner: source, default: 1.0,
+          source: {{ constant: {{ value: 1.0 }} }},
+          bindings: {{ iec104: {{ ioa: 11, asdu_type: m_me_nc_1 }} }} }}
+      - {{ id: b, type: f32, kind: measurement, access: R, owner: source, default: 2.0,
+          source: {{ constant: {{ value: 2.0 }} }},
+          bindings: {{ iec104: {{ ioa: 12, asdu_type: m_me_nc_1 }} }} }}
+      - {{ id: c, type: f32, kind: measurement, access: R, owner: source, default: 3.0,
+          source: {{ constant: {{ value: 3.0 }} }},
+          bindings: {{ iec104: {{ ioa: 13, asdu_type: m_me_nc_1 }} }} }}
+      - {{ id: d, type: f32, kind: measurement, access: R, owner: source, default: 4.0,
+          source: {{ constant: {{ value: 4.0 }} }},
+          bindings: {{ iec104: {{ ioa: 14, asdu_type: m_me_nc_1 }} }} }}
+devices:
+  - {{ id: dev1, type: bench, bindings: {{ iec104: {{ ca: 1, ioa_base: 11 }} }} }}
+drivers:
+  iec1:
+    protocol: iec104
+    bind: "127.0.0.1:0"
+    devices: [dev1]
+    options: {{ push_ms: 20, {options} }}
+"#
+    )
+}
+
+struct Slave {
+    dir: PathBuf,
+    sim: SimulationHandle,
+    server: Iec104Server,
+    addr: String,
+}
+
+impl Slave {
+    async fn start(options: &str) -> Self {
+        let dir = temp_dir("slave");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("plant.yaml"), project(options)).unwrap();
+        let path = dir.join("plant.yaml");
+        let model = Arc::new(Model::load(&path).unwrap_or_else(|error| {
+            panic!("fixture must load ({options:?}): {error}");
+        }));
+        let sim = SimulationHandle::new(model.clone()).unwrap();
+        let mut server = Iec104Server::bind(&model, "iec1").unwrap();
+        let addr = server.bind_addr().to_string();
+        server.start(DriverCtx { state: sim.state() }).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Self {
+            dir,
+            sim,
+            server,
+            addr,
+        }
+    }
+}
+
+impl Drop for Slave {
+    fn drop(&mut self) {
+        let _ = self.server.stop();
+        self.sim.stop();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Outcome of one link read.
+#[derive(Debug)]
+enum Apdu {
+    Frame(Vec<u8>),
+    /// The slave closed the socket.
+    Closed,
+    /// Read window elapsed with the connection still open.
+    Quiet,
+}
+
+/// A master that speaks the link layer by hand, with explicit control over
+/// whether it acknowledges — the whole point of these cases.
+struct Master {
+    stream: TcpStream,
+    /// Our sequence state, used to stamp outbound I-frames.
+    send: link::SeqState,
+    /// Highest N(S) received from the slave, unshifted; None until one arrives.
+    peer_ns: Option<u16>,
+}
+
+impl Master {
+    fn connect(addr: &str) -> Self {
+        let stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut master = Self {
+            stream,
+            send: link::SeqState::default(),
+            peer_ns: None,
+        };
+        master.start_dt();
+        master
+    }
+
+    fn start_dt(&mut self) {
+        self.stream
+            .write_all(&link::build_u(link::UKind::StartDtAct))
+            .unwrap();
+        let Apdu::Frame(reply) = self.next_frame(Duration::from_secs(2)) else {
+            panic!("slave must confirm STARTDT");
+        };
+        assert_eq!(
+            link::parse_apci(&reply),
+            Ok(link::FrameType::U(link::UKind::StartDtCon)),
+            "slave must confirm STARTDT"
+        );
+    }
+
+    /// Read one APDU, tracking the slave's N(S) without acknowledging it.
+    fn read_apdu(&mut self) -> Apdu {
+        let mut head = [0u8; 2];
+        match self.stream.read_exact(&mut head) {
+            Ok(()) => {}
+            // A zero-length read_exact is how a closed socket surfaces; only
+            // WouldBlock/TimedOut mean "still open, nothing to read". Keeping
+            // those apart is what makes "the link was cut" assertable instead
+            // of merely "we heard nothing".
+            Err(error)
+                if error.kind() == ErrorKind::WouldBlock || error.kind() == ErrorKind::TimedOut =>
+            {
+                return Apdu::Quiet;
+            }
+            Err(_) => return Apdu::Closed,
+        }
+        let len = usize::from(head[1]) + 2;
+        let mut frame = vec![0u8; len];
+        frame[..2].copy_from_slice(&head);
+        if self.stream.read_exact(&mut frame[2..]).is_err() {
+            return Apdu::Closed;
+        }
+        if let Ok(link::FrameType::I { send_seq, .. }) = link::parse_apci(&frame) {
+            self.peer_ns = Some(self.peer_ns.map_or(send_seq, |low| low.max(send_seq)));
+        }
+        Apdu::Frame(frame)
+    }
+
+    /// Read until a frame arrives, the link closes, or `limit` elapses.
+    fn next_frame(&mut self, limit: Duration) -> Apdu {
+        let deadline = Instant::now() + limit;
+        loop {
+            match self.read_apdu() {
+                Apdu::Quiet => {
+                    if Instant::now() >= deadline {
+                        return Apdu::Quiet;
+                    }
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn is_i_frame(frame: &[u8]) -> bool {
+        matches!(link::parse_apci(frame), Ok(link::FrameType::I { .. }))
+    }
+
+    /// Send an I-frame. A compliant master piggybacks N(R) on every one, which
+    /// is also what reopens the slave's window.
+    fn send_i(&mut self, ti: u8, vsq: u8, body: &[u8]) {
+        let mut frame = vec![0x68, 0, 0, 0, 0, 0, ti, vsq, asdu::COT_ACTIVATION, 0];
+        frame.extend_from_slice(&1u16.to_le_bytes());
+        frame.extend_from_slice(body);
+        frame[1] = (frame.len() - 2) as u8;
+        let frame = link::stamp_and_finish(&mut self.send, frame);
+        self.stream.write_all(&frame).unwrap();
+    }
+
+    /// Our N(R) = the next N(S) we expect from the slave, in shifted form.
+    fn next_nr(&self) -> u16 {
+        self.peer_ns.map_or(0, |ns| ns * 2 + 2)
+    }
+
+    /// S-frame acknowledging everything received so far.
+    fn ack(&mut self) {
+        let nr = self.next_nr();
+        self.stream.write_all(&link::build_s(nr)).unwrap();
+    }
+
+    fn gi(&mut self) {
+        self.send_i(asdu::TI_C_IC, 1, &[0, 0, 0, 20]);
+    }
+}
+
+/// The k window is enforced: a master that acknowledges nothing gets exactly k
+/// I-frames and is then disconnected at t1 (not silently served forever).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k_window_stops_at_k_and_t1_cuts_a_silent_master() {
+    // k=2, t1=400 ms; t2 < t1 < t3 holds (200 < 400 < 5000).
+    let slave = Slave::start("k: 2, w: 1, t1_ms: 400, t2_ms: 200, t3_ms: 5000").await;
+    let mut master = Master::connect(&slave.addr);
+
+    master.gi();
+    let mut received = Vec::new();
+    let started = Instant::now();
+    while received.len() < 8 {
+        match master.next_frame(Duration::from_secs(3)) {
+            Apdu::Frame(frame) if Master::is_i_frame(&frame) => received.push(frame),
+            Apdu::Frame(_) => {}
+            // Closed = the t1 escape; Quiet = the slave stopped sending but
+            // kept the link, which would mean the window is not enforced.
+            other => {
+                assert!(
+                    matches!(other, Apdu::Closed),
+                    "slave must disconnect a master that stops acknowledging, got {other:?}"
+                );
+                break;
+            }
+        }
+        // Never ack: the window must fill and stay full.
+    }
+    let elapsed = started.elapsed();
+
+    assert!(
+        !received.is_empty(),
+        "slave must answer the interrogation at all"
+    );
+    assert!(
+        received.len() <= 2,
+        "slave sent {} I-frames with k=2 and no acknowledgement",
+        received.len()
+    );
+    // ActCon plus the first data frame: the stream is cut mid-way, which an
+    // ungated server would never do (it owes 6 I-frames for 4 points).
+    let echoes: Vec<_> = received
+        .iter()
+        .filter_map(|frame| asdu::peel(frame).ok())
+        .collect();
+    assert_eq!(echoes[0].ti, asdu::TI_C_IC, "ActCon goes out first");
+    assert!(
+        echoes
+            .iter()
+            .any(|peeled| peeled.cot == asdu::COT_INTERROGATED),
+        "the window must open for real GI data, not just the echo"
+    );
+    assert!(
+        !echoes.iter().any(|peeled| peeled.cot == asdu::COT_ACTTERM),
+        "the GI stream was cut short, so it must not claim completion"
+    );
+
+    // The disconnect is the t1 escape, not a coincidence: the read that ends
+    // the stream happens only after the window has been full for ~t1.
+    assert!(
+        elapsed >= Duration::from_millis(300),
+        "link died after {elapsed:?}, well before t1 = 400 ms"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "link took {elapsed:?} to escape a full window; t1 is 400 ms"
+    );
+}
+
+/// The peer reopening the window unblocks the same connection: ack once the
+/// window fills and the rest of the interrogation still arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acknowledging_reopens_the_window_and_the_stream_completes() {
+    let slave = Slave::start("k: 2, w: 1, t1_ms: 2000, t2_ms: 500, t3_ms: 9000").await;
+    let mut master = Master::connect(&slave.addr);
+
+    master.gi();
+    let mut i_frames = 0usize;
+    let mut saw_term = false;
+    for _ in 0..40 {
+        let Apdu::Frame(frame) = master.next_frame(Duration::from_secs(3)) else {
+            break;
+        };
+        if !Master::is_i_frame(&frame) {
+            continue;
+        }
+        i_frames += 1;
+        if let Ok(peeled) = asdu::peel(&frame) {
+            if peeled.cot == asdu::COT_ACTTERM {
+                saw_term = true;
+            }
+        }
+        // Acknowledge after every frame: the window never stays shut.
+        master.ack();
+        if saw_term {
+            break;
+        }
+    }
+    assert!(
+        saw_term,
+        "an acking master must receive the whole GI (ActCon + 4 data + ACTTERM), got {i_frames} frames"
+    );
+    assert!(
+        i_frames >= 6,
+        "expected at least 6 I-frames, got {i_frames}"
+    );
+}
+
+/// t3 idle: with no inbound byte for t3 the slave sends TESTFR ACT itself, and
+/// a TESTFR CON is what clears the outstanding heartbeat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_idle_sends_testfr_and_the_reply_keeps_the_link_up() {
+    let slave = Slave::start("k: 12, w: 8, t1_ms: 900, t2_ms: 200, t3_ms: 1200").await;
+    let mut master = Master::connect(&slave.addr);
+
+    // Never interrogate; just wait out t3. Push traffic may arrive in between
+    // (the simulation is running), so read until a U frame shows up.
+    let mut heartbeat = None;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        let Apdu::Frame(frame) = master.next_frame(Duration::from_millis(500)) else {
+            continue;
+        };
+        if let Ok(link::FrameType::U(kind)) = link::parse_apci(&frame) {
+            heartbeat = Some(kind);
+            break;
+        }
+    }
+    assert_eq!(
+        heartbeat,
+        Some(link::UKind::TestFrAct),
+        "slave must initiate TESTFR after t3 = 1200 ms of inbound silence"
+    );
+
+    // Answering must not disturb the link: the next heartbeat still comes.
+    master
+        .stream
+        .write_all(&link::build_u(link::UKind::TestFrCon))
+        .unwrap();
+    let mut second = None;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let Apdu::Frame(frame) = master.next_frame(Duration::from_millis(500)) else {
+            continue;
+        };
+        if let Ok(link::FrameType::U(link::UKind::TestFrAct)) = link::parse_apci(&frame) {
+            second = Some(true);
+            // Answer this one too, or t1 would drop the link before the GI below.
+            master
+                .stream
+                .write_all(&link::build_u(link::UKind::TestFrCon))
+                .unwrap();
+            break;
+        }
+    }
+    assert!(
+        second.is_some(),
+        "TESTFR CON must clear the outstanding heartbeat and re-arm t3"
+    );
+    // And the connection is still usable for real work.
+    master.gi();
+    let mut saw_data = false;
+    for _ in 0..20 {
+        let Apdu::Frame(frame) = master.next_frame(Duration::from_millis(500)) else {
+            break;
+        };
+        if Master::is_i_frame(&frame)
+            && asdu::peel(&frame).is_ok_and(|p| p.cot == asdu::COT_INTERROGATED)
+        {
+            saw_data = true;
+            break;
+        }
+    }
+    assert!(saw_data, "link must survive the heartbeat exchange");
+}
+
+/// A master that ignores the heartbeat is cut at t1: only TESTFR CON counts as
+/// the answer, so continued I-frame traffic must not hold the link open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unanswered_testfr_escalates_to_a_t1_disconnect() {
+    let slave = Slave::start("k: 12, w: 8, t1_ms: 600, t2_ms: 200, t3_ms: 900").await;
+    let mut master = Master::connect(&slave.addr);
+
+    let started = Instant::now();
+    let mut saw_heartbeat = false;
+    let mut died = None;
+    while Instant::now() - started < Duration::from_secs(5) {
+        match master.read_apdu() {
+            Apdu::Frame(frame) => {
+                if let Ok(link::FrameType::U(link::UKind::TestFrAct)) = link::parse_apci(&frame) {
+                    saw_heartbeat = true;
+                }
+            }
+            Apdu::Closed => {
+                died = Some(started.elapsed());
+                break;
+            }
+            Apdu::Quiet => {}
+        }
+    }
+    assert!(saw_heartbeat, "t3 = 900 ms must produce a heartbeat");
+    let died = died.expect("link must come down once the heartbeat goes unanswered");
+    // t3 (900 ms) has to elapse before the ACT goes out, then t1 (600 ms) more
+    // before the escape, so a healthy link cannot die this early.
+    assert!(
+        died >= Duration::from_millis(1400),
+        "disconnect after {died:?} is earlier than t3 + t1 = 1500 ms"
+    );
+}
+
+/// An I-frame whose N(S) skips the expected counter is unrecoverable per the
+/// standard, so the slave must cut the link rather than resynchronise silently.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn out_of_order_sequence_number_cuts_the_link() {
+    let slave = Slave::start("k: 12, w: 8, t1_ms: 2000, t2_ms: 500, t3_ms: 9000").await;
+    let mut master = Master::connect(&slave.addr);
+
+    // Skip a send counter: N(S) = 1 (shifted 2) where 0 was expected.
+    let mut frame = vec![
+        0x68,
+        0x0a,
+        0,
+        0,
+        0,
+        0,
+        asdu::TI_C_IC,
+        1,
+        asdu::COT_ACTIVATION,
+        0,
+    ];
+    frame[2] = 2;
+    frame.extend_from_slice(&[1, 0, 0, 20]);
+    frame[1] = (frame.len() - 2) as u8;
+    master.stream.write_all(&frame).unwrap();
+
+    // The slave must close the link, not just stop talking: a silent-but-open
+    // link would leave the master believing it is still synchronised.
+    match master.next_frame(Duration::from_secs(2)) {
+        Apdu::Closed => {}
+        Apdu::Quiet => panic!("slave kept the link open across an N(S) gap"),
+        Apdu::Frame(frame) => panic!(
+            "slave answered a frame with a bad N(S): {:?}",
+            link::parse_apci(&frame)
+        ),
+    }
+    // Reader gave up: the driver still reports Running for its other peers.
+    assert_eq!(
+        slave.server.status().state,
+        simulator::driver::DriverState::Running,
+        "one bad master must not take the face down"
+    );
+}
+
+/// The interrogation gate is strict, and a rejection is a single negative
+/// confirm with no data stream behind it (`check_gi`/`GiVerdict`, implemented
+/// since M4 but never asserted).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrogation_gate_rejects_without_streaming_data() {
+    let slave = Slave::start("k: 12, w: 8, t1_ms: 2000, t2_ms: 500, t3_ms: 9000").await;
+    let mut master = Master::connect(&slave.addr);
+
+    // VSQ = 2 (multi-object) is not a plausible station interrogation.
+    master.send_i(asdu::TI_C_IC, 2, &[0, 0, 0, 20]);
+    let echo = read_ic(&mut master).expect("bad VSQ must be answered");
+    assert_eq!(echo.cot, asdu::COT_ACTCON, "reject carries cause 7");
+    assert!(echo.neg, "reject must set P/N");
+    assert_eq!(
+        echo.vsq, 2,
+        "the reject echoes the offending frame, VSQ included"
+    );
+    assert!(
+        read_ic(&mut master).is_none(),
+        "a rejected interrogation must not stream COT=20 data or an ACTTERM"
+    );
+
+    // QOI != 20 (not "station total") is likewise refused.
+    master.send_i(asdu::TI_C_IC, 1, &[0, 0, 0, 21]);
+    let echo = read_ic(&mut master).expect("bad QOI must be answered");
+    assert_eq!(echo.cot, asdu::COT_ACTCON);
+    assert!(echo.neg, "unknown interrogation qualifier must be refused");
+    assert!(
+        read_ic(&mut master).is_none(),
+        "a refused QOI must not stream data either"
+    );
+
+    // The same master still succeeds with a well-formed request.
+    master.gi();
+    let accept = read_ic(&mut master).expect("valid GI must be answered");
+    assert_eq!(accept.cot, asdu::COT_ACTCON);
+    assert!(!accept.neg, "a well-formed GI is accepted");
+    let mut saw_data = false;
+    let mut saw_term = false;
+    for _ in 0..30 {
+        let Apdu::Frame(frame) = master.next_frame(Duration::from_millis(800)) else {
+            break;
+        };
+        if !Master::is_i_frame(&frame) {
+            continue;
+        }
+        master.ack();
+        let Ok(peeled) = asdu::peel(&frame) else {
+            continue;
+        };
+        if peeled.cot == asdu::COT_INTERROGATED {
+            saw_data = true;
+        }
+        if peeled.cot == asdu::COT_ACTTERM {
+            saw_term = true;
+            break;
+        }
+    }
+    assert!(saw_data, "the accepted GI must stream its points");
+    assert!(saw_term, "the accepted GI must terminate");
+}
+
+/// Read the next I-frame **answering an interrogation** (TI 100), acknowledging
+/// it. Spontaneous pushes are unrelated traffic and deliberately skipped, so
+/// this asserts on the gate's own reply rather than on whatever the running
+/// simulation happened to emit.
+fn read_ic(master: &mut Master) -> Option<asdu::CmdPeel> {
+    let deadline = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < deadline {
+        let Apdu::Frame(frame) = master.next_frame(Duration::from_millis(300)) else {
+            continue;
+        };
+        if !Master::is_i_frame(&frame) {
+            continue;
+        }
+        master.ack();
+        let peeled = asdu::peel(&frame).ok()?;
+        if peeled.ti == asdu::TI_C_IC {
+            return Some(peeled);
+        }
+    }
+    None
+}
+
+/// Impossible window relations must fail at `simulator check`, not on the wire.
+#[test]
+fn flow_options_are_validated_at_check_time() {
+    for (label, options) in [
+        (
+            "t2 == t1",
+            "k: 12, w: 8, t1_ms: 1000, t2_ms: 1000, t3_ms: 2000",
+        ),
+        (
+            "t1 == t3",
+            "k: 12, w: 8, t1_ms: 1000, t2_ms: 500, t3_ms: 1000",
+        ),
+        ("k = 0", "k: 0, w: 0, t1_ms: 1000, t2_ms: 500, t3_ms: 2000"),
+        (
+            "w > 2k/3",
+            "k: 3, w: 3, t1_ms: 1000, t2_ms: 500, t3_ms: 2000",
+        ),
+        (
+            "non-numeric t1",
+            "k: 12, w: 8, t1_ms: \"1s\", t2_ms: 500, t3_ms: 2000",
+        ),
+    ] {
+        let dir = temp_dir("bad");
+        let path = dir.join("plant.yaml");
+        fs::write(&path, project(options)).unwrap();
+        let error =
+            Model::load(&path).expect_err(&format!("{label} must be rejected at load/check time"));
+        let text = error.to_string();
+        assert!(
+            text.contains("/drivers/iec1/options"),
+            "{label}: error must name the option pointer, got {text}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// The CLI must refuse the same configuration, so `simulator check` is the
+/// documented place this surfaces.
+#[test]
+fn check_command_reports_the_flow_error() {
+    let dir = temp_dir("cli");
+    let path = dir.join("plant.yaml");
+    fs::write(
+        &path,
+        project("k: 12, w: 8, t1_ms: 100, t2_ms: 500, t3_ms: 200"),
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_simulator"))
+        .args(["check", path.to_str().unwrap()])
+        .output()
+        .expect("run simulator check");
+    assert!(
+        !output.status.success(),
+        "check must fail: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("t2_ms < t1_ms"),
+        "message must name the violated rule: {stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

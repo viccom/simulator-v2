@@ -673,6 +673,11 @@ impl Iec104Master {
         master
     }
 
+    /// Read one APDU, acknowledging received I-frames as we go.
+    ///
+    /// The slave enforces the k-window (T6.3), so a master that never sends an
+    /// N(R) stops being served once k frames are outstanding — which is the
+    /// correct outcome, not a quirk to work around.
     fn recv(&mut self) -> Vec<u8> {
         let mut head = [0u8; 2];
         self.stream.read_exact(&mut head).unwrap();
@@ -680,6 +685,12 @@ impl Iec104Master {
         let mut frame = vec![0u8; len];
         frame[..2].copy_from_slice(&head);
         self.stream.read_exact(&mut frame[2..]).unwrap();
+        if let Ok(link::FrameType::I { send_seq, .. }) = link::parse_apci(&frame) {
+            self.sequence.rsn = send_seq.wrapping_mul(2).wrapping_add(2);
+            self.stream
+                .write_all(&link::build_s(self.sequence.rsn))
+                .unwrap();
+        }
         frame
     }
 

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::*;
 use crate::error::{Error, Result, ValidationError};
+use crate::iec104_flow::Iec104Flow;
 use crate::model::{Model, VariableDef};
 use crate::transport::{parse_transport, validate_serial_bind, Transport};
 
@@ -323,6 +324,15 @@ fn validate_drivers(model: &Model) -> Result<()> {
                 ))
             })?;
             validate_serial_bind(bind, &format!("{pointer}/bind"))?;
+        }
+        // 104's supervision numbers are validated at check time: a window the
+        // sender can never satisfy would otherwise only surface as a link that
+        // starts fine and then dies silently at t1. IEC 101 is deliberately not
+        // covered — an unbalanced 101 slave implements no link timers (v1
+        // assigns t1/t2/t3 to the master), so requiring them here would reject
+        // a legitimate 101 face.
+        if driver.protocol == Protocol::Iec104 {
+            Iec104Flow::from_options(&driver.options, &format!("{pointer}/options"))?;
         }
         let devices = driver_device_set(model, driver_id, driver)?;
         let slot = by_face.entry((driver.protocol, transport)).or_default();

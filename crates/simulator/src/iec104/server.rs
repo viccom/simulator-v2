@@ -1,20 +1,35 @@
-//! Minimal IEC 60870-5-104 slave over the v1 link/ASDU codecs.
+//! IEC 60870-5-104 slave over the v1 link/ASDU codecs.
 //!
-//! The engine is deliberately narrower than the v1 server: each connection
-//! owns its sequence state and reads/writes its own socket in one task. It
-//! still supports STARTDT/STOPDT, GI, COT=3 change push, clock sync and the
-//! 45..=51 control matrix, while all values come from the shared snapshot and
-//! all writes go through `SimulationState::write` with an ack.
+//! Supports STARTDT/STOPDT, GI, COT=3 change push, clock sync and the 45..=51
+//! control matrix; all values come from the shared snapshot and all writes go
+//! through `SimulationState::write` with an ack.
+//!
+//! Task topology per connection (T6.3, mirroring v1's flow-control split):
+//!
+//! ```text
+//! serve_connection
+//!  ├─ reader  select{ socket.read(), t2 ack, t3 idle heartbeat, t1 heartbeat
+//!  │                                 reply, push tick, stop }
+//!  │     └─ enqueues unstamped OutItem's, never awaits the window
+//!  └─ writer  (sole stamper) FIFO drain -> k-window gate -> batched write_all
+//! ```
+//!
+//! The reader must not park on a full window: the S/I frame that reopens the
+//! window arrives on the read half, so blocking there deadlocks the link it is
+//! waiting for. Keeping stamping in one task is also what makes an echo land
+//! strictly ahead of the data frames queued after it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{watch, Mutex};
 
 use sim_core::config::Protocol;
 use sim_core::data::DataValue;
@@ -30,29 +45,47 @@ use crate::driver::{
 use crate::iec104::{asdu, link};
 use crate::simulation::SimulationState;
 
+/// Cause-of-transmission pseudo codes for a rejected-but-plausible command:
+/// the type id / CA that the slave does not serve becomes the cause it answers
+/// with, P/N set. Same convention the 101 face uses (`iec101::session`).
+const PSEUDO_UNKNOWN_TYPE: u8 = 44;
+const PSEUDO_UNKNOWN_COT: u8 = 45;
+const PSEUDO_UNKNOWN_CA: u8 = 46;
+
+/// Poll period while the writer waits for window room (v1 uses the same
+/// 5 ms granularity): short enough to react promptly to an ack, long enough
+/// not to spin a core while a master is silent.
+const WINDOW_POLL_MS: u64 = 5;
+
 #[derive(Debug, Clone)]
 struct Config {
     max_connections: usize,
     push_ms: u64,
-    k: u16,
-    w: u16,
+    /// t1/t2/t3 + k/w, validated at load (`simulator check`) and again here.
+    flow: sim_core::iec104_flow::Iec104Flow,
 }
 
 impl Config {
-    fn from_model(model: &Model, driver_id: &str) -> Self {
-        let options = model.drivers.get(driver_id).map(|driver| &driver.options);
+    fn from_model(model: &Model, driver_id: &str) -> anyhow::Result<Self> {
+        let driver = model
+            .drivers
+            .get(driver_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?;
         let number = |key: &str, fallback: u64| {
-            options
-                .and_then(|options| options.get(key))
+            driver
+                .options
+                .get(key)
                 .and_then(serde_yaml::Value::as_u64)
                 .unwrap_or(fallback)
         };
-        Self {
+        Ok(Self {
             max_connections: number("max_connections", 8).max(1) as usize,
             push_ms: number("push_ms", 200).max(10),
-            k: number("k", 12).clamp(1, u16::MAX as u64) as u16,
-            w: number("w", 8).clamp(1, u16::MAX as u64) as u16,
-        }
+            flow: sim_core::iec104_flow::Iec104Flow::from_options(
+                &driver.options,
+                &format!("/drivers/{driver_id}/options"),
+            )?,
+        })
     }
 }
 
@@ -66,8 +99,7 @@ pub struct Iec104Server {
     selected: BTreeSet<String>,
     push_ms: u64,
     max_connections: usize,
-    k: u16,
-    w: u16,
+    flow: sim_core::iec104_flow::Iec104Flow,
     stop: Option<watch::Sender<bool>>,
     task: Option<tokio::task::JoinHandle<()>>,
     driver_state: DriverState,
@@ -101,7 +133,7 @@ impl Iec104Server {
             .iter()
             .map(|point| point.device.clone())
             .collect();
-        let config = Config::from_model(model, driver_id);
+        let config = Config::from_model(model, driver_id)?;
         Ok(Self {
             driver_id: driver_id.to_string(),
             configured_bind,
@@ -112,8 +144,7 @@ impl Iec104Server {
             selected,
             push_ms: config.push_ms,
             max_connections: config.max_connections,
-            k: config.k,
-            w: config.w,
+            flow: config.flow,
             stop: None,
             task: None,
             driver_state: DriverState::Stopped,
@@ -171,8 +202,7 @@ impl ProtocolDriver for Iec104Server {
         let config = Config {
             max_connections: self.max_connections,
             push_ms: self.push_ms,
-            k: self.k,
-            w: self.w,
+            flow: self.flow,
         };
         self.task = Some(tokio::spawn(run_server(
             tokio_listener,
@@ -236,11 +266,11 @@ impl ProtocolDriver for Iec104Server {
             .iter()
             .map(|point| point.device.clone())
             .collect();
-        let config = Config::from_model(model, &self.driver_id);
+        let config = Config::from_model(model, &self.driver_id)
+            .map_err(|error| DriverError::Failed(self.driver_id.clone(), error.to_string()))?;
         self.max_connections = config.max_connections;
         self.push_ms = config.push_ms;
-        self.k = config.k;
-        self.w = config.w;
+        self.flow = config.flow;
         self.model_version = model.model_version;
         self.listener = Some(listener);
         self.driver_state = DriverState::Stopped;
@@ -300,132 +330,555 @@ impl Drop for ActiveGuard {
 
 async fn serve_connection(
     stream: TcpStream,
-    _addr: SocketAddr,
+    addr: SocketAddr,
+    map: Arc<Iec104Map>,
+    state: Arc<SimulationState>,
+    config: Config,
+    stop: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    let (reader, writer) = stream.into_split();
+    let shared = Arc::new(ConnShared {
+        addr,
+        seq: Mutex::new(link::SeqState::default()),
+        started: AtomicBool::new(false),
+        closed: watch::channel(false).0,
+    });
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<OutItem>();
+    let writer_task = tokio::spawn(run_writer(
+        writer,
+        rx,
+        shared.clone(),
+        config.clone(),
+        stop.clone(),
+    ));
+    let reader_result = run_reader(reader, map, state, config, stop, shared.clone(), tx).await;
+    // Dropping the sender ends the writer's drain; a t1 escape inside the
+    // writer already set `closed`, so both halves converge on teardown.
+    shared.close();
+    drop(reader_result);
+    let _ = writer_task.await;
+    Ok(())
+}
+
+/// Per-connection flow-control state shared by the reader and the writer.
+struct ConnShared {
+    /// Peer address, for the link-level warnings only (the log lines name the
+    /// master that misbehaved).
+    addr: SocketAddr,
+    /// Sequence counters. Only the writer stamps (which is what keeps N(S)
+    /// monotonic and echoes ordered ahead of their data), but the reader
+    /// observes the peer's counters, so it lives behind a lock.
+    seq: Mutex<link::SeqState>,
+    /// STARTDT gate: monitor-direction frames (GI data, spontaneous pushes)
+    /// owe a stopped peer silence; command replies answer regardless.
+    started: AtomicBool,
+    /// Teardown signal honoured by both halves. A watch rather than a plain
+    /// flag so a reader parked in `read()` wakes the moment the writer gives
+    /// up on the window; with an atomic the socket would stay half-open until
+    /// the peer noticed, which is exactly the wedge t1 exists to prevent.
+    closed: watch::Sender<bool>,
+}
+
+impl ConnShared {
+    fn close(&self) {
+        let _ = self.closed.send(true);
+    }
+
+    fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+}
+
+/// One outbound APDU awaiting the k-window gate.
+enum OutItem {
+    /// ASDU template missing its four control bytes; stamped on the way out.
+    Template(Vec<u8>),
+    /// Echo of a received I-frame with a substituted cause (also stamped).
+    Echo { recv: Vec<u8>, cot: u8 },
+    /// Already-complete APDU (U/S frames): no sequence number, never gated.
+    Raw(Vec<u8>),
+}
+
+impl OutItem {
+    /// Whether this item is monitor-direction traffic, i.e. subject to the
+    /// STARTDT gate. Command echoes answer even while stopped (the decision
+    /// matrix keeps rejecting unknown/malformed commands regardless of state).
+    fn monitor_direction(&self) -> bool {
+        matches!(self, Self::Template(_))
+    }
+}
+
+/// The connection's sequencer: sole stamper of outbound I-frames, sole writer
+/// of the socket, sole waiter on the k-window.
+///
+/// Every producer (reader dispatch, GI stream, push diff) only enqueues an
+/// unstamped [`OutItem`], so a master that stops acknowledging parks *its own*
+/// writer for at most t1 and then gets disconnected — never the global push
+/// loop, never another peer, and never the read half that would have to carry
+/// the S-frame reopening the window.
+async fn run_writer(
+    mut sock: OwnedWriteHalf,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<OutItem>,
+    conn: Arc<ConnShared>,
+    config: Config,
+    mut stop: watch::Receiver<bool>,
+) {
+    let k = config.flow.k;
+    let t1 = config.flow.t1;
+    // Popped from the queue but not yet sendable because the window is full:
+    // parked for the next iteration so the batch in hand is always flushed
+    // before anything waits.
+    let mut parked: Option<OutItem> = None;
+    loop {
+        let mut out: Vec<u8> = Vec::new();
+        let mut escaped = false;
+        // `parked` precedes the channel: it *is* the next outbound frame.
+        let first = match parked.take() {
+            Some(item) => Some(item),
+            None => tokio::select! {
+                item = rx.recv() => item,
+                _ = stop.changed() => None,
+            },
+        };
+        let Some(item) = first else { break };
+        let mut slot = Some(item);
+        // Coalesce everything already queued into ONE write. Waiting on the
+        // window is only allowed for the item that starts the batch: once frames
+        // are stamped, withholding them to wait for room would stall the very
+        // acknowledgement that reopens the window (their N(S) is already spent,
+        // and the peer cannot ack bytes it never received). So a later item that
+        // does not fit is parked for the next round, after this batch is written.
+        while let Some(item) = slot.take() {
+            if out.is_empty() || admits(&conn, k, item.monitor_direction()).await {
+                match gate_one(&conn, &mut out, item, k, t1).await {
+                    Gate::Handled => {}
+                    Gate::Escaped => {
+                        escaped = true;
+                        break;
+                    }
+                }
+                slot = rx.try_recv().ok();
+            } else {
+                slot = Some(item);
+                break;
+            }
+        }
+        // Re-queue what the window refused so the next round starts on it.
+        if let Some(item) = slot {
+            parked = Some(item);
+        }
+        if !out.is_empty() && sock.write_all(&out).await.is_err() {
+            break;
+        }
+        if escaped {
+            eprintln!(
+                "[iec104] k-window unacknowledged past t1 ({} ms, k={k}), disconnecting master",
+                t1.as_millis()
+            );
+            conn.close();
+            break;
+        }
+    }
+    conn.close();
+    let _ = sock.shutdown().await;
+}
+
+/// Outcome of passing one item through the flow-control gate.
+enum Gate {
+    /// Stamped and appended to the batch, or legitimately dropped (link gone,
+    /// or a stopped peer owed silence for monitor-direction traffic).
+    Handled,
+    /// The window stayed full for a whole t1: the peer stopped acknowledging
+    /// and the protocol-correct answer is to disconnect it.
+    Escaped,
+}
+
+/// Gate one item into the batch.
+async fn gate_one(
+    conn: &Arc<ConnShared>,
+    out: &mut Vec<u8>,
+    item: OutItem,
+    k: u16,
+    t1: Duration,
+) -> Gate {
+    // Raw APDUs (U/S frames) carry no sequence number: never window-limited.
+    // This is what lets a STARTDT CON or a t2 acknowledgement still flow while
+    // the I-frame window is saturated by an unresponsive master.
+    if let OutItem::Raw(bytes) = item {
+        out.extend_from_slice(&bytes);
+        return Gate::Handled;
+    }
+    match wait_window(conn, k, t1, item.monitor_direction()).await {
+        Window::Open => {}
+        // Link gone or the STARTDT gate closed: nothing to send, nothing wrong.
+        Window::Closed => return Gate::Handled,
+        Window::TimedOut => return Gate::Escaped,
+    }
+    let frame = {
+        let mut seq = conn.seq.lock().await;
+        match item {
+            OutItem::Template(template) => link::stamp_and_finish(&mut seq, template),
+            OutItem::Echo { recv, cot } => match asdu::build_response_echo(&recv, cot, &mut seq) {
+                Some(frame) => frame,
+                None => return Gate::Handled,
+            },
+            OutItem::Raw(_) => return Gate::Handled,
+        }
+    };
+    out.extend_from_slice(&frame);
+    Gate::Handled
+}
+
+/// Non-blocking half of the gate: does this item pass right now?
+///
+/// Shares its preconditions with [`wait_window`], and only this task stamps, so
+/// a pass here cannot turn into a park inside the gate.
+async fn admits(conn: &Arc<ConnShared>, k: u16, monitor: bool) -> bool {
+    if conn.is_closed() || (monitor && !conn.started.load(Ordering::SeqCst)) {
+        return false;
+    }
+    conn.seq.lock().await.in_flight() < k
+}
+
+/// Why [`wait_window`] returned.
+#[derive(PartialEq, Eq)]
+enum Window {
+    /// Room for one more frame; go ahead and stamp.
+    Open,
+    /// Link is gone, or the STARTDT gate closed for monitor-direction traffic.
+    Closed,
+    /// A full window survived a whole t1.
+    TimedOut,
+}
+
+/// Park until the k-window admits another frame, bounded by t1.
+///
+/// A `false` return means either the connection is already going away, the
+/// STARTDT gate closed for monitor-direction traffic, or the window stayed
+/// full for a whole t1 — the caller distinguishes those; only the last one is
+/// worth a warning, and only the last one was true a moment ago.
+async fn wait_window(conn: &Arc<ConnShared>, k: u16, t1: Duration, monitor: bool) -> Window {
+    let deadline = Instant::now() + t1;
+    loop {
+        if conn.is_closed() || (monitor && !conn.started.load(Ordering::SeqCst)) {
+            return Window::Closed;
+        }
+        if conn.seq.lock().await.in_flight() < k {
+            return Window::Open;
+        }
+        if Instant::now() >= deadline {
+            return Window::TimedOut;
+        }
+        tokio::time::sleep(Duration::from_millis(WINDOW_POLL_MS)).await;
+    }
+}
+
+/// The reader: socket intake, the protocol machine, and the three timers that
+/// do not involve sending numbered frames (t2 ack, t3 heartbeat, t1 reply wait).
+async fn run_reader(
+    mut sock: tokio::net::tcp::OwnedReadHalf,
     map: Arc<Iec104Map>,
     state: Arc<SimulationState>,
     config: Config,
     mut stop: watch::Receiver<bool>,
+    conn: Arc<ConnShared>,
+    tx: UnboundedSender<OutItem>,
 ) -> anyhow::Result<()> {
-    let (mut reader, mut writer) = stream.into_split();
-    let mut sequence = link::SeqState::default();
-    let mut started = false;
-    let mut pending = HashSet::new();
-    let mut last_sent: BTreeMap<(u16, u32), (f64, u8)> = BTreeMap::new();
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
+    let mut last_rx = Instant::now();
+    let mut testfr_sent: Option<Instant> = None;
+    let mut t2_armed: Option<Instant> = None;
+    let mut closed_rx = conn.closed.subscribe();
+    let mut pending_selects: HashSet<(u32, u8)> = HashSet::new();
+    let mut last_sent: BTreeMap<(u16, u32), (f64, u8)> = BTreeMap::new();
     let mut push = tokio::time::interval(Duration::from_millis(config.push_ms));
+    push.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     loop {
-        tokio::select! {
-            _ = stop.changed() => return Ok(()),
-            _ = push.tick() => {
-                if started
-                    && !push_changes(
-                        &mut writer,
-                        &mut sequence,
-                        &map,
-                        &state,
-                        &mut last_sent,
-                        config.k,
-                    )
+        if conn.is_closed() {
+            return Ok(());
+        }
+        // t3 fires only while no heartbeat is outstanding; once TESTFR ACT is
+        // out, t1 waits for the CON. Any inbound byte resets t3 (the peer
+        // proved the link alive) but only TESTFR CON clears the outstanding ACT.
+        let t3_timer = async {
+            match testfr_sent {
+                Some(_) => std::future::pending::<()>().await,
+                None => {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(
+                        last_rx + config.flow.t3,
+                    ))
                     .await
-                {
-                    return Ok(());
                 }
             }
-            read = reader.read(&mut chunk) => {
-                let read = read?;
-                if read == 0 {
-                    return Ok(());
+        };
+        let t1_timer = async {
+            match testfr_sent {
+                Some(sent) => {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(sent + config.flow.t1))
+                        .await
                 }
-                buffer.extend_from_slice(&chunk[..read]);
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let t2_timer = async {
+            match t2_armed {
+                Some(deadline) => {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            _ = stop.changed() => return Ok(()),
+            _ = closed_rx.changed() => return Ok(()),
+            read = sock.read(&mut chunk) => {
+                let n = match read {
+                    Ok(0) | Err(_) => return Ok(()),
+                    Ok(n) => n,
+                };
+                last_rx = Instant::now();
+                buffer.extend_from_slice(&chunk[..n]);
                 while let Some(frame) = link::take_next_apdu(&mut buffer) {
-                    if !process_frame(
+                    if !process_apdu(
                         &frame,
-                        &mut writer,
-                        &mut sequence,
+                        &conn,
+                        &config,
                         &map,
                         &state,
-                        &config,
-                        &mut started,
-                        &mut pending,
+                        &tx,
+                        &mut t2_armed,
+                        &mut testfr_sent,
+                        &mut pending_selects,
                         &mut last_sent,
-                    )
-                    .await
-                    {
+                    ).await {
                         return Ok(());
                     }
                 }
             }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn process_frame(
-    frame: &[u8],
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    sequence: &mut link::SeqState,
-    map: &Iec104Map,
-    state: &SimulationState,
-    config: &Config,
-    started: &mut bool,
-    pending: &mut HashSet<(u32, u8)>,
-    last_sent: &mut BTreeMap<(u16, u32), (f64, u8)>,
-) -> bool {
-    let kind = match link::parse_apci(frame) {
-        Ok(kind) => kind,
-        Err(_) => return false,
-    };
-    match kind {
-        link::FrameType::U(kind) => match kind {
-            link::UKind::StartDtAct => {
-                *sequence = link::SeqState::default();
-                *started = true;
-                send_u(writer, link::UKind::StartDtCon).await
-            }
-            link::UKind::StopDtAct => {
-                *started = false;
-                send_u(writer, link::UKind::StopDtCon).await
-            }
-            link::UKind::TestFrAct => send_u(writer, link::UKind::TestFrCon).await,
-            _ => true,
-        },
-        link::FrameType::S { .. } => sequence.observe_recv_sframe(frame),
-        link::FrameType::I { .. } => {
-            if !*started || !sequence.observe_recv_iframe(frame) {
-                return *started;
-            }
-            if sequence.unacked_recv >= config.w.saturating_mul(2) {
-                let ack = sequence.take_s_ack();
-                if writer.write_all(&ack).await.is_err() {
-                    return false;
+            _ = t2_timer => {
+                t2_armed = None;
+                // The deadline may have been armed before a STARTDT reset the
+                // epoch; with no debt left there is nothing to acknowledge and
+                // an idle S-frame would only confuse the peer's counters.
+                let mut seq = conn.seq.lock().await;
+                if seq.unacked_recv != 0 {
+                    let ack = seq.take_s_ack();
+                    drop(seq);
+                    if tx.send(OutItem::Raw(ack.to_vec())).is_err() {
+                        return Ok(());
+                    }
                 }
             }
-            handle_asdu(frame, writer, sequence, map, state, pending, last_sent).await
+            _ = t3_timer => {
+                testfr_sent = Some(Instant::now());
+                if tx.send(OutItem::Raw(link::build_u(link::UKind::TestFrAct).to_vec())).is_err() {
+                    return Ok(());
+                }
+            }
+            _ = t1_timer => {
+                eprintln!(
+                    "[iec104] {}: TESTFR unanswered past t1, disconnecting master",
+                    conn.addr
+                );
+                conn.close();
+                return Ok(());
+            }
+            _ = push.tick() => {
+                if conn.started.load(Ordering::SeqCst) {
+                    plan_changes(&conn, &map, &state, &mut last_sent, &tx);
+                }
+            }
         }
     }
 }
 
-async fn handle_asdu(
+/// Feed one reassembled APDU through the protocol machine. Returns false when
+/// the connection must come down (sequence error, dead channel).
+#[allow(clippy::too_many_arguments)]
+async fn process_apdu(
     frame: &[u8],
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    sequence: &mut link::SeqState,
-    map: &Iec104Map,
-    state: &SimulationState,
-    pending: &mut HashSet<(u32, u8)>,
+    conn: &Arc<ConnShared>,
+    config: &Config,
+    map: &Arc<Iec104Map>,
+    state: &Arc<SimulationState>,
+    tx: &UnboundedSender<OutItem>,
+    t2_armed: &mut Option<Instant>,
+    testfr_sent: &mut Option<Instant>,
+    pending_selects: &mut HashSet<(u32, u8)>,
+    last_sent: &mut BTreeMap<(u16, u32), (f64, u8)>,
+) -> bool {
+    match link::parse_apci(frame) {
+        Ok(link::FrameType::U(kind)) => {
+            // TESTFR CON is the only answer that satisfies an outstanding ACT.
+            if matches!(kind, link::UKind::TestFrCon) {
+                *testfr_sent = None;
+            }
+            if let Some(con) = apply_u_frame(conn, kind).await {
+                return tx.send(OutItem::Raw(link::build_u(con).to_vec())).is_ok();
+            }
+            true
+        }
+        Ok(link::FrameType::S { .. }) => {
+            let accepted = conn.seq.lock().await.observe_recv_sframe(frame);
+            if !accepted {
+                eprintln!(
+                    "[iec104] {}: S-frame N(R) outside the send window, cutting link",
+                    conn.addr
+                );
+                conn.close();
+                return false;
+            }
+            true
+        }
+        Ok(link::FrameType::I { .. }) => {
+            let mut seq = conn.seq.lock().await;
+            let accepted = seq.observe_recv_iframe(frame);
+            let outcome = if accepted {
+                t2_after_recv(
+                    Instant::now(),
+                    *t2_armed,
+                    seq.unacked_recv,
+                    config.flow.w,
+                    config.flow.t2,
+                )
+            } else {
+                T2Outcome {
+                    ack_now: false,
+                    arm_at: *t2_armed,
+                }
+            };
+            drop(seq);
+            if !accepted {
+                // N(S) errors are unrecoverable on a 104 connection.
+                eprintln!(
+                    "[iec104] {}: I-frame N(S) out of order, cutting link",
+                    conn.addr
+                );
+                conn.close();
+                return false;
+            }
+            if outcome.ack_now {
+                let ack = conn.seq.lock().await.take_s_ack();
+                if tx.send(OutItem::Raw(ack.to_vec())).is_err() {
+                    return false;
+                }
+                *t2_armed = None;
+            } else {
+                *t2_armed = outcome.arm_at;
+            }
+            dispatch_asdu(frame, conn, map, state, tx, pending_selects, last_sent).await
+        }
+        Err(_) => {
+            // Desync inside an APDU body: stay silent and resync on the next START.
+            true
+        }
+    }
+}
+
+/// STARTDT/STOPDT/TESTFR handling. A STARTDT restarts the sequence counters:
+/// the new epoch's numbers have nothing to do with the previous one.
+async fn apply_u_frame(conn: &Arc<ConnShared>, kind: link::UKind) -> Option<link::UKind> {
+    match kind {
+        link::UKind::StartDtAct => {
+            // A new data-transfer epoch starts with fresh counters: the
+            // peer's numbers from the previous STARTDT have nothing to do
+            // with this one, and carrying our own in-flight watermark over
+            // would mis-age the new epoch's window.
+            *conn.seq.lock().await = link::SeqState::default();
+            conn.started.store(true, Ordering::SeqCst);
+            Some(link::UKind::StartDtCon)
+        }
+        link::UKind::StopDtAct => {
+            conn.started.store(false, Ordering::SeqCst);
+            Some(link::UKind::StopDtCon)
+        }
+        link::UKind::TestFrAct => Some(link::UKind::TestFrCon),
+        link::UKind::StartDtCon | link::UKind::StopDtCon | link::UKind::TestFrCon => None,
+    }
+}
+
+/// Acknowledgement decision after one inbound I-frame (mirrors v1's E3 rule):
+/// reaching `w` frames of debt acks immediately, otherwise the deadline
+/// anchored at the *first* unconfirmed frame wins and is never extended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct T2Outcome {
+    ack_now: bool,
+    arm_at: Option<Instant>,
+}
+
+fn t2_after_recv(
+    now: Instant,
+    armed: Option<Instant>,
+    unacked_recv_shifted: u16,
+    w_frames: u16,
+    t2: Duration,
+) -> T2Outcome {
+    let threshold = u32::from(w_frames) * 2;
+    let unacked = u32::from(unacked_recv_shifted);
+    if unacked >= threshold && threshold > 0 {
+        T2Outcome {
+            ack_now: true,
+            arm_at: None,
+        }
+    } else if unacked == 0 {
+        T2Outcome {
+            ack_now: false,
+            arm_at: None,
+        }
+    } else {
+        T2Outcome {
+            ack_now: false,
+            arm_at: Some(armed.unwrap_or(now + t2)),
+        }
+    }
+}
+
+/// ASDU-side dispatch of a received I-frame. Framing and sequence checks
+/// already passed upstream.
+async fn dispatch_asdu(
+    frame: &[u8],
+    conn: &Arc<ConnShared>,
+    map: &Arc<Iec104Map>,
+    state: &Arc<SimulationState>,
+    tx: &UnboundedSender<OutItem>,
+    pending_selects: &mut HashSet<(u32, u8)>,
     last_sent: &mut BTreeMap<(u16, u32), (f64, u8)>,
 ) -> bool {
     let peeled = match asdu::peel(frame) {
         Ok(peeled) => peeled,
-        Err(_) => return true,
+        Err(_) => {
+            return tx
+                .send(OutItem::Echo {
+                    recv: frame.to_vec(),
+                    cot: PSEUDO_UNKNOWN_TYPE | asdu::pn::NEG,
+                })
+                .is_ok()
+        }
     };
+    if !map.has_ca(peeled.ca) {
+        return tx
+            .send(OutItem::Echo {
+                recv: frame.to_vec(),
+                cot: PSEUDO_UNKNOWN_CA | asdu::pn::NEG,
+            })
+            .is_ok();
+    }
     match peeled.ti {
         asdu::TI_C_IC => {
             let verdict = asdu::check_gi(&peeled);
             let Some(cot) = verdict.response_cot() else {
                 return true;
             };
-            if !send_echo(writer, sequence, frame, cot).await {
+            if tx
+                .send(OutItem::Echo {
+                    recv: frame.to_vec(),
+                    cot,
+                })
+                .is_err()
+            {
                 return false;
             }
             if verdict != asdu::GiVerdict::Accept {
@@ -435,87 +888,144 @@ async fn handle_asdu(
                 let Some(value) = state.value(&point.device, &point.variable) else {
                     continue;
                 };
-                let template = monitored_template(point, &value, asdu::COT_INTERROGATED);
-                if !send_i(writer, sequence, template).await {
+                if tx
+                    .send(OutItem::Template(monitored_template(
+                        point,
+                        &value,
+                        asdu::COT_INTERROGATED,
+                    )))
+                    .is_err()
+                {
                     return false;
                 }
             }
-            send_echo(writer, sequence, frame, asdu::COT_ACTTERM).await
+            tx.send(OutItem::Echo {
+                recv: frame.to_vec(),
+                cot: asdu::COT_ACTTERM,
+            })
+            .is_ok()
         }
         asdu::TI_C_CS => {
             let verdict = asdu::check_clock_sync(&peeled);
             match verdict.response_cot() {
-                Some(cot) => send_echo(writer, sequence, frame, cot).await,
-                None => true,
+                Some(cot) => tx.send(OutItem::Echo {
+                    recv: frame.to_vec(),
+                    cot,
+                }),
+                None => Ok(()),
             }
+            .is_ok()
         }
         ti @ 45..=51 => {
-            if peeled.cot != asdu::COT_ACTIVATION {
-                return send_echo(writer, sequence, frame, asdu::COT_ACTCON | asdu::pn::NEG).await;
-            }
-            let Some(control) = asdu::decode_control(&peeled) else {
-                return send_echo(writer, sequence, frame, asdu::COT_ACTCON | asdu::pn::NEG).await;
-            };
-            if control.ti() != ti {
-                return send_echo(writer, sequence, frame, asdu::COT_ACTCON | asdu::pn::NEG).await;
-            }
-            let Some(point) = map
-                .get(peeled.ca, control.ioa())
-                .filter(|point| point.ti == control.monitor_ti() && point.writable)
-            else {
-                return send_echo(writer, sequence, frame, asdu::COT_ACTCON | asdu::pn::NEG).await;
-            };
-            let current = state
-                .value(&point.device, &point.variable)
-                .map(|value| value_as_f64(&value))
-                .unwrap_or(0.0);
-            let outcome = asdu::apply_control(control, current);
-            let asdu::CommandOutcome::Write(value) = outcome else {
-                return send_echo(writer, sequence, frame, asdu::COT_ACTCON | asdu::pn::NEG).await;
-            };
-            let key = (control.ioa(), control.ti());
-            if control.select() {
-                pending.insert(key);
-                return send_echo(writer, sequence, frame, asdu::COT_ACTCON).await;
-            }
-            let selected = pending.remove(&key);
-            let value = if point.data_type == DataType::Bool {
-                Value::Bool(value != 0.0)
-            } else {
-                Value::Float(value)
-            };
-            if state
-                .write(&point.device, &point.variable, value, WriteSource::Protocol)
-                .is_err()
-            {
-                return send_echo(writer, sequence, frame, asdu::COT_ACTCON | asdu::pn::NEG).await;
-            }
-            if !send_echo(writer, sequence, frame, asdu::COT_ACTCON).await {
-                return false;
-            }
-            let current = state
-                .value(&point.device, &point.variable)
-                .map(|value| (value_as_f64(&value), qds(&value)))
-                .unwrap_or((0.0, 0));
-            last_sent.insert((point.ca, point.ioa), current);
-            if selected {
-                send_echo(writer, sequence, frame, asdu::COT_ACTTERM).await
-            } else {
-                true
-            }
+            deny_or_execute(
+                frame,
+                &peeled,
+                ti,
+                conn,
+                map,
+                state,
+                tx,
+                pending_selects,
+                last_sent,
+            )
+            .await
         }
-        _ => send_echo(writer, sequence, frame, asdu::COT_ACTCON | asdu::pn::NEG).await,
+        _ => tx
+            .send(OutItem::Echo {
+                recv: frame.to_vec(),
+                cot: PSEUDO_UNKNOWN_TYPE | asdu::pn::NEG,
+            })
+            .is_ok(),
     }
 }
 
-async fn push_changes(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    sequence: &mut link::SeqState,
-    map: &Iec104Map,
-    state: &SimulationState,
+/// The 45..=51 control matrix: same outcome ladder as before, only the reply
+/// path changed (enqueue instead of write).
+#[allow(clippy::too_many_arguments)]
+async fn deny_or_execute(
+    frame: &[u8],
+    peeled: &asdu::CmdPeel,
+    ti: u8,
+    _conn: &Arc<ConnShared>,
+    map: &Arc<Iec104Map>,
+    state: &Arc<SimulationState>,
+    tx: &UnboundedSender<OutItem>,
+    pending_selects: &mut HashSet<(u32, u8)>,
     last_sent: &mut BTreeMap<(u16, u32), (f64, u8)>,
-    _k: u16,
 ) -> bool {
+    let deny = |cot: u8, tx: &UnboundedSender<OutItem>| {
+        tx.send(OutItem::Echo {
+            recv: frame.to_vec(),
+            cot,
+        })
+        .is_ok()
+    };
+    let Some(control) = (peeled.cot == asdu::COT_ACTIVATION)
+        .then(|| asdu::decode_control(peeled))
+        .flatten()
+        .filter(|control| control.ti() == ti)
+    else {
+        let reply = match peeled.cot {
+            asdu::COT_ACTIVATION => asdu::COT_ACTCON | asdu::pn::NEG,
+            asdu::COT_DEACT => asdu::COT_DEACTCON | asdu::pn::NEG,
+            _ => PSEUDO_UNKNOWN_COT | asdu::pn::NEG,
+        };
+        return deny(reply, tx);
+    };
+    let Some(point) = map
+        .get(peeled.ca, control.ioa())
+        .filter(|point| point.ti == control.monitor_ti() && point.writable)
+    else {
+        return deny(asdu::COT_ACTCON | asdu::pn::NEG, tx);
+    };
+    let current = state
+        .value(&point.device, &point.variable)
+        .map(|value| value_as_f64(&value))
+        .unwrap_or(0.0);
+    let asdu::CommandOutcome::Write(value) = asdu::apply_control(control, current) else {
+        return deny(asdu::COT_ACTCON | asdu::pn::NEG, tx);
+    };
+    let key = (control.ioa(), control.ti());
+    if control.select() {
+        pending_selects.insert(key);
+        return deny(asdu::COT_ACTCON, tx);
+    }
+    let selected = pending_selects.remove(&key);
+    let value = if point.data_type == DataType::Bool {
+        Value::Bool(value != 0.0)
+    } else {
+        Value::Float(value)
+    };
+    if state
+        .write(&point.device, &point.variable, value, WriteSource::Protocol)
+        .is_err()
+    {
+        return deny(asdu::COT_ACTCON | asdu::pn::NEG, tx);
+    }
+    if !deny(asdu::COT_ACTCON, tx) {
+        return false;
+    }
+    let current = state
+        .value(&point.device, &point.variable)
+        .map(|value| (value_as_f64(&value), qds(&value)))
+        .unwrap_or((0.0, 0));
+    last_sent.insert((point.ca, point.ioa), current);
+    if selected {
+        return deny(asdu::COT_ACTTERM, tx);
+    }
+    true
+}
+
+/// Queue COT=3 frames for points whose projected value or quality moved since
+/// we last told the peer. A write executed locally (control path) records its
+/// own outcome in `last_sent`, so it does not also arrive as a spontaneous.
+fn plan_changes(
+    conn: &Arc<ConnShared>,
+    map: &Arc<Iec104Map>,
+    state: &Arc<SimulationState>,
+    last_sent: &mut BTreeMap<(u16, u32), (f64, u8)>,
+    tx: &UnboundedSender<OutItem>,
+) {
     for point in &map.points {
         let Some(value) = state.value(&point.device, &point.variable) else {
             continue;
@@ -526,12 +1036,11 @@ async fn push_changes(
             continue;
         }
         let template = monitored_template(point, &value, asdu::COT_SPONTANEOUS);
-        if !send_i(writer, sequence, template).await {
-            return false;
+        if conn.is_closed() || tx.send(OutItem::Template(template)).is_err() {
+            return;
         }
         last_sent.insert(key, current);
     }
-    true
 }
 
 fn monitored_template(point: &Iec104Point, value: &DataValue, cot: u8) -> Vec<u8> {
@@ -555,29 +1064,4 @@ pub(crate) fn qds(value: &DataValue) -> u8 {
         Quality::Uncertain => 0x40,
         Quality::Bad => 0x80,
     }
-}
-
-async fn send_i(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    sequence: &mut link::SeqState,
-    template: Vec<u8>,
-) -> bool {
-    let frame = link::stamp_and_finish(sequence, template);
-    writer.write_all(&frame).await.is_ok()
-}
-
-async fn send_echo(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    sequence: &mut link::SeqState,
-    received: &[u8],
-    cot: u8,
-) -> bool {
-    let Some(frame) = asdu::build_response_echo(received, cot, sequence) else {
-        return false;
-    };
-    writer.write_all(&frame).await.is_ok()
-}
-
-async fn send_u(writer: &mut tokio::net::tcp::OwnedWriteHalf, kind: link::UKind) -> bool {
-    writer.write_all(&link::build_u(kind)).await.is_ok()
 }

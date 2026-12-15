@@ -6,6 +6,7 @@ pub mod config;
 pub mod data;
 pub mod error;
 pub mod iec101_map;
+pub mod iec104_flow;
 pub mod iec104_map;
 pub mod modbus_map;
 pub mod model;

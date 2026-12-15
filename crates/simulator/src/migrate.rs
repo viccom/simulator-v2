@@ -380,6 +380,28 @@ pub fn migrate(config: &Mapping, points: &Mapping) -> Result<Mapping, String> {
         let mut options = Mapping::new();
         if let Some(m) = iec104 {
             copy_options(m, &["max_connections", "push_ms"], &mut options);
+            // v1 keeps all five flow-control numbers in a nested `timing:`
+            // block and spells the timers in seconds; v2 flattens them into
+            // `options` and uses milliseconds for every timing key (D69).
+            // Carrying them over matters now that the slave enforces the
+            // window: dropping them would migrate a tuned master onto
+            // default timers and change how it is supervised.
+            if let Some(timing) = m.get(Value::from("timing")).and_then(Value::as_mapping) {
+                for key in ["k", "w"] {
+                    if let Some(value) = timing.get(Value::from(key)) {
+                        options.insert(Value::from(key), value.clone());
+                    }
+                }
+                for (from, to) in [("t1", "t1_ms"), ("t2", "t2_ms"), ("t3", "t3_ms")] {
+                    if let Some(seconds) = timing.get(Value::from(from)).and_then(Value::as_u64) {
+                        let ms = seconds.saturating_mul(1000);
+                        options.insert(
+                            Value::from(to),
+                            Value::from(i64::try_from(ms).unwrap_or(i64::MAX)),
+                        );
+                    }
+                }
+            }
         }
         drivers.insert(
             Value::from("iec104_main"),

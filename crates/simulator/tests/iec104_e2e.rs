@@ -115,19 +115,31 @@ fn send(stream: &mut TcpStream, frame: &[u8]) {
     stream.write_all(frame).unwrap();
 }
 
-fn recv(stream: &mut TcpStream) -> Vec<u8> {
+/// Read one APDU and keep the slave's k-window open the way a compliant master
+/// must (T6.3): every I-frame we take in advances our receive counter, which we
+/// push straight back with an S-frame.
+///
+/// Before the slave enforced the send window this was invisible — a master that
+/// never acknowledges used to be served regardless, which is exactly what the
+/// window exists to prevent.
+fn recv(stream: &mut TcpStream, sequence: &mut link::SeqState) -> Vec<u8> {
     let mut head = [0u8; 2];
     stream.read_exact(&mut head).unwrap();
     let len = usize::from(head[1]) + 2;
     let mut frame = vec![0u8; len];
     frame[..2].copy_from_slice(&head);
     stream.read_exact(&mut frame[2..]).unwrap();
+    if let Ok(link::FrameType::I { send_seq, .. }) = link::parse_apci(&frame) {
+        // N(R) is the next N(S) we expect, in shifted (wire) form.
+        sequence.rsn = send_seq.wrapping_mul(2).wrapping_add(2);
+        send(stream, &link::build_s(sequence.rsn));
+    }
     frame
 }
 
-fn start_dt(stream: &mut TcpStream) {
+fn start_dt(stream: &mut TcpStream, sequence: &mut link::SeqState) {
     send(stream, &link::build_u(link::UKind::StartDtAct));
-    let response = recv(stream);
+    let response = recv(stream, sequence);
     assert_eq!(
         link::parse_apci(&response),
         Ok(link::FrameType::U(link::UKind::StartDtCon))
@@ -188,13 +200,17 @@ fn peel_i(frame: &[u8]) -> Option<asdu::CmdPeel> {
     }
 }
 
-fn wait_for<F>(stream: &mut TcpStream, mut predicate: F) -> asdu::CmdPeel
+fn wait_for<F>(
+    stream: &mut TcpStream,
+    sequence: &mut link::SeqState,
+    mut predicate: F,
+) -> asdu::CmdPeel
 where
     F: FnMut(&asdu::CmdPeel) -> bool,
 {
     let mut seen = Vec::new();
     for _ in 0..100 {
-        let frame = recv(stream);
+        let frame = recv(stream, sequence);
         let Some(peeled) = peel_i(&frame) else {
             continue;
         };
@@ -212,10 +228,17 @@ where
 }
 
 /// Next control echo for `ti` carrying `cot` (P/N masked off in [`CmdPeel`]).
-fn wait_for_echo(stream: &mut TcpStream, stage: &str, ti: u8, cot: u8, neg: bool) -> asdu::CmdPeel {
+fn wait_for_echo(
+    stream: &mut TcpStream,
+    sequence: &mut link::SeqState,
+    stage: &str,
+    ti: u8,
+    cot: u8,
+    neg: bool,
+) -> asdu::CmdPeel {
     let mut seen = Vec::new();
     for _ in 0..400 {
-        let frame = recv(stream);
+        let frame = recv(stream, sequence);
         let Some(peeled) = peel_i(&frame) else {
             continue;
         };
@@ -236,16 +259,16 @@ fn wait_for_echo(stream: &mut TcpStream, stage: &str, ti: u8, cot: u8, neg: bool
 async fn iec104_select_execute_matrix_and_negative_confirms() {
     let harness = Harness::new("controls").await;
     let mut stream = connect(&harness.addr);
-    start_dt(&mut stream);
-
     // IOA 300 (`cmd`, M_SP_NA_1 monitor) is read_write; IOA 301 (`setpoint`) is
     // a float setpoint; IOA 1 (`toggle`) and IOA 100 (`locked`) are read-only.
     let mut seq = link::SeqState::default();
+    start_dt(&mut stream, &mut seq);
 
     // 1) select must be acknowledged without moving the value.
     send(&mut stream, &control_select(&mut seq, 300, true));
     let echo = wait_for_echo(
         &mut stream,
+        &mut seq,
         "select-actcon",
         asdu::TI_C_SC,
         asdu::COT_ACTCON,
@@ -263,6 +286,7 @@ async fn iec104_select_execute_matrix_and_negative_confirms() {
     send(&mut stream, &control_single(&mut seq, 300, true));
     let actcon = wait_for_echo(
         &mut stream,
+        &mut seq,
         "execute-actcon",
         asdu::TI_C_SC,
         asdu::COT_ACTCON,
@@ -275,6 +299,7 @@ async fn iec104_select_execute_matrix_and_negative_confirms() {
     );
     wait_for_echo(
         &mut stream,
+        &mut seq,
         "execute-actterm",
         asdu::TI_C_SC,
         asdu::COT_ACTTERM,
@@ -291,6 +316,7 @@ async fn iec104_select_execute_matrix_and_negative_confirms() {
     send(&mut stream, &control_setpoint(&mut seq, 301, 33.25));
     wait_for_echo(
         &mut stream,
+        &mut seq,
         "setpoint-actcon",
         asdu::TI_C_SE_NC,
         asdu::COT_ACTCON,
@@ -308,6 +334,7 @@ async fn iec104_select_execute_matrix_and_negative_confirms() {
     send(&mut stream, &control_setpoint(&mut seq, 100, 99.0));
     let denied = wait_for_echo(
         &mut stream,
+        &mut seq,
         "readonly-denied",
         asdu::TI_C_SE_NC,
         asdu::COT_ACTCON,
@@ -326,6 +353,7 @@ async fn iec104_select_execute_matrix_and_negative_confirms() {
     send(&mut stream, &control_setpoint(&mut seq, 301, 44.5));
     let plain = wait_for_echo(
         &mut stream,
+        &mut seq,
         "plain-execute",
         asdu::TI_C_SE_NC,
         asdu::COT_ACTCON,
@@ -343,7 +371,7 @@ async fn iec104_select_execute_matrix_and_negative_confirms() {
     //    N(S) keeps advancing on the shared sequence state: the link layer drops
     //    out-of-order I-frames, so a fresh SeqState here would be a test bug.
     send(&mut stream, &command_frame(&mut seq, 52, 1, &[1, 0, 0, 1]));
-    let unknown = wait_for_echo(&mut stream, "unknown-ti-denied", 52, asdu::COT_ACTCON, true);
+    let unknown = wait_for_echo(&mut stream, &mut seq, "unknown-ti-denied", 52, 44, true);
     assert!(
         unknown.neg,
         "unsupported control TI must be negatively confirmed"
@@ -355,25 +383,24 @@ async fn iec104_select_execute_matrix_and_negative_confirms() {
         &mut stream,
         &command_frame(&mut seq, asdu::TI_C_SC, 7, &[ioa[0], ioa[1], ioa[2], 0]),
     );
-    let other_ca = wait_for(&mut stream, |peeled: &asdu::CmdPeel| {
+    let other_ca = wait_for(&mut stream, &mut seq, |peeled: &asdu::CmdPeel| {
         peeled.ti == asdu::TI_C_SC && peeled.ca == 7 && peeled.neg
     });
-    assert_eq!(other_ca.cot, asdu::COT_ACTCON);
+    assert_eq!(other_ca.cot, 46);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn iec104_gi_cot3_quality_control_clock_and_reconnect() {
     let harness = Harness::new("main").await;
     let mut stream = connect(&harness.addr);
-    start_dt(&mut stream);
-
     let mut sequence = link::SeqState::default();
+    start_dt(&mut stream, &mut sequence);
     send(&mut stream, &gi_frame(&mut sequence, 1));
     let mut seen_actcon = false;
     let mut seen_locked = false;
     let mut seen_quality = false;
     for _ in 0..20 {
-        let peeled = match peel_i(&recv(&mut stream)) {
+        let peeled = match peel_i(&recv(&mut stream, &mut sequence)) {
             Some(peeled) => peeled,
             None => continue,
         };
@@ -406,11 +433,15 @@ async fn iec104_gi_cot3_quality_control_clock_and_reconnect() {
     }
     assert!(seen_actcon && seen_locked && seen_quality);
 
-    let spontaneous = wait_for(&mut stream, |peeled| peeled.cot == asdu::COT_SPONTANEOUS);
+    let spontaneous = wait_for(&mut stream, &mut sequence, |peeled| {
+        peeled.cot == asdu::COT_SPONTANEOUS
+    });
     assert!([asdu::TI_M_SP_NA, asdu::TI_M_ME_NC].contains(&spontaneous.ti));
 
     send(&mut stream, &control_single(&mut sequence, 300, true));
-    let control_echo = wait_for(&mut stream, |peeled| peeled.ti == asdu::TI_C_SC);
+    let control_echo = wait_for(&mut stream, &mut sequence, |peeled| {
+        peeled.ti == asdu::TI_C_SC
+    });
     assert_eq!(control_echo.cot, asdu::COT_ACTCON);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
@@ -419,7 +450,9 @@ async fn iec104_gi_cot3_quality_control_clock_and_reconnect() {
     );
 
     send(&mut stream, &control_setpoint(&mut sequence, 301, 12.5));
-    let setpoint_echo = wait_for(&mut stream, |peeled| peeled.ti == asdu::TI_C_SE_NC);
+    let setpoint_echo = wait_for(&mut stream, &mut sequence, |peeled| {
+        peeled.ti == asdu::TI_C_SE_NC
+    });
     assert_eq!(setpoint_echo.cot, asdu::COT_ACTCON);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
@@ -428,15 +461,17 @@ async fn iec104_gi_cot3_quality_control_clock_and_reconnect() {
     );
 
     send(&mut stream, &clock_sync_frame(&mut sequence));
-    let clock_echo = wait_for(&mut stream, |peeled| peeled.ti == asdu::TI_C_CS);
+    let clock_echo = wait_for(&mut stream, &mut sequence, |peeled| {
+        peeled.ti == asdu::TI_C_CS
+    });
     assert_eq!(clock_echo.cot, asdu::COT_ACTCON);
 
     drop(stream);
     let mut second = connect(&harness.addr);
-    start_dt(&mut second);
     let mut second_sequence = link::SeqState::default();
+    start_dt(&mut second, &mut second_sequence);
     send(&mut second, &gi_frame(&mut second_sequence, 1));
-    let gi_data = wait_for(&mut second, |peeled| {
+    let gi_data = wait_for(&mut second, &mut second_sequence, |peeled| {
         peeled.ti == asdu::TI_M_ME_NC && peeled.cot == asdu::COT_INTERROGATED
     });
     assert!(gi_data.body.len() >= 8);
@@ -503,14 +538,14 @@ async fn iec104_rebuild_replaces_projection_and_reports_new_model_version() {
     // GI on the new listener must serve the replacement layout: IOA 777 present
     // with the constant value, IOA 100 gone because no point maps to it anymore.
     let mut stream = connect(harness.server.bind_addr());
-    start_dt(&mut stream);
     let mut seq = link::SeqState::default();
+    start_dt(&mut stream, &mut seq);
     send(&mut stream, &gi_frame(&mut seq, 1));
 
     let mut seen_new = None;
     let mut seen_old = false;
     for _ in 0..40 {
-        let Some(peeled) = peel_i(&recv(&mut stream)) else {
+        let Some(peeled) = peel_i(&recv(&mut stream, &mut seq)) else {
             continue;
         };
         if peeled.cot != asdu::COT_INTERROGATED || peeled.ti != asdu::TI_M_ME_NC {
@@ -544,6 +579,7 @@ async fn iec104_rebuild_replaces_projection_and_reports_new_model_version() {
     send(&mut stream, &control_setpoint(&mut seq, 777, 5.0));
     let denied = wait_for_echo(
         &mut stream,
+        &mut seq,
         "rebuilt-readonly-denied",
         asdu::TI_C_SE_NC,
         asdu::COT_ACTCON,

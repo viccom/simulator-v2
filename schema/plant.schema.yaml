@@ -772,6 +772,9 @@ $defs:
         additionalProperties: true
         description: >-
           协议专属选项（开放对象，取值由 sim-core 语义校验强制）。
+          IEC104/IEC101 另有链路监督键 t1_ms/t2_ms/t3_ms/k/w
+          （默认 15000/10000/20000/12/8；校验 t2<t1<t3、k>=1、w<=floor(2k/3)，
+          见 docs/config-reference.md §2.3 与 decisions.md D69）。
           transport: tcp | rtu（缺省 tcp）。transport: rtu 时另有
           baud（白名单，默认 9600）、data_bits（5..=8，默认 8）、
           stop_bits（1|2，默认 1）、parity（none|even|odd，默认 none）；

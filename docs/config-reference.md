@@ -89,6 +89,25 @@ devices:
   `m_me_na_1(9)`、`m_me_nb_1(11)`、`m_me_nc_1(13)`；缺省 bool→1，数值→13。
 - 101 用独立 `bindings.iec101` 地址空间（1 字节 CA、独立 IOA）；串口参数在驱动
   `options`（`baud/data_bits/stop_bits/parity/link_addr`）。
+- **链路监督**（104 与 101 共用同一套键，T6.3/D69）：`options` 里的
+  `t1_ms` / `t2_ms` / `t3_ms` / `k` / `w`，默认 15000 / 10000 / 20000 / 12 / 8
+  （与 v1 的秒制默认值等值）。语义：
+
+  | 键 | 含义 |
+  |---|---|
+  | `k` | 在途未确认 I 帧上限。发送侧每写一批都过这个门，满了就停在该连接自己的队列上 |
+  | `w` | 收到 `w` 个 I 帧立即回 S 帧确认；不足则最迟 `t2` 后回 |
+  | `t1_ms` | 窗口保持满的上限。超过即**断开该 master**（其他连接不受影响）；也是 TESTFR 应答等待 |
+  | `t2_ms` | 延迟确认上限 |
+  | `t3_ms` | 入向静默该久则**主动发 TESTFR ACT**；只有 TESTFR CON 算作应答 |
+
+  校验在 `simulator check` 阶段完成，规则 `t2_ms < t1_ms < t3_ms`、`k >= 1`、
+  `w <= floor(2k/3)`（k=0 会把发送门在出生时锁死；w 太大则我方确认永远追不上对端发送窗口）。
+  这五项属协议栈参数，改动一律 `restart-required`。
+  从 v1 迁移时 `iec104.timing` 块（秒制、嵌套）会被展平并换算成毫秒
+  （`tests/migration.rs::iec104_timing_seconds_become_millisecond_options`）。
+- **未识别 TI 回 `COT 44|P/N`，非本实例映射的 CA 回 `COT 46|P/N`**（与 101 面同形态，D72）。
+  其余负确认（只读点、未映射 IOA、类型不匹配、未定义 DCS|RCS）仍是 `COT 7|P/N`。
 
 ### 2.4 其他协议
 
@@ -176,6 +195,8 @@ drivers:
 - `GET /api/v1/features` 只报告实际编入的驱动；未编入的协议启用时报 Unsupported。
 - `POST /api/v1/config/reload` 重新读取当前配置文件；`PUT /api/v1/drivers/{id}` 只允许
   live 兼容变更，`bind/protocol/options/transport` 变更返回 `restart-required`。
+- 协议栈参数（`bind`/`protocol`/`transport`/串口参数/`t1_ms`~`w`）改动一律
+  `restart-required`；只有 `enabled`/`devices`/`filter` 这类投影选择是 live。
 - 实际可用端点见 `docs/architecture.md` §7.3「已实现」清单；`GET /metrics`、
   `GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、
   `POST /api/v1/devices/{id}/reload` 等**尚未实现**（M6，T6.2）。
