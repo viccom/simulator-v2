@@ -486,7 +486,8 @@ REST 写 44 → RTU 读回），并断言退出码 0：
 逐点保留；无源点成 `owner: client`/`RW`（v1 客户端最后写入语义，D60）；
 S7/MELSEC/FINS/EIP/DLMS/RTU opt-in 段的 `point:` 引用改写为 `device.variable`。
 
-差分（v1 无 lib target，首拍值按 v1 `src/model.rs` 源码语义钉死）：
+差分（**未做 v1/v2 双进程响应比对**：v1 无 lib target，属偏差 D64 → T6.1；此处的基线是
+按 v1 `src/model.rs` 源码语义钉死的首拍值 + 迁移投影逐点比对，因此**线格式级差异未被覆盖**）：
 
     cargo test -j 2 -p simulator --test differential
     -> source_values_match_v1_first_tick ... ok

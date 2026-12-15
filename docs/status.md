@@ -7,9 +7,9 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done**（M5 final gate 已通过） |
-| 当前 task | M5 / T5.11 final gate 已完成 |
-| 下一个动作 | 无（M5 收口）；后续版本/新需求另行立项 |
+| 当前 milestone | **M1–M5 done**；M5 收口补漏（T5.12/T5.13）进行中 |
+| 当前 task | T5.11 已完成；审查新增 T5.12（字序测试）与 T5.13（D37 告警）待实现 |
+| 下一个动作 | 实现 T5.12 与 T5.13，然后重跑 `just gate` |
 | 阻塞 | 无 |
 | 最近代码提交 | M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration/differential、`6a8afb2` type library；final gate commit 见 HEAD |
 | 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0）：workspace 141 例；七协议 e2e + RTU + migration/differential/examples + full smoke + feature matrix |
@@ -23,7 +23,7 @@
 | M2 sim-lua | done | VM/沙箱/ctx/热加载/physics/储罐 |
 | M3 Modbus + OPC UA + REST | done | Modbus 多 unit、OPC UA 地址空间、REST/SSE、跨协议 e2e |
 | M4 DriverManager + IEC104 | done | feature matrix、Manager/动态 config、IEC104 e2e |
-| M5 其余协议 + 迁移 | done | T5.1–T5.11 全部完成；final gate 绿 |
+| M5 其余协议 + 迁移 | done | T5.1–T5.11 完成 + final gate 绿；收口补漏 T5.12/T5.13 进行中 |
 
 ## 3. M1 任务
 
@@ -136,6 +136,8 @@
 | T5.9 v1 migration + differential | done | `migrate.rs` + `simulator migrate` CLI；`tests/migration.rs` 2 例、`tests/differential.rs` 4 例；真实 100 点 v1 fixture |
 | T5.10 设备类型库 + examples | done | `types/` 8 类模板；`new-device` CLI；`tests/examples.rs` 3 例；`docs/config-reference.md` |
 | T5.11 final gate | done | `just gate-full` EXIT=0；workspace 141；全协议 e2e + full smoke + 文档收口 |
+| T5.12 MELSEC/FINS 字序 high_low | pending | 审查发现：实现有 HighLow 分支但零断言（T5.5/T5.6 计划列了「字序」） |
+| T5.13 D37 无质量协议质量告警 | pending | 审查发现：7 个无质量面只取 value，degraded 的 Bad 静默返回（形态见 D63） |
 
 ### 2026-12-15 / M5 / T5.8 Modbus RTU
 
@@ -147,6 +149,20 @@
 - 门禁：`just gate-full` 全绿；default 档 121 测试通过，RTU 档 simulator 84。
 
 ## 6. 已知未覆盖 / 下一步
+
+### 2026-12-16 审查结论（计划 vs 代码，逐条读断言核对）
+
+- **T5.9 的「v1/v2 双跑响应差分」未实现**，正式记为偏差 D64，转 T6.1。当前差分是
+  「按 v1 源码语义钉死首拍值 + 投影逐点比对」，**线格式级差异未覆盖**（如 v1 Modbus
+  由独立线程刷存储、比 REST 滞后一个 `update_ms`）。
+- **MELSEC/FINS `word_order: high_low` 零测试** → T5.12（本轮补）。
+- **D37 在无质量协议上未落地**（degraded 的 Bad 值静默返回）→ T5.13（本轮补，形态见 D63）。
+- 覆盖不足、本轮不补：S7 的 PE/PA 未测（T6.5）、PMU 单位未断言（T6.6）、
+  `feature_gates` full 档未入 just 门禁（T6.7）、`driver_manager` 缺单实例 stop 隔离断言（T6.8）。
+- **架构文档超前于实现**：`GET /metrics`、`GET /api/v1/drivers`、
+  `POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、
+  `POST /api/v1/devices/{id}/reload` 均未实现；`architecture.md` §7.3 已拆成
+  「已实现 / 尚未实现」两组，`rest.enable_web` 标注为保留字段（D62）→ T6.2。
 
 - M5 已收口。后续候选：IEC104 发送侧 k 窗口/t1/t2/t3、跨设备因果、历史数据、完整 61850/companion、
   Web/云/多租户/认证——均**未**在 M5 实现，另行立项。

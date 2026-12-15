@@ -273,7 +273,7 @@ Lua 运行参数：顶层 `lua` 是默认值，`device.lua` 覆盖。
 | `fail_threshold` | 3 | 连续回调失败达到该次数后进入 degraded |
 | `watch` | true | 是否监听脚本文件变化并热加载 |
 
-进入 degraded 后停止调用 `on_tick`，保持最后值并置 `Bad`，写请求拒绝；`POST /api/v1/devices/{id}/reload` 或进程重启恢复。
+进入 degraded 后停止调用 `on_tick`，保持最后值并置 `Bad`，写请求拒绝；配置 reload 或进程重启恢复（`POST /api/v1/devices/{id}/reload` 端点尚未实现，见 §7.3）。
 
 ### 5.6 热加载
 
@@ -491,16 +491,32 @@ bindings:
 
 ### 7.3 REST/SSE
 
-最小面：
+已实现（当前 `crates/simulator/src/rest.rs` 的 13 条路由）：
 
-- `GET /api/v1/features`：编入的驱动。
+- `GET /healthz`、`GET /readyz`（D31：ready 要求模型已加载且 enabled driver 全部 Running）。
+- `GET /api/v1/features`：实际编入且可用的驱动集合。
 - `GET /api/v1/model`：设备、变量、绑定、驱动。
-- `GET /api/v1/devices` / `GET /api/v1/devices/{id}`。
-- `GET /api/v1/devices/{id}/values`；`PUT /api/v1/devices/{id}/values/{tag}`。
+- `GET /api/v1/devices`：设备列表（**无**单设备详情端点）。
+- `GET /api/v1/values`；`GET /api/v1/values/{device}/{variable}`；
+  `PUT /api/v1/values/{device}/{variable}`（写走统一 WriteSource + ack）。
 - `GET /api/v1/values/stream`（SSE）。
-- `GET /api/v1/drivers`；`POST /api/v1/drivers/{id}/start|stop|reload`。
-- `POST /api/v1/devices/{id}/reload`。
-- `GET /healthz`、`GET /readyz`、`GET /metrics`。
+- `PUT /api/v1/drivers/{id}`：返回 `live` 或 `restart-required`（D50）。
+- `POST /api/v1/config/reload`；`GET /api/v1/config/status`。
+- `GET /api/v1/events/stream`（SSE：driver started/stopped/failed、config applied/rejected）。
+
+设计预留、**尚未实现**（转为 M6，见 `docs/implementation-plan.md` §9；不要当成既有能力）：
+
+- `GET /metrics`（RED/USE 指标面）。
+- `GET /api/v1/drivers`（只读列表；目前只有 `PUT /api/v1/drivers/{id}` 与
+  `GET /api/v1/config/status`）。
+- `POST /api/v1/drivers/{id}/start|stop|reload`：单实例生命周期端点。当前 `DriverManager`
+  也没有对应的公开方法——实例级 stop 只发生在整体 `stop()` 与 reload 回滚路径内。
+- `GET /api/v1/devices/{id}`、`GET /api/v1/devices/{id}/values`（按设备寻址的读面）。
+- `POST /api/v1/devices/{id}/reload`（单设备脚本热加载端点；Lua 侧
+  `reload_device(reset_state)` 原语已存在并被进程内 reload 使用，缺的是 HTTP 入口）。
+
+`rest.enable_web` 是**保留字段**：schema/配置接受、实现不读取，无任何效果（D62）。关闭
+REST 用 `rest.enabled: false`。
 
 ### 7.4 配置加载
 

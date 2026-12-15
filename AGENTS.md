@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M1–M5 完成（T5.1–T5.11）。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、v1 迁移/差分、设备类型库与 `simulator run`。
+> 状态：M1–M5 完成（T5.1–T5.11），正在做 M5 收口补漏 T5.12/T5.13。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、v1 迁移/差分（v2 内基线，非双跑）、设备类型库与 `simulator run`。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量
@@ -130,6 +130,10 @@ Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全�
 M5 已在 final gate 停止（`just gate-full` EXIT=0）。后续候选（未实现，另行立项）：IEC104 发送侧
 k 窗口/t1/t2/t3、跨设备因果、历史数据、完整 61850/OPC UA companion、Web/云/多租户/认证。
 协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
+
+2026-12-16 计划 vs 代码审查：新增 T5.12（MELSEC/FINS `high_low` 字序测试，此前零断言）与
+T5.13（D37 无质量协议质量告警，此前 degraded 的 Bad 静默返回）；其余缺项进 M6 backlog
+（`implementation-plan.md` §9）。已把超前于实现的文档承诺按代码现状改写（D62/D63/D64）。
 
 2026-12-15 M5 收口：D56–D61 记录 transport/RTU/串口协议缺省、迁移策略与 M5 驱动生命周期；
 `schema/plant.schema.yaml`、`docs/config-reference.md`、`types/` 与 `m5-e2e` 同步。

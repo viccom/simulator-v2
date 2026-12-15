@@ -374,8 +374,12 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - 覆盖：真实 v1 `config-100.yaml` + `points-100.yaml`（100 点）迁移后可加载；50 个 Modbus 映射、
   20 个 104 IOA、显式 TI、16 个 PMU 通道引用、脚本源全部对齐；opt-in 段（S7/MELSEC/FINS/EIP/DLMS/RTU）
   的 point 引用改写为 `device.variable`；无源点保留客户端可写。
-- 差分：常量/step/sine/ramp/expr 在首拍与 v1 源码语义逐值一致；差异白名单见 `tests/differential.rs`
-  （`update_ms→tick_ms`、random 的 v1 thread_rng vs v2 种子流、104 timing、OPC UA URL/auth、101 dormant）。
+- 差分（**部分完成，见 D64**）：常量/step/sine/ramp/expr 的首拍值按 v1 `src/model.rs` 源码语义钉死比对，
+  映射投影逐点比对；差异白名单见 `tests/differential.rs`（`update_ms→tick_ms`、random 的
+  v1 thread_rng vs v2 种子流、104 timing、OPC UA URL/auth、101 dormant）。
+  **未做**：计划要求的「同场景 v1/v2 双进程响应差分」。v1 是 bin-only crate（无 lib target），
+  双跑要跨仓库起进程比线格式；因此**线格式级差异目前没有被覆盖**（例如 v1 Modbus 由独立线程
+  刷存储、比 REST 滞后一个 `update_ms`）。该项转为 T6.1。
 - 门禁：`cargo test -j 2 -p simulator --test migration --test differential` 6 例通过。
 
 ### T5.10 Device type library + examples + docs
@@ -416,9 +420,54 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - 文档：status/verification/README/decisions/architecture/implementation-plan/config-reference 同步；
   M5 结束，无历史/跨设备/61850/完整 companion/Web/云/多租户/认证扩展。
 
+## 7.1 M5 收口补漏（2026-12-16 审查新增）
+
+M5 gate 后做了「计划 vs 代码」逐项审查（读断言，不看状态表），发现两处**计划要求但实现缺测试/缺落地**
+的项。它们都在 v2 内部、可测试闭环，故补在 M5 收口而不是推到 M6。
+
+### T5.12 MELSEC / FINS 32 位字序 `high_low` 覆盖
+
+- 背景：T5.5/T5.6 的测试项都写了「字序」，实现有 `MelsecWordOrder::HighLow`/`FinsWordOrder::HighLow`
+  分支（`crates/simulator/src/melsec/image.rs:279`、`crates/simulator/src/fins/image.rs:401`），
+  但**全仓库没有任何断言走 HighLow**——e2e 与单测夹具都固定 LowHigh。字序恰恰是这类
+  PLC 协议最易错的地方，未测分支等于没有。
+- 实现：给两协议的 image 单测补 HighLow 的 u32/i32/f32 编解码往返 + 「同一值在 LowHigh 与
+  HighLow 下字序相反」的对照断言；e2e 各加一例：`word_order: high_low` 实例经第三方客户端
+  读回同一 32 位值。
+- 验收：`cargo test -j 2 -p simulator --test melsec_e2e --test fins_e2e`；
+  `cargo test -j 2 -p simulator --lib melsec fins`。
+
+### T5.13 D37 质量投影在无质量协议上落地
+
+- 背景：D37 要求无质量协议「有失败响应则用失败响应，否则返回最后值 + 一次性 warn」。实际
+  所有无质量面（Modbus TCP/RTU、S7、EIP、MELSEC、FINS、PMU、DLMS）只取 `value`，
+  `quality` 完全不参与——degraded 设备置 `Bad` 后（`crates/sim-core/src/runtime.rs:279`），
+  协议侧静默返回坏值，运维无法从日志发现（`docs/status.md` 的 IEC104 记录同样依赖这条）。
+- 实现：按 D63 在 `SimulationState` 的投影读取入口加 `QualityWatcher`（episode 去重告警 +
+  可断言计数），7 个无质量面统一改走该入口；不改 wire 语义、不伪造 quality 字段。
+- 测试：watcher 单测（首次劣化告警 1 次、持续劣化不重复、恢复后再次劣化重新告警）；
+  一例端到端：设备 degraded 后经 Modbus TCP 读回仍拿到最后值，且告警发生一次。
+- 验收：`cargo test -j 2 -p simulator --lib projection` + `just gate`。
+
 ## 8. 阻塞与降级
 
 - 同一问题 3 轮未解决：写 `BLOCKED.md`，停止该分支，继续不依赖它的任务。
 - 缺第三方客户端/串口/网络：SKIP 并记录“不可达原因 + 影响”；不得伪造成通过。
 - 协议规范细节冲突：优先按 v1 已验证行为 + 第三方客户端实测；在 `decisions.md` 记录取舍。
 - 性能不达标但功能正确：先记录基准，不在 M1–M5 内做非必要优化；除非阻塞测试稳定性。
+
+## 9. M6 Backlog（已确认不在 M5 范围，按优先级）
+
+| 项 | 内容 | 依据 |
+|---|---|---|
+| T6.1 | v1/v2 **双进程响应差分**：同场景起 v1 与 v2 比对线格式响应，白名单显式化 | D64（T5.9 偏差） |
+| T6.2 | REST 补齐 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload` | D62、`architecture.md` §7.3 |
+| T6.3 | IEC104 发送侧 k 窗口节流 + t1/t2/t3 超时 + 主动 TESTFR | `docs/status.md` §6 |
+| T6.4 | IEC104 非数值类型（String/Bytes/Timestamp）映射；SQ 打包 | `docs/status.md` §6 |
+| T6.5 | S7 的 PE/PA 区域 e2e（配置支持、测试未覆盖） | 本轮审查 |
+| T6.6 | PMU CFG 帧单位（PHUNIT/ANUNIT/DIGUNIT）断言 | 本轮审查（T5.2「单位」） |
+| T6.7 | `feature_gates` 在 full 档纳入 `just` 门禁（现仅 default 档入闸，full 档靠手跑） | 本轮审查 |
+| T6.8 | `driver_manager` 增加单实例 stop 隔离断言（A stop 后 B 仍 Running） | 本轮审查（T4.1「stop 隔离」） |
+| T6.9 | M5 协议面的完整可跑示例（现仅 1 份 M3/M4 示例） | 本轮审查 |
+| T6.10 | `omron-fins`/`plc-comm-slmp` 移入 dev-dependencies，清 Cargo 1.100 warning | `docs/status.md` §6 |
+| — | 跨设备因果、历史数据、完整 61850/companion、Web/云/多租户/认证：**仍未立项** | §0 范围锁定 |

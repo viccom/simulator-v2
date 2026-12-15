@@ -21,6 +21,20 @@
 
 明确不做：历史数据仿真、完整 IEC 61850/OPC UA companion 栈、跨设备因果。
 
+当前限制（与文档承诺的差异，2026-12-16 审查记录）：
+
+- **v1 差分是 v2 内的基线比对**（按 v1 源码语义钉值 + 投影逐点比对），**未做 v1/v2 双进程
+  响应差分**，线格式级差异未覆盖（D64 → M6 T6.1）。
+- **REST 只有 13 条路由**：`GET /metrics`、`GET /api/v1/drivers`、
+  `POST /api/v1/drivers/{id}/start|stop|reload`、`POST /api/v1/devices/{id}/reload`
+  等尚未实现（D62 → T6.2）；`rest.enable_web` 是无效果的保留字段。
+- 无质量协议面（Modbus/S7/EIP/MELSEC/FINS/PMU/DLMS）不伪造 quality：坏值照读，
+  但按点位劣化一次性告警（D37/D63）。
+- IEC104 未实现发送侧 k 窗口节流与 t1/t2/t3 超时；String/Bytes/Timestamp 未映射。
+- `PmuSim` 第三方互操作未跑（不在工作区）；PMU 自构帧 e2e 已实跑。
+
+完整清单见 `docs/status.md` §6 与 `docs/implementation-plan.md` §9（M6 backlog）。
+
 Modbus 在 v2 是**协议族**：`drivers.{id}.options.transport: tcp | rtu`（缺省 `tcp`）。RTU 面的 `bind` 是串口路径（`/dev/ttyUSB0`、`COM4`），串口参数走 `options`（`baud`/`data_bits`/`stop_bits`/`parity`）。设备重叠按 `(protocol, transport)` 判定，所以同一台设备可以同时挂在 Modbus TCP 与 Modbus RTU 两个面上（共用一份模型真相）。RTU 需要 `modbus-rtu` feature（不在 `default`，只在 `full`）。自带示例只开 TCP 面；要开 RTU，给某个
 driver 实例加 `transport: rtu` 与你的串口路径，然后带 feature 运行：
 

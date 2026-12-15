@@ -23,6 +23,7 @@ drivers: { ... }
 - `simulation.seed`：根种子；随机源按 FNV-1a 派生设备/变量流（D18）。
 - `scripts_root`/`types_root`：相对**配置文件所在目录**。
 - `rest.enabled: false` 关闭 REST；禁止用 `bind: "off"` 魔法（D26）。
+- `rest.enable_web` 是**保留字段**：schema 接受、实现不读取，设不设都无效果（D62）。
 
 ## 2. Device 与 Variable
 
@@ -175,6 +176,17 @@ drivers:
 - `GET /api/v1/features` 只报告实际编入的驱动；未编入的协议启用时报 Unsupported。
 - `POST /api/v1/config/reload` 重新读取当前配置文件；`PUT /api/v1/drivers/{id}` 只允许
   live 兼容变更，`bind/protocol/options/transport` 变更返回 `restart-required`。
+- 实际可用端点见 `docs/architecture.md` §7.3「已实现」清单；`GET /metrics`、
+  `GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、
+  `POST /api/v1/devices/{id}/reload` 等**尚未实现**（M6，T6.2）。
+
+## 6.1 质量投影（D37/D63）
+
+带质量的协议（OPC UA → StatusCode + 双时标；IEC104 → QDS/CP56Time2a）如实映射 quality。
+无质量的协议面（Modbus TCP/RTU、S7、EIP、MELSEC、FINS、PMU、DLMS）**不伪造 quality 字段**：
+读取仍返回最后值，但当该点 `quality != good` 时，仿真器按「每个点每次劣化只告警一次」
+输出 stderr 告警（恢复 good 后再次劣化会重新告警）。看到该告警说明点位来自 degraded
+设备或脚本显式置了 bad/uncertain，协议值不可信。
 
 ## 7. v1 迁移
 
