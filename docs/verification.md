@@ -1165,7 +1165,9 @@ just gate-full                                                   -> EXIT=0（70 
 `s7_types.rs`
 - `the_8_bit_mapping_types_round_trip`：模型 u16/i16 点经 `type: u8/i8` 映射成 1 字节线值
   （200 → `[200]`，-100 → `[0x9C]`）；写回后模型拿到 `Int(-100)`（符号扩展），
-  相邻的两个 8 位单元格 `[0x2A, 0x9C]` 互不污染。
+  两个 8 位单元格各自读回 `[0x2A]` / `[0x9C]` 互不污染。它们**故意不放在相邻地址**
+  （12 与 16）：若哪天 `u8/i8` 又被加宽成 2 字节，相邻会先在**加载期**因重叠被拒，
+  五例一起红、看不出是谁在起作用；拉开后只有这条断言变红。
 - `length_is_an_element_count_per_transport`：同一地址按 WORD/INT/DWORD/REAL 读回 2/2/4/4
   字节；`length=2` 的 WORD 请求回 4 字节——`length` 是元素个数不是字节数。
 - `one_pdu_can_write_several_items`：一次 `write_multi_vars` 写 f32 + u32，两者都进模型并可读回。

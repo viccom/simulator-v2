@@ -40,7 +40,7 @@ fn free_port() -> u16 {
 /// `bench` carries one point per model width the S7 mapping can address.
 /// The u8/i8 points are deliberately model-side u16/i16: the model has no
 /// 8-bit type, so the *mapping* is what narrows the value.
-fn write_project(dir: &Path, bind: &str, options: &str, mappings: &str) -> PathBuf {
+fn write_project(dir: &Path, bind: &str, mappings: &str) -> PathBuf {
     let path = dir.join("plant.yaml");
     std::fs::write(
         &path,
@@ -63,10 +63,6 @@ device_types:
       - {{ id: count, type: u32, kind: control, access: RW, owner: client, default: 0 }}
       - {{ id: u8_cmd, type: u16, kind: control, access: RW, owner: client, default: 0 }}
       - {{ id: i8_cmd, type: i16, kind: control, access: RW, owner: client, default: 0 }}
-      - {{ id: bank0, type: u16, kind: control, access: RW, owner: client, default: 1 }}
-      - {{ id: bank1, type: u16, kind: control, access: RW, owner: client, default: 2 }}
-      - {{ id: bank2, type: u16, kind: control, access: RW, owner: client, default: 3 }}
-      - {{ id: bank3, type: u16, kind: control, access: RW, owner: client, default: 4 }}
 devices:
   - {{ id: dev1, type: bench }}
 drivers:
@@ -75,7 +71,6 @@ drivers:
     bind: "{bind}"
     devices: [dev1]
     options:
-{options}
       mappings:
 {mappings}
 "#
@@ -93,10 +88,10 @@ struct Slave {
 }
 
 impl Slave {
-    async fn start(name: &str, options: &str, mappings: &str) -> Self {
+    async fn start(name: &str, mappings: &str) -> Self {
         let dir = temp_dir(name);
         let port = free_port();
-        let path = write_project(&dir, &format!("127.0.0.1:{port}"), options, mappings);
+        let path = write_project(&dir, &format!("127.0.0.1:{port}"), mappings);
         let model = Arc::new(
             Model::load(&path).unwrap_or_else(|error| panic!("fixture must load: {error}")),
         );
@@ -149,7 +144,7 @@ const BASE_MAPPINGS: &str = r#"        - { point: dev1.small, area: mk, byte: 20
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_8_bit_mapping_types_round_trip() {
-    let slave = Slave::start("widths", "      push_ms: 50", BASE_MAPPINGS).await;
+    let slave = Slave::start("widths", BASE_MAPPINGS).await;
     let client = slave.client().await;
 
     // The mapping type, not the model type, decides the wire width: `small` is
@@ -201,7 +196,7 @@ async fn the_8_bit_mapping_types_round_trip() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn length_is_an_element_count_per_transport() {
-    let slave = Slave::start("length", "      push_ms: 50", BASE_MAPPINGS).await;
+    let slave = Slave::start("length", BASE_MAPPINGS).await;
     let client = slave.client().await;
 
     // MW10 holds 0x1234. The same address read as four transports must yield
@@ -247,7 +242,7 @@ async fn length_is_an_element_count_per_transport() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_pdu_can_write_several_items() {
-    let slave = Slave::start("multi-write", "      push_ms: 50", BASE_MAPPINGS).await;
+    let slave = Slave::start("multi-write", BASE_MAPPINGS).await;
     let client = slave.client().await;
 
     client
@@ -363,7 +358,7 @@ drivers:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_real_time_clock_round_trips() {
-    let slave = Slave::start("clock", "      push_ms: 50", BASE_MAPPINGS).await;
+    let slave = Slave::start("clock", BASE_MAPPINGS).await;
     let client = slave.client().await;
 
     let wanted = PlcDateTime {
@@ -393,7 +388,7 @@ async fn timer_and_counter_addresses_are_element_indices() {
     // and their wire form is an element index, not a byte/bit pair), but the
     // server must not alias them: T5 has to be reachable without also being
     // T0, which is the exact bug an 8-bit-shifted encoder produces.
-    let slave = Slave::start("tc", "      push_ms: 50", BASE_MAPPINGS).await;
+    let slave = Slave::start("tc", BASE_MAPPINGS).await;
     let client = slave.client().await;
 
     client
