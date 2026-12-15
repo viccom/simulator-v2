@@ -29,6 +29,11 @@ feature-matrix:
     cargo build -j 2 -p simulator --features full
     cargo build -j 2 -p simulator --no-default-features --features modbus-rtu
     cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings
+    # T6.7: the full tier must run the **unit** tests too. `cargo build --features full`
+    # never compiles a test target, and `gate`'s workspace test only covers the default
+    # tier, so a `cfg`-sensitive unit test could be red in full and stay invisible to the
+    # gate (this is exactly how the stale registry assertion slipped through M5).
+    cargo test -j 2 -p simulator --features full --lib
     # The RTU face must stay out of the default build: serialport only appears
     # when modbus-rtu is enabled, so this lookup has to fail on default features.
     ! cargo tree -p simulator -i serialport
