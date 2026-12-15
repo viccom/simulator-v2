@@ -491,6 +491,38 @@ M5 gate 后做了「计划 vs 代码」逐项审查（读断言，不看状态�
 - 门禁：`quality_projection` 已加入 `m5-e2e`；full 档 clippy `-D warnings`、minimal 档
   clippy + build + test、`just gate-full` 全绿。
 
+## 7.2 T6.7 / T6.8 提前收口（2026-12-16）
+
+这两条是「防同类漏网」的廉价项，不等 M6，直接补在收口里。
+
+**T6.7 — full 档单元测试入闸**
+
+- 改动：`just feature-matrix` 增加 `cargo test -j 2 -p simulator --features full --lib`。
+- 有效性做了反向验证（否则只是装饰）：把 `registry.rs` 临时回退到修复前版本，full 档
+  该行 **FAILED**，而 default 档 `cargo test --lib` 仍 **ok** —— 这正是 M5 期间那条过期
+  断言能一路混过 `gate-full` 的确切原因。回退已还原。
+- 范围说明：full 档 e2e 已由各 `--test` 行覆盖，这里补的是**单元测试**在 full 档执行。
+
+**T6.8 — 单实例 stop 隔离断言**
+
+- 事实修正（重要）：`apply_driver_cfg`（包括 `enabled: false`）走 `apply_model`，会
+  **整套 stop 再整套重新 bind**（D50），所以它不是单实例停止 —— 禁用 mb1 会把 mb2 也
+  重绑到新的动态端口。真正的单实例生命周期在 `ProtocolDriver` 层；manager 层的
+  `stop_driver/start_driver` 仍属 T6.2。
+- 断言因此分两层：
+  1. `one_face_can_be_stopped_without_disturbing_the_other`（驱动层，真隔离）：两个
+     `ModbusServer` 实例共用一份模型，stop 其一 → 该监听端口确实不再接受连接，邻居仍
+     `Running` 且经真实 FC3 读到模型值 7；再用 D48 `rebuild` 单独复活它，全程邻居可服务。
+  2. `disabling_a_face_applies_live`（manager 层）：`enabled: false` 是 live 变更、被禁用
+     的面如实上报 `enabled=false`、ready 只要求 enabled 的面在跑。
+- 顺带修掉一个真实的状态谎报：`DriverManager::stop()` 逐个 `driver.stop()` 却从不回写
+  registry，于是进程退出过程中 `GET /api/v1/config/status` 仍把每个面报成 `running`
+  （`is_ready` 只因为 simulation 标志才变 false）。supervisor 轮询会看到一套健康的驱动。
+  补 `self.registry.set_status(driver.status())`，由 `shutdown_reports_running_faces_as_stopped`
+  钉住：该用例在 `stop()` **之前**先断言该面确实 `Running`，未修复时它 FAILED
+  （`left: Running, right: Stopped`），修复后 ok。
+  注：这条断言最初写在禁用用例里是**空转**的（被禁用的面从来不会 Running），已拆成独立用例。
+
 ## 8. 阻塞与降级
 
 - 同一问题 3 轮未解决：写 `BLOCKED.md`，停止该分支，继续不依赖它的任务。
@@ -503,13 +535,13 @@ M5 gate 后做了「计划 vs 代码」逐项审查（读断言，不看状态�
 | 项 | 内容 | 依据 |
 |---|---|---|
 | T6.1 | v1/v2 **双进程响应差分**：同场景起 v1 与 v2 比对线格式响应，白名单显式化 | D64（T5.9 偏差） |
-| T6.2 | REST 补齐 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload` | D62、`architecture.md` §7.3 |
+| T6.2 | REST 补齐 `GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`。注意 manager 层的 `enabled: false` **不是**单实例停止（`apply_model` 会整套重绑，见 §7.2），实现单实例端点需要新的 manager 方法，不能复用 `apply_driver_cfg` | D62、`architecture.md` §7.3 |
 | T6.3 | IEC104 发送侧 k 窗口节流 + t1/t2/t3 超时 + 主动 TESTFR | `docs/status.md` §6 |
 | T6.4 | IEC104 非数值类型（String/Bytes/Timestamp）映射；SQ 打包 | `docs/status.md` §6 |
 | T6.5 | S7 的 PE/PA 区域 e2e（配置支持、测试未覆盖） | 本轮审查 |
 | T6.6 | PMU CFG 帧单位（PHUNIT/ANUNIT/DIGUNIT）断言 | 本轮审查（T5.2「单位」） |
-| T6.7 | `feature_gates` 在 full 档纳入 `just` 门禁（现仅 default 档入闸，full 档靠手跑） | 本轮审查 |
-| T6.8 | `driver_manager` 增加单实例 stop 隔离断言（A stop 后 B 仍 Running） | 本轮审查（T4.1「stop 隔离」） |
+| ~~T6.7~~ | **done（2026-12-16）**：`feature-matrix` 增加 full 档 `cargo test --lib`，并反向验证有效性 | §7.2 |
+| ~~T6.8~~ | **done（2026-12-16）**：驱动层单实例 stop 隔离 + manager 禁用/停机状态上报；顺带修 `stop()` 谎报 running | §7.2 |
 | T6.9 | M5 协议面的完整可跑示例（现仅 1 份 M3/M4 示例） | 本轮审查 |
 | T6.10 | `omron-fins`/`plc-comm-slmp` 移入 dev-dependencies，清 Cargo 1.100 warning | `docs/status.md` §6 |
 | — | 跨设备因果、历史数据、完整 61850/companion、Web/云/多租户/认证：**仍未立项** | §0 范围锁定 |

@@ -233,6 +233,11 @@ impl DriverManager {
         self.simulation.state().set_ready(false);
         for driver in self.drivers.values_mut() {
             let _ = driver.stop();
+            // Publish what actually happened. `is_ready` already goes false with
+            // the simulation flag, but `GET /api/v1/config/status` reads the
+            // registry, so leaving it at Running told a shutting-down process it
+            // was still serving every face.
+            self.registry.set_status(driver.status());
             self.events.publish(RuntimeEvent {
                 event: "driver_stopped".to_string(),
                 model_version: self.model.model_version,

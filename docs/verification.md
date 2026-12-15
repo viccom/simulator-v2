@@ -725,3 +725,66 @@ e2e 用第三方客户端读**原始字序列**，让线序本身可断言：
 `just gate-full` 日志中该用例出现两次（workspace 档 + 单独入闸档），均 ok。
 
 结论：pass。wire 语义未改，只增加可观测性。
+
+### 2026-12-16 / T6.7 + T6.8 提前收口
+
+**T6.7 full 档单元测试入闸**（`just feature-matrix` 新增一行）
+
+    cargo test -j 2 -p simulator --features full --lib
+    -> test result: ok. 162 passed
+
+反向验证（证明这行不是装饰）：把 `registry.rs` 回退到 T5.12 修复**之前**的版本：
+
+    # full 档（新加的门禁行）
+    cargo test -j 2 -p simulator --features full --lib registry
+    -> registry_rejects_protocols_that_are_not_compiled_in ... FAILED
+    -> panicked at crates/simulator/src/registry.rs:244
+    -> test result: FAILED. 2 passed; 1 failed
+
+    # default 档（gate 原本唯一跑的 lib 测试）
+    cargo test -j 2 -p simulator --lib registry
+    -> test result: ok. 3 passed
+
+同一份坏代码：full 红、default 绿——精确复现了 M5 期间该断言混过 `gate-full` 的机理。
+回退已还原（`git checkout -- crates/simulator/src/registry.rs`）。
+
+**T6.8 单实例 stop 隔离**
+
+    cargo test -j 2 -p simulator --test driver_manager
+    -> manager_stats_and_apply_modes_cover_live_and_restart ... ok
+    -> manager_rejects_overlap_and_failed_start_rolls_back ... ok
+    -> failed_model_reload_keeps_old_model_and_snapshot ... ok
+    -> one_face_can_be_stopped_without_disturbing_the_other ... ok
+    -> disabling_a_face_applies_live ... ok
+    -> shutdown_reports_running_faces_as_stopped ... ok
+    -> test result: ok. 6 passed
+
+事实修正（D65）：原打算用 `apply_driver_cfg(enabled:false)` 当单实例停止，实测它走
+`apply_model` → 整套 stop + 整套重新 bind，邻居 mb2 被重绑到新的动态端口（先取的
+bind 地址连不上，`ConnectionRefused`）。因此隔离断言下沉到 `ProtocolDriver` 层：
+
+- stop mb1 后 `TcpStream::connect(first_bind)` 返回 `Err`（监听 socket 确实释放）；
+- 邻居 mb2 仍 `DriverState::Running`，且经真实 FC3 读到模型值 7（不只看状态字段）；
+- 用 D48 `rebuild` 单独复活 mb1，之后两个面同时可服务。
+
+顺带修的真实缺陷：`DriverManager::stop()` 逐个 `driver.stop()` 却不回写 registry，
+导致进程退出期间 `GET /api/v1/config/status` 仍把每面报成 `running`。修复前该用例红：
+
+    assertion `left == right` failed: a stopped manager must not report the face
+    as running
+      left: Running
+     right: Stopped
+
+补 `self.registry.set_status(driver.status())` 后 ok。该用例在 `stop()` **之前**先断言
+该面确实 `Running`——最初把这条写在禁用用例里是**空转**的（被禁用的面永远不会
+Running），已拆成独立用例，避免永远为真的断言。
+
+回归：
+
+    cargo test -j 2 --workspace -> 149 passed（较上轮 +3：driver_manager 新增 3 例）
+    cargo clippy -j 2 --workspace --all-targets -- -D warnings -> 0 error
+    cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings -> 0 error
+    cargo test -j 2 -p simulator --test config_api -> 1 passed（停机改动未破坏 config 面）
+    cargo test -j 2 -p simulator --features modbus-rtu --test modbus_rtu_e2e -> 2 passed
+
+结论：pass。

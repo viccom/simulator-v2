@@ -7,9 +7,9 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done** + M5 收口补漏（T5.12/T5.13）完成 |
-| 当前 task | T5.12 与 T5.13 均已完成；M5 收口补漏结束 |
-| 下一个动作 | 无（M5 及其收口补漏已关闭）；后续按 `implementation-plan.md` §9 M6 backlog 立项 |
+| 当前 milestone | **M1–M5 done** + 收口补漏（T5.12/T5.13 + T6.7/T6.8 提前做）完成 |
+| 当前 task | T5.12、T5.13、T6.7、T6.8 均已完成 |
+| 下一个动作 | 无（M5 及收口补漏已关闭）；剩余项见 `implementation-plan.md` §9（T6.1–T6.6、T6.9、T6.10） |
 | 阻塞 | 无 |
 | 最近代码提交 | M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration/differential、`6a8afb2` type library；final gate commit 见 HEAD |
 | 门禁 | `just gate-full` 通过（2026-12-15，EXIT=0）：workspace 141 例；七协议 e2e + RTU + migration/differential/examples + full smoke + feature matrix |
@@ -137,6 +137,8 @@
 | T5.10 设备类型库 + examples | done | `types/` 8 类模板；`new-device` CLI；`tests/examples.rs` 3 例；`docs/config-reference.md` |
 | T5.11 final gate | done | `just gate-full` EXIT=0；workspace 141；全协议 e2e + full smoke + 文档收口 |
 | T5.12 MELSEC/FINS 字序 high_low | done | `melsec/image.rs` + `fins/image.rs` 各 4 单测；`*_high_low_word_order_reverses_32bit_values` e2e 各 1 例（原始字序列 + 写回）；顺带修 registry full 档失效断言 |
+| T6.7 full 档单元测试入闸 | done | `just feature-matrix` 增 `cargo test --features full --lib`；反向验证：回退 registry 修复后该行 FAILED 而 default 档 ok |
+| T6.8 单实例 stop 隔离断言 | done | `driver_manager.rs` +3 例（驱动层隔离+rebuild 复活 / manager 禁用 live / 停机如实上报）；顺带修 `DriverManager::stop()` 不回写 registry 导致 `config/status` 谎报 running |
 | T5.13 D37 无质量协议质量告警 | done | `projection.rs` `QualityWatcher` + `SimulationState::project/observe_projected`；7 面无质量面接线（Modbus 双 face 分开上报）；单测 4 例 + `tests/quality_projection.rs` 真实 Lua degraded → Modbus 读回 |
 
 ### 2026-12-15 / M5 / T5.8 Modbus RTU
