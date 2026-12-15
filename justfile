@@ -80,5 +80,8 @@ m6b-e2e:
     cargo test -j 2 -p simulator --test iec104_types
     cargo test -j 2 -p simulator --features full --test s7_types
     cargo test -j 2 -p simulator --features full --test s7_lifecycle
+    cargo test -j 2 -p simulator --features full --test eip_types
+    cargo test -j 2 -p simulator --features full --test eip_rebuild
+    cargo test -j 2 -p simulator --features full --test eip_io
 
 gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e feature-matrix

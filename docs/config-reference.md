@@ -171,10 +171,27 @@ drivers:
   索引寻址而非字节.位，且没有模型侧值可投影。这两个区仍**可从客户端读写**（vendored store
   的裸存储，`T5` 不会 alias `T0`），只是不由模型驱动。见 D79。
 
-### 2.5 其他协议
+### 2.5 EtherNet/IP
 
-OPC UA 暴露所选设备的全部变量；PMU/EIP/MELSEC/FINS/DLMS 的通道/映射表在
-`drivers.<id>.options`（`channels` / `tags` / `objects`）。详细键见 `docs/status.md`
+`drivers.<id>.options.tags` 是 `point` / `tag` / `type` 列表（显式报文面）；Class 1 面用
+`assemblies` + `assembly_points`（`point` / `assembly` / `offset` / 可选 `bit` / `type`）。
+
+- `type` 是 CIP 原子类型，11 种全部经第三方客户端断言过：
+  `bool` / `sint` / `int` / `dint` / `lint` / `usint` / `uint` / `udint` / `ulint` /
+  `real` / `lreal`（`eip_types`）。模型没有 8/64 位整数时用最近的模型类型，
+  **映射类型决定线级宽度与符号**。
+- `run_idle_header`（默认 `true`）：适配器是否期待 O→T 帧带 32 位 run/idle 头。
+  它只影响 Class 1 的线级解码（`eip_io` 两例：true/false 各自成立），不会把头泄漏进
+  assembly 数据；T→O 方向按 Generic Ethernet Module profile 永远不带头。
+- `io_tcp_bind` 与 `io_udp_bind` **必须同时给**才会启动 Class 1 面（库的两种 server
+  各自绑定一个 socket）；显式报文面用驱动顶层 `bind`，两个面独立端口。
+- 重复 tag / assembly 重叠 / 点重复在 `simulator check` 阶段拒绝；重建（rebuild）后
+  两面都以新表为准，被清空的映射不会留下旧字节（`eip_rebuild`）。
+
+### 2.6 其他协议
+
+OPC UA 暴露所选设备的全部变量；PMU/MELSEC/FINS/DLMS 的通道/映射表在
+`drivers.<id>.options`（`channels` / `objects`）。详细键见 `docs/status.md`
 的协议实现记录与各 driver 模块注释。
 
 ## 3. 内置源

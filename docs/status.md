@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（T6.4、T6.12 done） |
-| 当前 task | 无进行中项。T6.4（IEC104 非数值映射 + SQ）与 T6.12（S7 测试债 + D79/D80 裁决）已关闭；backlog 见 `implementation-plan.md` §9 |
-| 下一个动作 | §9.2 剩余项 **T6.13**（EIP 测试债：11 种 CIP 类型读写、run/idle header、运行时增删点、重复 tag 的 e2e 侧拒绝），其后 §9.3 的 T6.2（REST 产品面）/ T6.14（帧层边界合集）→ §9.4 的 T6.9 |
+| 当前 milestone | **M1–M5 done** + 收口补漏 + **M6-A done**（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 进行中**（T6.4、T6.12、T6.13 done） |
+| 当前 task | 无进行中项。T6.4 / T6.12 / T6.13 已关闭（§9.2 P1 全部清空）；backlog 见 `implementation-plan.md` §9 |
+| 下一个动作 | §9.3 的 **T6.2**（REST 产品面：`/metrics`、单实例生命周期端点、devices 端点）或 **T6.14**（帧层边界补测合集）→ §9.4 的 T6.9（示例） |
 | 阻塞 | 无 |
 | 最近代码提交 | M6-B：`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，70 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **193 passed / 0 failed**（默认档；T6.12 的 13 条 S7 测试在 full 档）；full 档 `--lib` **164 passed**；full 档 S7 三套 **14 passed**（s7_e2e 1 + s7_types 6 + s7_lifecycle 7）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
+| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`，**73** 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **193 passed / 0 failed**（默认档；S7 13 条 + EIP 4 条新测试在 full 档）；full 档 `--lib` **164 passed**；full 档 S7 三套 14 passed、EIP 四套 5 passed（eip_e2e 1 + eip_types 1 + eip_rebuild 1 + eip_io 2）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
 
 ## 2. 里程碑
 
@@ -28,6 +28,7 @@
 | **M6-A 协议覆盖面收口** | **done** | T6.3 IEC104 k 窗口 + t1/t2/t3、T6.15 伪确认码、T6.11 OPC UA 安全面、T6.11a subscription；`m6a-e2e` 入 gate-full；181 passed |
 | **M6-B T6.4 非数值映射 + SQ** | **done** | `bytes(≤4)` → `m_bo_na_1`（超长置 QDS IV）；`string`/`timestamp` 在 check 拒绝（D78）；同 `(CA,TI)` 连续 IOA 打包 `VSQ=0x80\|N`，GI/COT=3 共用；`m6b-e2e` 入 gate-full；193 passed |
 | **M6-B T6.12 S7 测试债** | **done** | 13 条 e2e 补齐 u8/i8、length 语义、multi-item、25 项分批、RTC、T/C 索引、连接数/空闲超时/并发/流水线/畸形帧；修 `cpu_state` 不上报缺陷；D79（T/C 不做模型映射）+ D80（分片属客户端） |
+| **M6-B T6.13 EIP 测试债** | **done** | 11 种 CIP 类型 round-trip（`eip_types`）、run/idle 两态（`eip_io`）、空表 rebuild 清两面（`eip_rebuild`）；`m6b-e2e` 增至 6 套，73 个 ok 块 |
 
 ## 3. M1 任务
 
@@ -124,6 +125,16 @@
 - T4.3：IEC104 CA/IOA/TI、STARTDT/STOPDT、GI、COT3、45–51、select/execute、QDS/CP56、重连；第三方 `iec104sim-core` master 对测通过。
 - T4.4：`just gate-full` 通过；测试总数 115（sim-core 24、sim-lua 13、simulator 78）；四协议启动 smoke 通过。
 - T4.0 收尾：集成测试改为显式 `[[test]] required-features`（D53），否则 minimal 档三档 build 会绿但测试目标编不过；`feature-matrix` 增加 minimal 档 `clippy --all-targets` 与 `cargo test`；补 `tests/feature_gates.rs` 与 IEC104 控制矩阵 e2e；清理 M4 遗留死代码占位。
+
+### 2026-12-15 / M6-B / T6.13
+
+- 补 3 套 4 条 EIP e2e：`eip_types`（11 种 CIP 原子类型 round-trip）、`eip_io`
+  （run_idle_header true/false 两态 + 头不进 assembly 数据）、`eip_rebuild`
+  （空表 rebuild：tag 面无实例可解析、assembly 清零、端口重绑）。
+- 「运行时新建点」按 rebuild 语义断言（v2 模型变更必经 rebuild，D48）；空表即删点极限，
+  单点新建/删除同路径。重复 tag 的 e2e 侧启动拒绝仍归 T6.14。
+- 变异：LINT 截 i32 / SINT 去符号 → `eip_types` 红；rebuild 跳过 tag 同步或 assembly 清零
+  → `eip_rebuild` 红。vendor 未动，`Cargo.lock` 未变。
 
 ### 2026-12-15 / M6-B / T6.12
 

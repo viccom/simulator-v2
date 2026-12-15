@@ -47,7 +47,7 @@
 | IEC 60870-5-101 | 接近覆盖 | 未知 FC 未测 |
 | PMU (GB/T 26865.2) | 接近覆盖 | SOC/FRACSEC 递增未测；PmuSim 互操作 SKIP |
 | S7comm | **覆盖（M6-B / T6.12 后）** | 类型/length/多 Item/连接数/空闲超时/并发/流水线/畸形帧均有 e2e；T/C 与跨 PDU 分片经 D79/D80 裁决关闭；顺带修 `cpu_state` 不上报的缺陷 |
-| EtherNet/IP | **部分较多** | 8 种 CIP 类型读写、run/idle header、运行时增删点无 e2e（重复 tag 拒绝已有单测） |
+| EtherNet/IP | **覆盖（M6-B / T6.13 后）** | 11 种 CIP 类型 round-trip、run/idle 两态、空表 rebuild（= 删点极限）均有 e2e；重复 tag 拒绝已有单测（e2e 侧归 T6.14） |
 | MELSEC MC | 接近覆盖 | 畸形/半帧隔离、运行时增删点无 e2e（重叠校验已有单测） |
 | Omron FINS | 覆盖最好 | 仅剩运行时增删点无该协议 e2e |
 | DLMS/COSEM | 接近覆盖 | AARQ 前请求无门控断言、删除点 typed zero 未测 |
@@ -213,17 +213,17 @@ v1 证据：`integration_eip.rs`。v2 证据：`eip_e2e.rs`。
 
 | 能力点 | v1 | v2 | 状态 |
 |---|---|---|---|
-| 显式 tag 读 | 有（11 种 CIP 类型） | 3 种断言：Real / Uint / Bool | 部分 |
-| 显式写经 REST 观察 | 有（SINT/INT/DINT/LINT/USINT/UINT/UDINT/ULINT/REAL/LREAL/BOOL） | 3 种断言：Real / Bool / Uint | 部分 |
-| **LREAL / SINT / INT / DINT / LINT / USINT / UDINT / ULINT** | 有 | **实现有**：`EipTagType` 11 个变体齐全，`cip_type()` 全映射（`eip/config.rs:70-82`） | 部分 |
+| 显式 tag 读 | 有（11 种 CIP 类型） | **11 种全断言**：`eip_types` 对 SINT..ULINT + REAL/LREAL 逐个写→模型→读回（round-trip），值用各族边界（-128/-30_000/-2e9/-8e12、255/65_000/4e9/7e15、3.25） | 覆盖（T6.13） |
+| 显式写经 REST 观察 | 有（11 种原子类型） | **统一写回路径逐类型断言**（同 `eip_types`：写入值以模型自己的整型/浮点型落库，再经客户端读回相等）；BOOL 已由 `eip_e2e` 覆盖 | 覆盖（T6.13） |
+| **LREAL / SINT / INT / DINT / LINT / USINT / UDINT / ULINT** | 有 | **实现 + 断言都有**（同上两行；变异：`decode_num` 把 LINT 截成 i32 / SINT 去符号 → 用例红） | 覆盖（T6.13） |
 | Class 1 scanner Forward_Open | 有 | 有断言 | 覆盖 |
 | T→O input assembly（两 bool 共享一字节） | 有 | 有断言（`read(100)` + 位打包） | 覆盖 |
 | O→T output 写 REAL/UINT + bool 位 | 有 | 有断言 | 覆盖 |
-| run/idle header | 有 | 未见显式断言 | 部分 |
+| run/idle header | 有 | **已断言**：`eip_io` 两例 — `true` 时 O→T 写经适配器解码进模型且头**不**泄漏进 assembly 数据（8 字节就是 8 字节）；`false` 时同样路径成立。T→O 方向按 profile 不带头（适配器 producer `run_idle: None`，库源码 + 既有 T→O 断言） | 覆盖（T6.13） |
 | 干净关闭 / stop 双管道 / restart | 有 | 有断言 | 覆盖 |
 | 第二显式客户端 | 有 | 有断言（`client2.read_tag("Temp")`） | 覆盖 |
-| **运行时新建点出现在 tag + input assembly** | 有 | 走通用 rebuild 机制（`eip/image.rs` 由模型构建），**EIP 无该 e2e**；仅 104/S7 侧有同类覆盖 | 部分 |
-| **删除点清零 tag 与 input-assembly 字节** | 有 | 无断言 | 部分 |
+| **运行时表替换出现在 tag + input assembly** | 有 | **已断言（更强形态）**：`eip_rebuild` 把映射表换成空后，tag 面对旧 tag 名返回错误（不再有实例可解析），assembly 面由 `clear_input_assemblies` 清零 —— 投影语义由 rebuild 整体保证，与 104/S7 的既有形态一致 | 覆盖（T6.13） |
+| **删除点清零 tag 与 input-assembly 字节** | 有 | **已断言**：同 `eip_rebuild`（空表 = 全部点删除的极限情形；单点删除同路径：映射里没有该点即按 missing 走清零分支，`sync_tags` 对缺失点显式写 0） | 覆盖（T6.13） |
 | **重复 tag 映射拒绝启动** | 有 | **实现 + 单测都有**：`eip/config.rs:207` `overlaps`，`eip/image.rs:446` `mappings_validator_catches_overlap_and_bad_assembly`（断言重叠被拒）。缺 e2e 侧的启动拒绝 | 覆盖（补 e2e 归 T6.14） |
 
 ## 10. MELSEC MC（3E/4E）

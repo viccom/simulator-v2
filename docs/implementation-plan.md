@@ -559,7 +559,7 @@ OPC UA 生产采集端普遍要求加密 + 账号。这两条不是"补个测试
 | ~~T6.11a~~ | OPC UA **subscription + monitored item** e2e：`SimpleNodeManagerImpl::create_value_monitored_items`（async-opcua 0.19 `node_manager/memory/simple.rs:187`）在节点存在 read callback 时把它装成 sampler，v2 每个变量都 `add_read_callback`，故能力很可能已具备但未证实。先用一个 e2e 判定，通则记覆盖，不通升级为缺口 | §13 |
 | ~~T6.4~~ | IEC104 非数值类型映射（String/Bytes/Timestamp → 对应 TI；原先 `value_as_f64` 折叠成 0.0）+ SQ 打包 | §5；**done（M6-B，见 §11.1）** |
 | ~~T6.12~~ | **S7 测试债（e2e 层）**：u8/i8、clock 往返、length 语义、multi-item 读写、`max_connections`、`idle_timeout_s`、两并发/流水线、畸形与半 TPKT；并裁决 T/C 区与跨 PDU 分片 | §8；**done（M6-B，见 §11.2，D79/D80）** |
-| T6.13 | **EIP 测试债**：11 种 CIP 类型读写（`EipTagType` 全映射已在 `eip/config.rs:70-82`）、run/idle header、运行时新建点出现在 tag + input assembly、删除点清零；重复 tag 拒绝**已有单测**（`eip/image.rs:446`），本条只补 e2e 侧启动拒绝 | §9 |
+| ~~T6.13~~ | **EIP 测试债**：11 种 CIP 类型读写、run/idle header、运行时表替换/删点清零；重复 tag 拒绝**已有单测**，e2e 侧启动拒绝归 T6.14 | §9；**done（M6-B，见 §11.3）** |
 
 ### 9.3 P2 — 产品面补齐与小项合集
 
@@ -796,3 +796,25 @@ SQ 打包：仅监视方向；同 `(CA, TI)` 且 IOA 连续的点合成一帧，
 变异让 tokio 信号量直接 panic，不是干净的断言失败，因此改为在**我们这侧**把两个选项写死默认值
 ——两例目标用例干净变红、其余 5 例绿。vendor 侧变异全部逐字节还原（`git diff vendor/` 为空），
 `Cargo.lock` 未变动（D42 满足）。
+
+## 11.3 T6.13 — EIP 测试债清账（2026-12-15 完成）
+
+**状态**：T6.13 关闭。新增 4 条 e2e（full 档；默认档计数不变，`eip` 非 default feature），
+`just gate-full` EXIT=0，ok 块 70 → **73**，`m6b-e2e` 增至 6 套。
+
+| 新文件 | 断言 |
+|---|---|
+| `eip_types` | 11 种 CIP 原子类型（SINT..ULINT + LREAL）逐个**客户端写 → 模型落库（decode）→ 客户端读回**，取各族边界值；「模型→tag」的 encode 方向由既有 `eip_e2e`（`Temp` 为 source）覆盖，BOOL 亦然 |
+| `eip_io` | `run_idle_header` true/false 两态：O→T 写都进模型，且 32 位头**不**泄漏进 assembly 数据；T→O 按 profile 不带头（适配器 producer `run_idle: None`） |
+| `eip_rebuild` | 映射表换成**空**后：tag 面对旧 tag 名报错（无实例可解析）、assembly 面清零、`points=0`、端口重绑 —— 「运行时新建/删点」的投影语义由 rebuild 整体保证，空表是删点的极限情形 |
+
+**裁决**：任务书原文要求「运行时新建点出现在 tag + input assembly」的单点 e2e。实现层面
+v2 与 v1 语义不同：v1 是 REST 换表（`/api/points`），v2 的模型变更**必须**走 rebuild（D48），
+两者等价物都是「映射表由模型重建」。选择断言更强的空表形态（所有 tag + 全部 assembly 点
+一起消失），单点新建/删除落在同一条路径上；`sync_tags` 对缺失点写 0 的分支由既有
+image 单测与该 e2e 共同覆盖。
+
+**变异验证**（先证明会红再恢复）：`decode` 的 LINT 截成 i32、SINT 去符号 → `eip_types` 红；
+rebuild 跳过 `sync_tags`（旧 tag 残留）→ `eip_rebuild` 红；跳过 `clear_input_assemblies`
+（旧 assembly 字节残留）→ 该用例红。`eip_io` 的有效性由 true/false 两态互证（只改选项、
+不改断言，两态必须各自成立）。vendor 未改动，`Cargo.lock` 未变动。

@@ -123,6 +123,21 @@ path = "tests/s7_e2e.rs"
 required-features = ["s7"]
 
 [[test]]
+name = "eip_types"
+path = "tests/eip_types.rs"
+required-features = ["eip"]
+
+[[test]]
+name = "eip_rebuild"
+path = "tests/eip_rebuild.rs"
+required-features = ["eip"]
+
+[[test]]
+name = "eip_io"
+path = "tests/eip_io.rs"
+required-features = ["eip"]
+
+[[test]]
 name = "eip_e2e"
 path = "tests/eip_e2e.rs"
 required-features = ["eip"]

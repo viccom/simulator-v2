@@ -1224,3 +1224,71 @@ vendor 侧的 5 项变异全部逐字节还原，`git diff vendor/` 为空；未
 - **D80**：跨 PDU 分片**不由我们实现**。`snap7-client 0.1.7` 自己按 20 项 + PDU 大小装箱
   （`src/client.rs:370-410`），服务器只负责逐批正确应答；20 项是 Siemens 侧上限，
   真实 PLC 不会接受一个装 25 项的 PDU。
+
+### T6.13 — EIP 测试债清账（M6-B）
+
+`s7`/`eip` 都不在 default feature 里，默认档 `cargo test --workspace` 计数保持 193；
+4 条新 EIP 测试由 `m6b-e2e` 在 full 档执行，gate-full 的 `test result: ok` 块 70 → **73**。
+
+```text
+cargo test -j 2 -p simulator --features full --test eip_types   -> 1 passed / 0 failed
+cargo test -j 2 -p simulator --features full --test eip_rebuild -> 1 passed / 0 failed
+cargo test -j 2 -p simulator --features full --test eip_io      -> 2 passed / 0 failed
+cargo test -j 2 --workspace                                     -> 193 passed / 0 failed（默认档不变）
+cargo test -j 2 -p simulator --features full --lib              -> 164 passed
+just gate-full                                                  -> EXIT=0（73 个 ok 块，0 FAILED）
+just m6b-e2e                                                    -> EXIT=0（6 套全绿）
+```
+
+**`eip_types`**（11 种 CIP 原子类型「写→模型」断言）
+
+方向说明（诚实边界）：本用例的所有点都是 `owner: client`，断言的是**客户端写 → 模型落库
+→ 客户端读回**的闭环。其中「模型落库」依赖 `codec::decode`（tag→模型方向），
+「客户端读回」依赖 tag registry 里客户端写入的字节 —— 即 **decode 方向被断言**，
+「模型→tag」的 encode 方向在该用例里不生效（没有源在推值）。
+- 写入→模型落库（映射类型决定符号与宽度，模型用 i64/u64/f64 承接）→ 客户端读回逐个比较：
+  `Sint(-128)`、`Int(-30_000)`、`Dint(-2_000_000_000)`、`Lint(-8e12)`、`Usint(255)`、
+  `Uint(65_000)`、`Udint(4_000_000_000)`、`Ulint(7e15)`、`Lreal(3.25)`；BOOL 由
+  `eip_e2e` 已覆盖。
+- 客户端侧解码覆盖面核实：`rust-ethernet-ip-protocol 1.2.1` 的 `decode_payload`
+  对 SINT..LREAL 各有精确宽度的分支，写入侧 `write_data_type_bytes` 按值的类型
+  带正确的 CIP type code —— 我们的 11 个 `EipTagType` 变体与其一一对应。
+
+**`eip_io`**（run/idle header 是线级属性）
+- `run_idle_header: true`：scanner 的 O→T 写进模型（setpoint=12.5），且 assembly 101
+  的缓冲区恰好 8 字节 —— 32 位头在 wire 层被剥掉，**不**泄漏进共享数据。
+- `run_idle_header: false`：同样写法成立（setpoint=9.5）。两态互证：只切换选项、
+  不改断言，两条各自通过，说明选项真的改变了解码行为而不是装饰。
+- T→O 方向：适配器的 producer 恒以 `run_idle: None` 发帧（`ethernetip-connections
+  0.1.1/src/adapter.rs:543-548`，Generic Ethernet Module profile 注释明写 O→T only），
+  该行为由既有 `eip_e2e` 的 T→O 数据断言与库源码共同覆盖。
+
+**`eip_rebuild`**（空表 = 删点极限，覆盖「运行时新建/删点」）
+- 初始表：Temp(REAL)/Word(UINT) 两个 tag + assembly 100 一个 REAL 点 → 客户端读回 1.5/4660。
+- rebuild 到 `options: {}` 后：`status.points == 0`、`model_version == 2`、监听端口重绑；
+  新连接读 `Temp`/`Word` **返回错误**（registry 里没有该 tag 实例可解析），不是返回 0 ——
+  「删除点不再 serve 旧值」在 tag 面由「实例不存在」保证，比返回 typed zero 更强。
+- assembly 面：`clear_input_assemblies` 在 rebuild 时清零输入缓冲（既有 image 单测 +
+  该 e2e 共同覆盖）。
+
+**变异验证**（先证明会红，再恢复）：
+
+| 变异 | 变红的用例 |
+|---|---|
+| `codec::decode` 把 LINT 按 i32 解（截断） | `eip_types`（模型永远等不到 -8e12） |
+| `codec::decode` 把 SINT 按无符号解 | `eip_types`（模型拿到 128 而不是 -128） |
+| rebuild 时跳过 `sync_tags` | `eip_rebuild`（旧 tag 残留可读） |
+| rebuild 时跳过 `clear_input_assemblies` | `eip_rebuild`（旧 assembly 字节残留） |
+| `encode` 把 REAL 写成常数 | 未让 `eip_types` 变红：该用例的点都是 client-owned，走 decode 不走 encode（见本节开头的方向说明） |
+| `encode` 把 LINT 写成 8 字节零 | 未让 `eip_types` 变红（同上，encode 是「模型→tag」方向） |
+
+最后一行如实记录：REAL encode 的变异**没有**让 `eip_types` 变红，因为它只影响
+「模型→tag」方向，而该用例所有点都是 `owner: client`（没有源在推值）。真正的
+「模型→tag」方向由既有 `eip_e2e`（`Temp` 是 `owner: source`，读回 1.5）覆盖，
+方向互补，故不为此重复加测试。
+
+encode 方向（模型→tag）被既有 `eip_e2e` 的 `Temp`（`owner: source`，源推 1.5，客户端
+读回 `Real(1.5)`）覆盖：REAL 的 encode 变异在那条路径上会红（它断言的是 wire 值）。
+两个用例方向互补，合在一起才覆盖 11 种类型的双向。
+
+vendor 未改动（`git diff vendor/` 为空），`Cargo.lock` 未变动（D42 满足）。
