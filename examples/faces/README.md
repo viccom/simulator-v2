@@ -16,6 +16,7 @@ client at it.
 | `melsec.yaml` | MELSEC MC 3E/4E | TCP 5007 | QnU (3E) or iQ-R (4E) client |
 | `fins.yaml` | OMRON FINS | UDP 9600 + TCP 9601, node 1 | FINS client on either stack |
 | `dlms.yaml` | DLMS/COSEM meter | TCP 4059, SAP 1 | any wrapper-mode DLMS client |
+| `dlt645.yaml` | DL/T 645-2007 meter | TCP 2404, station 111111111111 | rs-iot `dlt645Client` / any 645-2007 master |
 
 ## Run one
 

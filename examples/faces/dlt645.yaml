@@ -1,0 +1,177 @@
+# DL/T 645-2007 electricity meter — the Chinese meter-bus face (T3.2f).
+#
+# Run:
+#   cargo run -p simulator --features dlt645 -- run examples/faces/dlt645.yaml
+#
+# Listens on TCP 2404 (the default TCP port of the rs-iot `dlt645Client`), meter
+# station 111111111111. The same face also speaks over a serial line: set
+# `bind` to a device path and add `options.transport: rtu` (2400 8E1 default).
+#
+# Frame layout (`68 A0..A5 68 C L DATA CS 16`):
+#   - address and numeric values are compressed BCD, low byte first;
+#   - every data byte carries the +0x33 offset; CS is the mod-256 sum from 68;
+#   - reads use C=0x11 (normal 0x91, exception 0xD1), writes C=0x14 (0x94/0xD4);
+#   - writes must carry `password` (PA P0 P1 P2) and an operator code.
+#
+# DI layout (canonical DI3 DI2 DI1 DI0):
+#   00010000  energy         f32  123456.78   total positive active energy
+#   00010001  rate_energy    f32  10.25       tariff 1 energy
+#   00600000  energy_5b      f32  12345.6789  5-byte 4-decimal energy
+#   02010100  voltage        f32  220.5       phase A voltage
+#   02020100  current        f32  -12.345     phase A current (signed)
+#   02030000  power          f32  1.2345      total active power (signed)
+#   02060000  pf             f32  0.987       total power factor (signed)
+#   02800002  frequency      f32  50.0        grid frequency
+#   01010000  demand         str  "12.3456,2612161930"  demand + time
+#   04000402  meter_no       str  "123456789012"        BCD digit string
+#   04000403  asset_no       str  "SIM-645"             ASCII parameter
+#   04000103  demand_period  u16  1           writable max-demand period (min)
+version: 1
+
+plant:
+  id: dlt645-bench
+  name: DL/T 645-2007 meter bench
+  description: One DL/T 645-2007 electricity meter served over TCP or RS-485
+
+simulation:
+  tick_ms: 100
+  clock: real
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28090"
+
+device_types:
+  meter:
+    description: DL/T 645-2007 tariff meter with energy, load and parameters
+    variables:
+      - id: energy
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "kWh"
+        default: 123456.78
+        source: { constant: { value: 123456.78 } }
+
+      - id: rate_energy
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "kWh"
+        default: 10.25
+        source: { constant: { value: 10.25 } }
+
+      - id: energy_5b
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "kWh"
+        default: 12345.6789
+        source: { constant: { value: 12345.6789 } }
+
+      - id: voltage
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "V"
+        default: 220.5
+        source: { constant: { value: 220.5 } }
+
+      - id: current
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "A"
+        default: -12.345
+        source: { constant: { value: -12.345 } }
+
+      - id: power
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "kW"
+        default: 1.2345
+        source: { constant: { value: 1.2345 } }
+
+      - id: pf
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        default: 0.987
+        source: { constant: { value: 0.987 } }
+
+      - id: frequency
+        type: f32
+        kind: measurement
+        access: R
+        owner: source
+        unit: "Hz"
+        default: 50.0
+        source: { constant: { value: 50.0 } }
+
+      - id: demand
+        type: string
+        kind: measurement
+        access: R
+        owner: source
+        default: "12.3456,2612161930"
+        source: { constant: { value: "12.3456,2612161930" } }
+
+      - id: meter_no
+        type: string
+        kind: measurement
+        access: R
+        owner: source
+        default: "123456789012"
+        source: { constant: { value: "123456789012" } }
+
+      - id: asset_no
+        type: string
+        kind: measurement
+        access: R
+        owner: source
+        default: "SIM-645"
+        source: { constant: { value: "SIM-645" } }
+
+      - id: demand_period
+        type: u16
+        kind: configuration
+        access: RW
+        owner: client
+        unit: "min"
+        default: 1
+
+devices:
+  - id: meter1
+    type: meter
+
+drivers:
+  dlt6451:
+    protocol: dlt645
+    bind: "0.0.0.0:2404"
+    devices: [meter1]
+    options:
+      station: "111111111111"
+      # Default password is 00000000; writes must send the same 8 hex digits
+      # (PA P0 P1 P2) in the write frame. Set e.g. "04000000" to require one.
+      password: "00000000"
+      mappings:
+        - { point: meter1.energy, di: "00010000" }
+        - { point: meter1.rate_energy, di: "00010001" }
+        - { point: meter1.energy_5b, di: "00600000" }
+        - { point: meter1.voltage, di: "02010100" }
+        - { point: meter1.current, di: "02020100" }
+        - { point: meter1.power, di: "02030000" }
+        - { point: meter1.pf, di: "02060000" }
+        - { point: meter1.frequency, di: "02800002" }
+        - { point: meter1.demand, di: "01010000" }
+        - { point: meter1.meter_no, di: "04000402" }
+        - { point: meter1.asset_no, di: "04000403" }
+        - { point: meter1.demand_period, di: "04000103" }

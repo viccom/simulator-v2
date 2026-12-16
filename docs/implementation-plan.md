@@ -1082,3 +1082,47 @@ rs-snap7 同时判协议错误。首轮手工互通即撞上，详见验证文�
 仍需真机（rs-iot T3.1c 的剩余部分）。不做多主令牌环 / PPI over TCP / SD3 服务；单 item/PDU。
 `--no-default-features --features s7-ppi` 单档编不过——**既有形状**（`s7`/`iec101`/`pmu`
 单独开同样红），门禁不含任何单协议档，故不影响 `just gate-full`，清理另立。
+
+## 11.8 T3.2f — DL/T 645-2007 从站（2026-12-16 完成）
+
+**立项依据**：rs-iot 侧 T3.2a–e 落地了 `dlt645Client` 南向插件（feature `dlt645`，
+自研 2007 帧/DI/BCD 编解码），但本机两个仿真器都没有 645 面，插件只能对测试内手写
+mock 做进程内 e2e——codec 自证不能替代真对端。T3.2f 给 simulator-v2 补一个独立的
+645 从站，作为 rs-iot 的跨仓 e2e 夹具。
+
+**交付**：`protocol: dlt645`（新 feature `dlt645`，D88）。
+
+- `crates/simulator/src/dlt645/frame.rs`：`68 A0..A5 68 C L DATA CS 16` 编解码，
+  地址低字节在前 BCD、数据域 `+0x33`、模 256 和校验、FE 前导跳过与坏帧重同步。
+- `di.rs`：附录 A 单 DI 查表（镜像 rs-iot `dlt645Client`：能量/最大需量/变量/
+  参变量族）与压缩 BCD 双向编解码（1/2/3/4/5 字节、符号位、0..4 位小数、
+  BCD 数字串、ASCII、最大需量+时间）。
+- `config.rs`：`station`/`password` 解析与 `point → DI` 映射表校验（未知/重复 DI
+  在 `check` 期拒绝）。
+- `server.rs`：`ProtocolDriver` 面，TCP 包装（`start` 时才 bind）+ `transport: rtu`
+  串口（2400 8E1 缺省）；读投影模型快照，写经统一 `WriteSource::Protocol` ack；
+  未寻址到本站/未知控制码静默；异常映射见 D88。
+- `examples/faces/dlt645.yaml`：完整可跑示例（12 映射，TCP 2404）。
+
+**测试三层**（实测输出见 `docs/verification.md` T3.2f）
+
+- `dlt645` 单元 **14**：帧 golden/重同步、DI 表、BCD 编解码边界；不需要 socket/串口。
+- `dlt645_e2e` **4**：独立手写 master（不复用本仓库 codec）打 TCP 从站，验 11 个
+  DI 的读、参数写回读、错误密码/只读/未映射/长度/坏校验码、错误 station 与未知
+  控制码静默、stop 释放监听与 rebuild 重开；另 1 例 `socat` pty 串口读写 +
+  1 例 `check` 期配置错误。
+- **rs-iot 跨仓 `dlt645_sim_e2e` 5 例**（在 rs-iot 仓库，对真从站）：33 个 DI 点位
+  格式矩阵读写（Bcd 1/2/3/4/5 字节、数字串 3/4/5/6/7 字节、ASCII 4/6/10/16/32 字节、
+  最大需量双解码、1/2/3 字节可写参数）、错误密码 ERR=0x04 保留会话、未映射 ERR=0x02
+  投 Null、模型拒绝写后同会话续写、从站重启重连、socat PTY 串口。
+- `sim-core` 另加 1 条：645 的 TCP 缺省与 2400 8E1 串口缺省是配置解析事实。
+
+**诚实边界**：pty 不承载校验位，串口 8E1 只到配置/成帧层；真实 RS-485 位时序、
+表计密码/权限层级与表厂 DI 差异仍需真机（rs-iot T3.2 的剩余部分）。只做 2007 版、
+单 DI 读/写；不做 FF 数据块、0x12 后续帧、广播校时/冻结与 1997 版。
+`--no-default-features --features dlt645` 单档编不过——与 `s7-ppi` 同一既有形状
+（`manager.rs` 的 `Protocol` import 门）——**本轮实测这条不成立**：
+`cargo check -j 2 -p simulator --no-default-features --features dlt645` 通过，
+因为 `build_driver` 的新增臂用的是全限定路径 `sim_core::config::Protocol::Dlt645`，
+没有落进那条只在 modbus/opcua/iec104 下启用的 `use`。门禁仍只跑四档，
+单协议档的可编译性由这条实测记录，不外推到其它协议。

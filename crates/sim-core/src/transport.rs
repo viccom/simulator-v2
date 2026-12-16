@@ -39,8 +39,9 @@ impl Transport {
 
     /// The face a protocol takes when the plant file does not name one.
     ///
-    /// Modbus is a family, so its default stays TCP like v1's `modbus:` section;
-    /// 101 only ever runs on a line.
+    /// Modbus and DL/T 645 each have a TCP face and a serial face, so their
+    /// default stays TCP and serial is selected explicitly with
+    /// `transport: rtu`; 101 and PPI only ever run on a line.
     #[must_use]
     pub const fn default_for(protocol: Protocol) -> Self {
         match protocol {
@@ -52,13 +53,14 @@ impl Transport {
 
     /// Whether this protocol may be exposed over `self`.
     ///
-    /// Only Modbus has more than one face today; every other protocol is
+    /// Modbus and DL/T 645 have more than one face; every other protocol is
     /// single-face and an explicit `transport` on it is a mistake worth naming
     /// at `check` time rather than a value to honour at runtime.
     #[must_use]
     pub const fn supports(self, protocol: Protocol) -> bool {
         match protocol {
             Protocol::Modbus => true,
+            Protocol::Dlt645 => true,
             Protocol::Iec101 => matches!(self, Self::Serial),
             Protocol::S7Ppi => matches!(self, Self::Serial),
             _ => matches!(self, Self::Tcp),
@@ -138,6 +140,14 @@ pub const fn default_link(protocol: Protocol) -> SerialLink {
         // default (PPI also runs at 19200/38400/115200 — set `baud` to change it).
         Protocol::S7Ppi => SerialLink {
             baud: 9600,
+            data_bits: 8,
+            stop_bits: 1,
+            parity: SerialParity::Even,
+        },
+        // DL/T 645-2007 specifies even parity and a standard 2400 bps default
+        // (the same default the rs-iot `dlt645Client` uses).
+        Protocol::Dlt645 => SerialLink {
+            baud: 2400,
             data_bits: 8,
             stop_bits: 1,
             parity: SerialParity::Even,
@@ -301,6 +311,7 @@ fn protocol_key(protocol: Protocol) -> &'static str {
         Protocol::Melsec => "melsec",
         Protocol::Fins => "fins",
         Protocol::Dlms => "dlms",
+        Protocol::Dlt645 => "dlt645",
     }
 }
 
@@ -492,6 +503,46 @@ mod tests {
         )
         .expect_err("s7ppi has no tcp face");
         assert!(error.to_string().contains("s7ppi"), "{error}");
+    }
+
+    #[test]
+    fn dlt645_has_tcp_default_and_2400_8e1_serial_face() {
+        // DL/T 645 is a serial bus protocol with a common TCP wrapper; like
+        // Modbus, the simulator defaults to the TCP wrapper and accepts the
+        // line only when `transport: rtu` asks for it.
+        let (transport, link) =
+            parse_transport(&options(&[]), "/drivers/a/options", Protocol::Dlt645).unwrap();
+        assert_eq!(transport, Transport::Tcp);
+        assert_eq!(link, SerialLink::default());
+
+        let (transport, link) = parse_transport(
+            &options(&[("transport", "rtu")]),
+            "/drivers/a/options",
+            Protocol::Dlt645,
+        )
+        .unwrap();
+        assert_eq!(transport, Transport::Serial);
+        // 2400 8E1 is the protocol's default line, not Modbus's 8N1.
+        assert_eq!(link.describe(), "2400 8E1");
+
+        let (_, link) = parse_transport(
+            &options(&[("transport", "rtu"), ("baud", "9600")]),
+            "/drivers/a/options",
+            Protocol::Dlt645,
+        )
+        .unwrap();
+        assert_eq!(link.describe(), "9600 8E1");
+
+        let error = parse_transport(
+            &options(&[("baud", "2400")]),
+            "/drivers/a/options",
+            Protocol::Dlt645,
+        )
+        .expect_err("serial keys belong to transport: rtu");
+        assert!(
+            error.to_string().contains("/drivers/a/options/baud"),
+            "{error}"
+        );
     }
 
     #[test]

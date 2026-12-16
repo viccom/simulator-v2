@@ -580,6 +580,14 @@ fn build_driver(model: &Model, driver_id: &str) -> anyhow::Result<Box<dyn Protoc
         (Protocol::Dlms, sim_core::transport::Transport::Tcp) => {
             Ok(Box::new(crate::dlms::DlmsDriver::bind(model, driver_id)?))
         }
+        #[cfg(feature = "dlt645")]
+        (sim_core::config::Protocol::Dlt645, sim_core::transport::Transport::Tcp) => Ok(Box::new(
+            crate::dlt645::Dlt645Server::bind(model, driver_id)?,
+        )),
+        #[cfg(feature = "dlt645")]
+        (sim_core::config::Protocol::Dlt645, sim_core::transport::Transport::Serial) => Ok(
+            Box::new(crate::dlt645::Dlt645Server::bind(model, driver_id)?),
+        ),
         other => Err(DriverError::Unsupported(
             driver_id.to_string(),
             format!("protocol face {other:?} is not compiled in"),
@@ -627,6 +635,8 @@ pub fn available_features() -> Vec<&'static str> {
         "fins",
         #[cfg(feature = "dlms")]
         "dlms",
+        #[cfg(feature = "dlt645")]
+        "dlt645",
         #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
         "modbus-rtu",
         #[cfg(feature = "opcua")]

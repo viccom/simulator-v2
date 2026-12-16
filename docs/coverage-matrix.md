@@ -366,6 +366,18 @@ v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存
   **rs-snap7** 两套第三方客户端互认（`docs/verification.md` T3.1c）。
 - 收窄（有意，见 D86）：不做多主令牌环、不做 PPI over TCP、SD3 只解码不应答、单 item/PDU。
 
+### 15.1c 协议面：DL/T 645-2007（v1 没有）
+
+- `protocol: dlt645`（`dlt645` feature）：DL/T 645-2007 电能表从站，TCP 包装（缺省）+
+  `transport: rtu` 串口（2400 8E1）。v1/v2 此前**都没有 645 面**（目录零命中），
+  因此不属于「v1 基线缺失」。
+- 它的价值是给 rs-iot 的 `dlt645Client`（2026-12-16 落地的南向插件）一个可对测的
+  真对端：跨仓 `tests/dlt645_sim_e2e.rs` **5 例**覆盖 33 个 DI 点位的格式矩阵读写、
+  错误密码/未映射 DI/模型拒绝写异常路径、从站重启重连与 socat PTY 串口
+  （`docs/verification.md` T3.2f）。
+- 收窄（有意，见 D88）：只做 2007 版、单 DI 读 0x11/写 0x14；不做 FF 数据块、
+  0x12 后续帧、广播校时/冻结与 1997 版。
+
 ### 15.2 运行期形态
 
 - **feature 编译期裁剪**：`--no-default-features --features rest` 的 minimal 档不含 Lua/协议栈，

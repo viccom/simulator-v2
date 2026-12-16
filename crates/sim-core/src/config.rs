@@ -57,6 +57,9 @@ pub enum Protocol {
     Melsec,
     Fins,
     Dlms,
+    /// DL/T 645-2007 electricity-meter bus. Has both a TCP wrapper face
+    /// (default, like Modbus) and an RS-485 serial face (`transport: rtu`).
+    Dlt645,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

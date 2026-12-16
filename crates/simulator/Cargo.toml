@@ -186,6 +186,11 @@ path = "tests/dlms_e2e.rs"
 required-features = ["dlms"]
 
 [[test]]
+name = "dlt645_e2e"
+path = "tests/dlt645_e2e.rs"
+required-features = ["dlt645"]
+
+[[test]]
 name = "opcua_e2e"
 path = "tests/opcua_e2e.rs"
 required-features = ["opcua", "lua"]
@@ -214,6 +219,7 @@ eip = ["dep:ethernetip-logix", "dep:ethernetip-connections"]
 melsec = []
 fins = []
 dlms = ["dep:dlms-cosem-kit"]
+dlt645 = ["dep:serialport"]
 rest = ["dep:axum", "dep:tokio-stream"]
 lua = ["dep:sim-lua"]
 full = [
@@ -229,6 +235,7 @@ full = [
     "melsec",
     "fins",
     "dlms",
+    "dlt645",
     "rest",
     "lua",
 ]

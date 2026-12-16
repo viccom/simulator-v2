@@ -1,6 +1,7 @@
 //! Serial-port opening shared by every transport face that speaks over a line.
 //!
-//! Both serial drivers (Modbus RTU, IEC 101) need the same resolution from
+//! Every serial face (Modbus RTU, IEC 101, S7-200 PPI, DL/T 645) resolves
+//! the same
 //! [`sim_core::transport::SerialLink`] onto `serialport`'s enums, and both must
 //! release the handle when their worker exits — a leaked handle makes the next
 //! `restart` fail to open the device.

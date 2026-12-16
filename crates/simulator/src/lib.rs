@@ -2,6 +2,8 @@
 
 #[cfg(feature = "dlms")]
 pub mod dlms;
+#[cfg(feature = "dlt645")]
+pub mod dlt645;
 pub mod driver;
 #[cfg(feature = "modbus")]
 pub mod driver_modbus;
@@ -37,11 +39,14 @@ pub mod s7ppi;
 #[cfg(any(
     feature = "iec101",
     feature = "s7-ppi",
+    feature = "dlt645",
     all(feature = "modbus", feature = "modbus-rtu")
 ))]
 pub mod serial;
 pub mod simulation;
 
+#[cfg(feature = "dlt645")]
+pub use dlt645::Dlt645Server;
 #[cfg(feature = "modbus")]
 pub use driver_modbus::ModbusServer;
 #[cfg(feature = "opcua")]

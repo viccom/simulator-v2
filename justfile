@@ -107,4 +107,11 @@ s7ppi-e2e:
     cargo test -j 2 -p simulator --features s7-ppi --test s7ppi_interop
     cargo test -j 2 -p simulator --features full --lib s7ppi
 
-gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e s7ppi-e2e examples-e2e feature-matrix
+# T3.2f: DL/T 645-2007 meter slave. `dlt645_e2e` drives both the TCP wrapper
+# and a serial pty with an independently written master; the lib case pins the
+# frame/DI/BCD vectors that need no line at all.
+dlt645-e2e:
+    cargo test -j 2 -p simulator --features dlt645 --test dlt645_e2e
+    cargo test -j 2 -p simulator --features full --lib dlt645
+
+gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e s7ppi-e2e dlt645-e2e examples-e2e feature-matrix

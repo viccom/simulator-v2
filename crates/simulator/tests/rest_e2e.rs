@@ -232,6 +232,16 @@ async fn rest_exposes_features_model_devices_values_and_health() {
         !compiled.iter().any(|feature| feature == "dlms"),
         "{compiled:?}"
     );
+    #[cfg(feature = "dlt645")]
+    assert!(
+        compiled.iter().any(|feature| feature == "dlt645"),
+        "{compiled:?}"
+    );
+    #[cfg(not(feature = "dlt645"))]
+    assert!(
+        !compiled.iter().any(|feature| feature == "dlt645"),
+        "{compiled:?}"
+    );
 
     let (status, body) = http(&harness.addr, "GET", "/api/v1/model", None);
     assert_eq!(status, 200);

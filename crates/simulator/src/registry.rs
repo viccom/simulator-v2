@@ -149,6 +149,7 @@ fn protocol_name(protocol: sim_core::config::Protocol) -> &'static str {
         sim_core::config::Protocol::Melsec => "melsec",
         sim_core::config::Protocol::Fins => "fins",
         sim_core::config::Protocol::Dlms => "dlms",
+        sim_core::config::Protocol::Dlt645 => "dlt645",
     }
 }
 
@@ -177,6 +178,7 @@ fn face_compiled(protocol: sim_core::config::Protocol, transport: Transport) -> 
         Protocol::Melsec => cfg!(feature = "melsec") && transport == Transport::Tcp,
         Protocol::Fins => cfg!(feature = "fins") && transport == Transport::Tcp,
         Protocol::Dlms => cfg!(feature = "dlms") && transport == Transport::Tcp,
+        Protocol::Dlt645 => cfg!(feature = "dlt645"),
     }
 }
 
@@ -236,6 +238,7 @@ mod tests {
             (Protocol::Melsec, cfg!(feature = "melsec")),
             (Protocol::Fins, cfg!(feature = "fins")),
             (Protocol::Dlms, cfg!(feature = "dlms")),
+            (Protocol::Dlt645, cfg!(feature = "dlt645")),
         ]
     }
 

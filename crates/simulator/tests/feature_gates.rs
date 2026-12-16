@@ -177,6 +177,7 @@ fn uncompiled_m5_protocols_are_rejected() {
         ("melsec", cfg!(feature = "melsec"), "127.0.0.1:0"),
         ("fins", cfg!(feature = "fins"), "127.0.0.1:0"),
         ("dlms", cfg!(feature = "dlms"), "127.0.0.1:0"),
+        ("dlt645", cfg!(feature = "dlt645"), "127.0.0.1:0"),
     ];
     for (protocol, compiled, bind) in cases {
         if compiled {
@@ -307,6 +308,74 @@ fn s7ppi_face_is_rejected_when_not_compiled() {
     assert!(!ok, "without `s7-ppi` the face must fail");
     assert!(
         stderr.contains("not compiled in") && stderr.contains("s7ppi"),
+        "the error must name the missing face: {stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// DL/T 645 has a TCP default face and an optional serial face (`transport:
+/// rtu`); both are gated by the single `dlt645` feature, and an implicit
+/// mapping/option error must be caught by `check` (D84).
+#[cfg(feature = "dlt645")]
+#[test]
+fn dlt645_face_follows_the_feature() {
+    assert!(
+        simulator::manager::available_features().contains(&"dlt645"),
+        "the features list must include the compiled dlt645 face"
+    );
+    let dir = temp_dir("dlt645-compiled");
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  dlt_1:\n    protocol: dlt645\n    bind: \"127.0.0.1:0\"\n    devices: [dev1]\n    options:\n      mappings:\n        - { point: dev1.value, di: \"00010000\" }",
+    ));
+    assert!(ok, "with `dlt645` the TCP face must validate: {stderr}");
+
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  dlt_2:\n    protocol: dlt645\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options:\n      transport: rtu\n      mappings:\n        - { point: dev1.value, di: \"00010000\" }",
+    ));
+    assert!(
+        ok,
+        "with `dlt645` the serial face (transport: rtu) must validate: {stderr}"
+    );
+
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  dlt_3:\n    protocol: dlt645\n    bind: \"127.0.0.1:0\"\n    devices: [dev1]",
+    ));
+    assert!(!ok, "a dlt645 face without mappings is refused");
+    assert!(
+        stderr.contains("mappings"),
+        "the error must name mappings: {stderr}"
+    );
+
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  dlt_4:\n    protocol: dlt645\n    bind: \"127.0.0.1:0\"\n    devices: [dev1]\n    options:\n      baud: 2400\n      mappings:\n        - { point: dev1.value, di: \"00010000\" }",
+    ));
+    assert!(!ok, "serial options on the TCP face must be rejected");
+    assert!(
+        stderr.contains("baud"),
+        "the error must name baud: {stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(not(feature = "dlt645"))]
+#[test]
+fn dlt645_face_is_rejected_when_not_compiled() {
+    assert!(
+        !simulator::manager::available_features().contains(&"dlt645"),
+        "the features list must not advertise a face that is not compiled in"
+    );
+    let dir = temp_dir("dlt645-absent");
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  dlt_1:\n    protocol: dlt645\n    bind: \"127.0.0.1:0\"\n    devices: [dev1]\n    options:\n      mappings:\n        - { point: dev1.value, di: \"00010000\" }",
+    ));
+    assert!(!ok, "without `dlt645` the face must fail");
+    assert!(
+        stderr.contains("not compiled in") && stderr.contains("dlt645"),
         "the error must name the missing face: {stderr}"
     );
     let _ = fs::remove_dir_all(dir);

@@ -222,7 +222,7 @@ $defs:
           blocks:
             holding_register: { base: 0, size: 100 }
     propertyNames:
-      enum: [modbus, opcua, iec104, iec101, pmu, s7, s7ppi, eip, melsec, fins, dlms]
+      enum: [modbus, opcua, iec104, iec101, pmu, s7, s7ppi, eip, melsec, fins, dlms, dlt645]
     additionalProperties:
       type: object
       additionalProperties: true
@@ -732,7 +732,7 @@ $defs:
     properties:
       protocol:
         type: string
-        enum: [opcua, modbus, iec104, iec101, pmu, s7, s7ppi, eip, melsec, fins, dlms]
+        enum: [opcua, modbus, iec104, iec101, pmu, s7, s7ppi, eip, melsec, fins, dlms, dlt645]
       enabled:
         type: boolean
         default: true
@@ -779,6 +779,11 @@ $defs:
           缺省 2）与 mappings（必填，point/area/byte/[bit]/type 列表；area 取
           s|sm|ai|aq|c|t|i|q|m|v，ai/aq/c/t 只容纳 16 位字，越界由 check 拒绝，
           见 docs/config-reference.md §2.4b）。
+          DL/T 645-2007（protocol: dlt645，TCP 缺省、transport: rtu 走串口）另有
+          station（1..=12 位十进制表地址，缺省 "000000000001"）、password
+          （8 位十六进制 PA P0 P1 P2，缺省 "00000000"）、max_connections（TCP）
+          与 mappings（必填，point/di 列表；di 为附录 A 单数据项 8 位十六进制，
+          支持电能量/最大需量/变量/参变量族，见 docs/config-reference.md §2.4c）。
           IEC104/IEC101 另有链路监督键 t1_ms/t2_ms/t3_ms/k/w
           （默认 15000/10000/20000/12/8；校验 t2<t1<t3、k>=1、w<=floor(2k/3)，
           见 docs/config-reference.md §2.3 与 decisions.md D69）。

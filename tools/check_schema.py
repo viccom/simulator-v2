@@ -106,10 +106,11 @@ def main() -> int:
     if not EXAMPLES:
         print("schema-check: no example configs found", file=sys.stderr)
         return 1
-    # One example per protocol face. 8 landed in M5; s7ppi (T3.1c) is the ninth.
+    # One example per protocol face. 8 landed in M5; s7ppi (T3.1c) is the ninth,
+    # dlt645 (T3.2f) the tenth.
     # The count is a guard, not a target: adding a face must add its example here
     # and in examples_faces.rs's list, or this check fails on purpose.
-    expected_faces = 9
+    expected_faces = 10
     if len(FACE_EXAMPLES) != expected_faces:
         print(
             f"schema-check: expected {expected_faces} face examples, "

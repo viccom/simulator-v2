@@ -1847,3 +1847,58 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
   rs-iot `s7ppi_client` 单元 **22 passed**、进程内 `s7ppi_e2e` **8 passed**、跨仓 `s7ppi_sim_e2e` **5 passed**；
   两侧 `cargo clippy ... --all-targets -- -D warnings` 干净；`tools/check_schema.py` 通过。
 
+
+### T3.2f — DL/T 645-2007 从站（rs-iot `dlt645Client` 真对端，2026-12-16）
+
+**交付**：`protocol: dlt645`（feature `dlt645`，D88）。`crates/simulator/src/dlt645/`：
+`frame.rs`（`68 A0..A5 68 C L DATA CS 16`、地址低字节在前 BCD、数据域 `+0x33`、模 256
+和校验、FE 前导跳过/坏帧重同步）、`di.rs`（附录 A 单 DI 表 + 压缩 BCD 双向编解码，
+镜像 rs-iot `dlt645Client`）、`config.rs`（station/password/映射表校验）、`server.rs`
+（TCP 包装 + `transport: rtu` 串口 2400 8E1；模型投影读、`WriteSource::Protocol` 写）。
+`examples/faces/dlt645.yaml` 为第 10 份协议面示例。
+
+**测试三层**
+
+| 层 | 命令 | 结果 |
+|---|---|---|
+| 单元：帧 golden / 重同步 / DI 表 / BCD 边界 | `cargo test -j 2 -p simulator --features full --lib dlt645` | **14 passed / 0 failed** |
+| 配置缺省：645 的 TCP 缺省与 2400 8E1 串口缺省 | `cargo test -j 2 -p sim-core transport` | **7 passed / 0 failed**（含 `dlt645_has_tcp_default_and_2400_8e1_serial_face`） |
+| e2e：独立手写 master 打 TCP 从站 + socat pty 串口 + `check` 期配置错误 | `cargo test -j 2 -p simulator --features dlt645 --test dlt645_e2e` | **4 passed / 0 failed**（TCP 11 DI 读 + 参数写回读 + 错误密码/只读/未映射/长度/坏校验码/错误 station 与未知控制码静默 + stop 释放监听 + rebuild 重开 + PTY 读写） |
+| 示例面：`simulator check` + 真启动 | `cargo test -j 2 -p simulator --features full --test examples_faces` | **2 passed / 0 failed**（10 份示例，含 `dlt645.yaml` 的端口改写与 TCP 可达探测） |
+| 全家桶 smoke | `cargo test -j 2 -p simulator --features full --test run_smoke` | **1 passed / 0 failed**（`dlt645_main` 与其它面同时启动、`/api/v1/features` 报告 `dlt645`） |
+| feature 裁剪 | `cargo test -j 2 -p simulator --features dlt645 --test feature_gates` | **8 passed / 0 failed**（`dlt645_face_follows_the_feature`：TCP/串口两形态 check 通过、缺 mappings 与 TCP 面误写 baud 被拒） |
+| **rs-iot 跨仓插件级**（对真从站，`RS_IOT_REQUIRE_TEST_FIXTURE=1`） | `cd ../rs-iot && RS_IOT_REQUIRE_TEST_FIXTURE=1 cargo test -j 2 --no-default-features --features "lua,dlt645" --test dlt645_sim_e2e -- --test-threads=1` | **5 passed / 0 failed** |
+
+**rs-iot 跨仓 5 例逐条**
+
+- `dlt645_sim_full_di_matrix_read_write`：**33 个点位**（`matrix_points()`）先全量读入
+  rtdata，再对 3 个可写参数写后回读。格式覆盖：Bcd 1/2/3/4/5 字节 × 有/无符号 ×
+  0..4 位小数（含 `00600000` 5 字节 4 位小数、`0280000A/0B/03/0C/07/20/22/23/24` 扩展族）、
+  BCD 数字串 3/4/5/6/7 字节（`04000102/0101/0106/0402/010C`）、ASCII 4/6/10/16/32 字节
+  （`04000407/0404/040B/040D/0403`）、最大需量 `01010000` 的 str 与 f32 双解码、
+  可写参数 `04000103`（1B）/`04000205`（2B）/`04000306`（3B）。
+- `dlt645_sim_wrong_password_and_unmapped_di_keep_session`：客户端密码 `00000000`
+  对从站 `04000000` → 写回执 `ERR=0x04 密码错/未授权`；未映射 DI `02010200` 投 Null
+  且会话保留，后续采集仍读到 220.5。
+- `dlt645_sim_rejected_write_keeps_session_and_next_write_works`：DI `04000103` 映射到
+  `owner: source` 的只读模型点 → 从站回 `ERR=0x04`；同会话下一笔写 `04000205`
+  （`owner: client`）成功并读回 1234。
+- `dlt645_sim_reconnects_after_slave_restart`：杀从站进程 → 用同一 endpoint 重起 →
+  插件自动重连，写 `04000103` 成功并读回 15。
+- `dlt645_sim_serial_pty_end_to_end`（unix）：simulator-v2 `transport: rtu` 从站绑
+  socat pty slave 端，rs-iot 插件以串口模式（2400 8E1）连 master 端，读写全通。
+
+**证据三态**
+
+- **已验证**：上表 14 + 7 + 4 + 2 + 1 + 8 + 5 条全部在本机真跑，输出见各命令；
+  `tools/check_schema.py` → `schema-check: ok (1 example(s), 10 face example(s), 8 type template(s))`；
+  `cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings` 干净；
+  `--no-default-features --features dlt645` 单档 `cargo check` 通过。整仓门禁：
+  `just gate-full` **EXIT=0**（**84** 个 ok 块 / **675** 条通过跨 recipe 累计 / 0 FAILED），
+  `cargo test -j 2 --workspace` 默认档 **222 passed / 0 failed**。
+- **未验证（推断）**：无。
+- **不可达**：真机 DL/T 645 表计（密码/权限层级、表厂 DI 差异）与真实 RS-485 位时序
+  ——pty 不承载校验位，8E1 只到配置/成帧层；与 S7-200 PPI（D86）同一限制。
+
+**修掉的真实缺陷**：无（新面首次实现即按 D88 的 ERR 映射与静默规则落地，
+未出现 T3.1c 那种「三方互认后才暴露」的返工）。

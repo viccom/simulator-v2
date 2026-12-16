@@ -8,9 +8,10 @@
 | 项 | 值 |
 |---|---|
 | 当前 milestone | **M1–M6 全部 done**：收口补漏 + M6-A（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 已收口**（T6.4、T6.12、T6.13、T6.2、T6.14、T6.9） |
-| 当前 task | **T3.1c S7-200 PPI 从站 done（2026-12-16，未提交）**：新增 `s7-ppi` feature 与
-  `protocol: s7ppi` 面（D86/D87），三层测试 45/2/3 全绿 + 与 python-snap7、rs-snap7 两套
-  第三方客户端互认；跨仓 e2e 矩阵扩展修复「越界写返回读形态条目错误」。除此**backlog 已清空**：P1（§9.2）、P2（§9.3）、P3（§9.4 T6.9）全部关闭；
+| 当前 task | **T3.2f DL/T 645-2007 从站 done（2026-12-16，未提交）**：新增 `dlt645` feature 与
+  `protocol: dlt645` 面（D88），单元 14 + `dlt645_e2e` 4（TCP/PTY 手写 master + 异常/生命周期）
+  全绿；rs-iot 跨仓 `dlt645_sim_e2e` **5/5**（33 点 DI 格式矩阵读写、错误密码/未映射/模型拒绝、
+  重启重连、PTY 串口）。**backlog 已清空**：P1（§9.2）、P2（§9.3）、P3（§9.4 T6.9）全部关闭；
   后续候选（历史/跨设备/完整 61850/Web/云/多租户/认证）仍未立项，见 `implementation-plan.md` §9.5 |
 | 下一个动作 | 无既定任务。可选项：`/metrics` 资源侧指标（CPU/RSS/fd）、设备 degraded 位上报、
   SSE `?interval_ms=` 周期参数（均已记入 `architecture.md` §7.3 与 `coverage-matrix.md` §14/§16 末注，需另立任务） |
@@ -40,6 +41,12 @@
   三层测试 45（单元）/2（pty 手算 master）/3（python-snap7 互通）+ 1（8E1 缺省）全绿；
   `s7ppi-e2e` 入 gate-full；修掉「应答 transport size 回显请求」这个真实互通缺陷；
   D86（独立协议面 + 四条线级规则）、D87（第三方测试 SKIP 约定） |
+| **T3.2f DL/T 645-2007 从站** | **done（2026-12-16）** | 新增 `dlt645` feature + `protocol: dlt645` 面：
+  2007 帧层（`68 A0..A5 68 C L DATA CS 16`、`+0x33`、模 256 和校验、FE 前导跳过/坏帧重同步）、
+  附录 A 单 DI 表（镜像 rs-iot `dlt645Client`）与压缩 BCD 编解码、TCP 包装 + `transport: rtu`
+  串口（2400 8E1）、写密码校验与模型写回 ack；单元 **14**、`dlt645_e2e` **4**、
+  `examples/faces/dlt645.yaml`（`examples_faces` 2 例 + `schema-check`）；
+  rs-iot 跨仓 `dlt645_sim_e2e` **5/5**；D88（独立协议面 + ERR 映射 + 静默规则） |
 | **M6 rs-iot 协议互通验证（D85）** | **done（2026-12-16）** | 六个 rs-iot 真 simulator e2e **48/48**、插件级 **4/4**（S7/Modbus/OPC UA/EIP）、Modbus/OPC UA/S7/EIP 的 v2 e2e **41/41**；`just gate` EXIT=0；三处 D85 修复（u16 DPI、控制写 COT=3、S7 18B COTP CC） |
 | **M6-B T6.9 M5 协议面示例** | **done** | `examples/faces/` 8 份完整可跑示例（RTU/101/PMU/S7/EIP/MELSEC/FINS/DLMS）+ 入口 README；`examples_faces` 2 例（先 `check` 再真正启动，TCP 端口逐個 connect 验证）；`schema-check` 覆盖 8 份新示例；**顺带修掉真实缺陷**：`check` 从不解析 driver options、会接受 `run` 拒收的配置（D84） |
 | **M6-B T6.14 帧层/边界补测** | **done** | 24 条用例跨 8 文件（默认档 201→216）：Modbus 半帧/流水线/qty=0 + coil 类型校验、RTU 8E1 流量、`interval_ms` 虚拟时钟精确节拍、DLMS 对象全周期 + AARQ 前门控、MELSEC/FINS 缩界拒绝、S7/MELSEC/EIP `bind` 期映射守卫；更正覆盖表 5 条误判 + 7 面升「覆盖」；**D82**（migrate 不再产出自相矛盾的 plant）+ **D83**（DLMS 删点读 Null，注释谎言已改） |
@@ -289,6 +296,27 @@
 - 纳入 DriverManager：`protocol()` 报 `modbus-rtu`，`config/status` 的 `bind` 显示串口路径 + 链路（如 `/dev/pts/3 9600 8N1`），打开失败只让该实例 `Failed` 并保留其余面；`transport`/`bind`/串口参数变更一律 `restart-required`。
 - feature：`modbus-rtu = ["modbus", "dep:serialport"]`，不进 `default`，只进 `full`；`available_features()` 编入时报 `modbus-rtu`，未编入时 `transport: rtu` 明确 `Unsupported`。`just feature-matrix` 增加 `--no-default-features --features modbus-rtu` 构建档与 serialport 归属断言。
 - 门禁：`just gate-full` 全绿；default 档 121 测试通过，RTU 档 simulator 84。
+
+### 2026-12-16 / T3.2f DL/T 645-2007 从站
+
+- 新增 `dlt645` feature（`["dep:serialport"]`，只进 `full`，不进 `default`）与
+  `protocol: dlt645` 面（D88）。`crates/simulator/src/dlt645/`：`frame.rs`（2007 帧层：
+  地址低字节在前 BCD、数据域 `+0x33`、模 256 和校验、FE 前导跳过与坏帧重同步）、
+  `di.rs`（附录 A 单 DI 表 + 压缩 BCD 双向编解码，镜像 rs-iot `dlt645Client`）、
+  `config.rs`（station/password/映射表校验）、`server.rs`（TCP 包装缺省 + `transport: rtu`
+  串口 2400 8E1；模型投影读 + `WriteSource::Protocol` 写）。
+- 写路径 ERR 映射：密码错/只读 DI/模型拒绝 → `D4 ERR=0x04`；未映射/未知/长度错 →
+  `ERR=0x02`；未寻址到本站与未知控制码一律静默。只做 2007 版、单 DI 读 0x11/写 0x14。
+- 测试：`dlt645` 单元 **14**、`dlt645_e2e` **4**（独立手写 master 打 TCP + socat pty 串口 +
+  stop/rebuild 生命周期 + `check` 期配置错误）、`sim-core` transport **+1**（TCP 缺省与
+  2400 8E1 串口缺省）、`examples/faces/dlt645.yaml` 第 10 份示例面；rs-iot 跨仓
+  `dlt645_sim_e2e` **5/5**（33 点 DI 格式矩阵读写、错误密码/未映射/模型拒绝、从站重启重连、
+  PTY 串口，`RS_IOT_REQUIRE_TEST_FIXTURE=1` 真跑）。
+- 门禁：`just gate-full` **EXIT=0**（**84** 个 ok 块 / **675** 条通过跨 recipe 累计 / 0 FAILED）；
+  `cargo test -j 2 --workspace` 默认档 **222 passed / 0 failed**；full 档 `--lib` 含
+  `dlt645` 14 条；`python3 tools/check_schema.py` → 10 face examples；minimal 档与
+  `serialport` 归属断言仍通过；`--no-default-features --features dlt645` 单档 `cargo check` 通过。
+- 诚实边界：pty 不承载校验位，串口 8E1 只到配置/成帧层；真机表计差异与 1997 版仍不可达/不做。
 
 ## 6. 已知未覆盖 / 下一步
 

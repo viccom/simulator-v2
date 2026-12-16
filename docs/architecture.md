@@ -350,9 +350,10 @@ eip = []
 melsec = []
 fins = []
 dlms = []
+dlt645 = ["dep:serialport"]          # DL/T 645-2007：TCP 包装 + 串口；只进 full
 rest = ["dep:axum", "dep:tokio-stream"]
 lua = ["dep:sim-lua"]
-full = ["opcua", "modbus", "modbus-rtu", "iec104", "iec101", "pmu", "s7", "eip", "melsec", "fins", "dlms", "rest", "lua"]
+full = ["opcua", "modbus", "modbus-rtu", "iec104", "iec101", "pmu", "s7", "s7-ppi", "eip", "melsec", "fins", "dlms", "dlt645", "rest", "lua"]
 ```
 
 `GET /api/v1/features` 返回当前二进制实际编入且可用的驱动集合（编入 `modbus-rtu` 时额外报告 `modbus-rtu`）。未实现协议的 feature 名称可预留，但启用配置时必须返回明确 Unsupported；不得伪实现。CI/门禁至少跑 minimal、default、full 三档，外加 `--no-default-features --features modbus-rtu`（串口面单独一档），并断言 default 档的依赖树里查不到 `serialport`。
@@ -430,6 +431,7 @@ REST/SSE tokio task ── read Snapshot / write queue ──┘
 | IEC 101 | Device → 链路地址/CA/IOA 块 | 同 104 | 串口 |
 | S7 | Device → DB/area 块 | DB/byte/bit/type | 模板生成 |
 | S7-200 PPI | Device → S7-200 区（ai/aq/sm/v/c/t/i/q/m） | area/byte/[bit]/type | 串口 RS-485；与 S7 是**两个协议**（区码表与链路层都不同，D86）；ai/aq 只容纳 16 位字 |
+| DL/T 645 | Device → 表地址（station） | point/di（附录 A 单数据项） | TCP 包装 + 串口 RS-485（`transport: rtu`，2400 8E1）；与 DLMS 是**两个协议**（帧结构与数据标识都不同，D88） |
 | EtherNet/IP | Device → tag namespace/assembly | tag/assembly | 显式 + Class 1 |
 | MELSEC | Device → D/W/M/X 块 | device/address/type | |
 | FINS | Device → DM/CIO 等区域 | area/address/bit | |

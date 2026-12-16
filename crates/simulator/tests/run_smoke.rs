@@ -341,6 +341,20 @@ fn append_m5_drivers(path: &Path, _iec101_slave: Option<&Path>) -> Vec<String> {
         );
     }
 
+    #[cfg(feature = "dlt645")]
+    {
+        let port = free_tcp_port();
+        tcp_checks.push(format!("127.0.0.1:{port}"));
+        config.push_str("  dlt645_main:\n");
+        config.push_str("    protocol: dlt645\n");
+        config.push_str(&format!("    bind: \"127.0.0.1:{port}\"\n"));
+        config.push_str("    devices: [tank1]\n");
+        config.push_str("    options:\n");
+        config.push_str("      station: \"000000000001\"\n");
+        config.push_str("      mappings:\n");
+        config.push_str("        - { point: tank1.valve_cmd, di: \"00010000\" }\n");
+    }
+
     fs::write(path, config).unwrap();
     tcp_checks
 }
@@ -922,6 +936,11 @@ async fn simulator_run_smoke_covers_every_protocol_face() {
         .startup
         .iter()
         .any(|line| line.starts_with("[simulator] dlms dlms_main listening on 127.0.0.1:")));
+    #[cfg(feature = "dlt645")]
+    assert!(endpoints
+        .startup
+        .iter()
+        .any(|line| line.starts_with("[simulator] dlt645 dlt645_main listening on 127.0.0.1:")));
     #[cfg(feature = "pmu")]
     assert!(endpoints.pmu.starts_with("127.0.0.1:"));
     #[cfg(feature = "iec101")]
@@ -952,6 +971,7 @@ async fn simulator_run_smoke_covers_every_protocol_face() {
         ("melsec", cfg!(feature = "melsec")),
         ("fins", cfg!(feature = "fins")),
         ("dlms", cfg!(feature = "dlms")),
+        ("dlt645", cfg!(feature = "dlt645")),
         ("rest", cfg!(feature = "rest")),
         ("lua", cfg!(feature = "lua")),
     ] {
@@ -984,6 +1004,7 @@ async fn simulator_run_smoke_covers_every_protocol_face() {
         ("melsec_main", cfg!(feature = "melsec")),
         ("fins_main", cfg!(feature = "fins")),
         ("dlms_main", cfg!(feature = "dlms")),
+        ("dlt645_main", cfg!(feature = "dlt645")),
     ] {
         assert_eq!(running.contains(&id), compiled, "driver {id} in {body}");
     }

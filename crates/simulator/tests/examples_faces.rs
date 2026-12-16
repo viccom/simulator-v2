@@ -14,7 +14,8 @@
 //!    loadable.
 //!
 //! The examples ship the conventional ports (4712 PMU, 44818 EtherNet/IP, 5007
-//! MC, 9600/9601 FINS, 4059 DLMS) because that is what a stock client expects.
+//! MC, 9600/9601 FINS, 4059 DLMS, 2404 DL/T 645) because that is what a stock
+//! client expects.
 //! Binding those in a test would collide with a running instance or a parallel
 //! test, so the rewrite is a test-local substitution, not a property of the
 //! example. Serial faces are pointed at a pty for the same reason: no serial
@@ -364,8 +365,8 @@ fn every_face_example_passes_simulator_check() {
     let files = face_files();
     assert_eq!(
         files.len(),
-        9,
-        "expected one example per M5 face: {files:#?}"
+        10,
+        "expected one example per protocol face: {files:#?}"
     );
     for path in files {
         let (ok, stdout, stderr) = check(&path);
