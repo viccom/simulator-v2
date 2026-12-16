@@ -71,6 +71,9 @@ device_types:
       - { id: ai1, type: i16, kind: measurement, access: R, owner: source, default: 2000,
           source: { constant: { value: 2000 } } }
       - { id: word, type: u16, kind: control, access: RW, owner: client, default: 7 }
+      - { id: real, type: f32, kind: measurement, access: R, owner: source, default: 2.5,
+          source: { constant: { value: 2.5 } } }
+      - { id: count, type: u16, kind: control, access: RW, owner: client, default: 77 }
       - { id: flag, type: bool, kind: control, access: RW, owner: client, default: false }
 devices:
   - { id: dev1, type: bench }
@@ -87,6 +90,8 @@ drivers:
         - { point: dev1.ai0, area: ai, byte: 0, type: i16 }
         - { point: dev1.ai1, area: ai, byte: 2, type: i16 }
         - { point: dev1.word, area: v, byte: 0, type: u16 }
+        - { point: dev1.real, area: v, byte: 4, type: f32 }
+        - { point: dev1.count, area: c, byte: 3, type: u16 }
         - { point: dev1.flag, area: sm, byte: 0, bit: 0, type: bool }
 "#,
     )
@@ -377,6 +382,66 @@ fn setup(reference: u16, pdu: u16) -> Vec<u8> {
     job(reference, &params, &[])
 }
 
+/// A read of an element-indexed area (C/T). The address is the element number,
+/// not a byte offset scaled by 8.
+fn read_element(reference: u16, area: u8, transport: u8, count: u16, element: u32) -> Vec<u8> {
+    let params = vec![
+        0x04,
+        0x01,
+        0x12,
+        0x0A,
+        0x10,
+        transport,
+        (count >> 8) as u8,
+        count as u8,
+        0,
+        0,
+        area,
+        (element >> 16) as u8,
+        (element >> 8) as u8,
+        element as u8,
+    ];
+    job(reference, &params, &[])
+}
+
+/// A write of an element-indexed area, with an explicit data-section transport:
+/// python-snap7 sends counters as `0x04` (bits) because its map has no
+/// COUNTER_200 entry, while rs-snap7 sends `0x09` (bytes). Both must work.
+fn write_element(
+    reference: u16,
+    area: u8,
+    transport: u8,
+    element: u32,
+    data_transport: u8,
+    value: &[u8],
+) -> Vec<u8> {
+    let params = vec![
+        0x05,
+        0x01,
+        0x12,
+        0x0A,
+        0x10,
+        transport,
+        0x00,
+        0x01,
+        0,
+        0,
+        area,
+        (element >> 16) as u8,
+        (element >> 8) as u8,
+        element as u8,
+    ];
+    let length = if matches!(data_transport, 0x04 | 0x05) {
+        value.len() * 8
+    } else {
+        value.len()
+    };
+    let mut data = vec![0x00, data_transport];
+    data.extend_from_slice(&(length as u16).to_be_bytes());
+    data.extend_from_slice(value);
+    job(reference, &params, &data)
+}
+
 fn read_job(
     reference: u16,
     area: u8,
@@ -506,7 +571,7 @@ fn ppi_slave_serves_the_model_over_pty() {
         .as_deref()
         .is_some_and(|b| b.contains("station=2")));
     assert!(status.bind.as_deref().is_some_and(|b| b.contains("8E1")));
-    assert_eq!(status.points, 4);
+    assert_eq!(status.points, 6);
     assert_eq!(status.devices, 1);
 
     // N1: a frame addressed to another station gets no answer at all. A slave
@@ -562,6 +627,42 @@ fn ppi_slave_serves_the_model_over_pty() {
         "two bytes = 16 bits"
     );
     assert_eq!(&data[4..6], [0x00, 0x07], "same value W3 read, two bytes");
+
+    // W3b: a REAL request carries S7-ANY 0x08 — not the 0x07 that means DINT,
+    // and not the 0x07 a data section would carry. It must be four bytes wide;
+    // neither reference client ever sends 0x08 (both read V as BYTE and decode
+    // client-side), so this path is only reachable by a hand-rolled master.
+    let reply = master.exchange(&read_job(42, 0x84, 0x08, 1, 4, 1));
+    let data = data_of(&reply);
+    assert_eq!(data[1], 0x04, "answered as WORD");
+    assert_eq!(
+        u16::from_be_bytes([data[2], data[3]]),
+        32,
+        "4 bytes = 32 bits"
+    );
+    assert_eq!(
+        &data[4..8],
+        [0x40, 0x20, 0x00, 0x00],
+        "f32 2.5, not a truncated word"
+    );
+
+    // W3c: counters are element-indexed on the wire. Element 3 sits at wire
+    // bytes 6..8 (the store scales the index by two); using the index as a byte
+    // offset would answer the zero bytes at 3..5. The write goes out as OCTET
+    // (0x09), whose length field counts bytes — the shape rs-snap7 emits.
+    let reply = master.exchange(&read_element(51, 0x1E, 0x1E, 1, 3));
+    let data = data_of(&reply);
+    assert_eq!(data[1], 0x09, "octet transport");
+    assert_eq!(&data[4..6], [0x00, 0x4D], "77 from element 3");
+
+    let reply = master.exchange(&write_element(52, 0x1E, 0x1E, 3, 0x09, &[0x12, 0x34]));
+    assert_eq!(&reply[12..], [0x05, 0x01, 0xFF]);
+    let reply = master.exchange(&read_element(53, 0x1E, 0x1E, 1, 3));
+    assert_eq!(
+        &data_of(&reply)[4..6],
+        [0x12, 0x34],
+        "the whole 2-byte value landed, not a truncated first byte"
+    );
 
     // W4: writing V pushes the value into the model, which is the whole point of
     // the face (a slave that only echoes bytes would not prove projection).

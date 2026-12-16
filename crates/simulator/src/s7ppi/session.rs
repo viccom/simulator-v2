@@ -247,18 +247,28 @@ impl Session {
                 let Some((transport, len)) = item_width(spec) else {
                     return pdu::error(reference, pdu::ERR_CLASS_PROTOCOL, 0x00);
                 };
-                let payload = if spec.transport == pdu::T_BIT {
-                    // A bit read asks for one bit at a bit address.
-                    match store.read_bit(area, spec.address / 8, (spec.address % 8) as u8) {
-                        Some(on) => vec![u8::from(on)],
-                        None => {
-                            return item_error(
-                                reference,
-                                transport,
-                                crate::s7ppi::store::RET_ADDRESS_INVALID,
-                            );
+                let payload = if spec.transport == pdu::W_BIT {
+                    // A bit item reads `count` consecutive bits, one byte each.
+                    // Reading only the first one made a 2-bit request look like a
+                    // protocol error to the client (size mismatch).
+                    let mut bits = Vec::with_capacity(usize::from(spec.count));
+                    for offset in 0..u32::from(spec.count) {
+                        match store.read_bit(
+                            area,
+                            (spec.address + offset) / 8,
+                            ((spec.address + offset) % 8) as u8,
+                        ) {
+                            Some(on) => bits.push(u8::from(on)),
+                            None => {
+                                return item_error(
+                                    reference,
+                                    transport,
+                                    crate::s7ppi::store::RET_ADDRESS_INVALID,
+                                );
+                            }
                         }
                     }
+                    bits
                 } else {
                     match store.read(area, spec.byte_start(), len) {
                         Some(bytes) => bytes,
@@ -281,9 +291,14 @@ impl Session {
                         pdu::ERR_OBJECT_NONEXISTENT,
                     );
                 };
-                let ok = if spec.transport == pdu::T_BIT {
-                    let on = payload.first().copied().unwrap_or(0) != 0;
-                    store.write_bit(area, spec.address / 8, (spec.address % 8) as u8, on)
+                let ok = if spec.transport == pdu::W_BIT {
+                    // One payload byte per bit, mirroring the read path.
+                    let mut all = true;
+                    for (offset, &raw) in payload.iter().enumerate() {
+                        let address = spec.address + offset as u32;
+                        all &= store.write_bit(area, address / 8, (address % 8) as u8, raw != 0);
+                    }
+                    all
                 } else {
                     let written = store.write_bytes(area, spec.byte_start(), payload);
                     if written {
@@ -341,8 +356,8 @@ fn item_width(spec: pdu::Spec) -> Option<(u8, usize)> {
     // exact mistake was caught by the python-snap7 interop run.
     let transport = if spec.is_indexed() {
         pdu::T_OCTET
-    } else if spec.transport == pdu::T_BIT {
-        pdu::T_BIT_VALUE
+    } else if spec.transport == pdu::W_BIT {
+        pdu::T_BIT
     } else {
         pdu::T_WORD
     };
@@ -423,6 +438,12 @@ mod tests {
         ]
     }
 
+    /// The data section of an AckData PDU (after the 12-byte header and params).
+    fn data_of(pdu: &[u8]) -> &[u8] {
+        let param_len = usize::from(u16::from_be_bytes([pdu[6], pdu[7]]));
+        &pdu[12 + param_len..]
+    }
+
     fn store_with(mappings: &[&str]) -> Store {
         let dir = std::env::temp_dir().join(format!(
             "s7ppi-session-{}-{}",
@@ -446,6 +467,10 @@ device_types:
     variables:
       - { id: word, type: u16, kind: measurement, access: R, owner: source, default: 4660,
           source: { constant: { value: 4660 } } }
+      - { id: word2, type: u16, kind: measurement, access: R, owner: source, default: 0,
+          source: { constant: { value: 0 } } }
+      - { id: real, type: f32, kind: measurement, access: R, owner: source, default: 1.5,
+          source: { constant: { value: 1.5 } } }
       - { id: flag, type: bool, kind: status, access: R, owner: source, default: true,
           source: { constant: { value: true } } }
 devices:
@@ -799,5 +824,75 @@ devices:
             &mut store,
         );
         assert_eq!(reply, Reply::Ack, "station 5 is");
+    }
+
+    #[test]
+    fn reads_and_writes_counters_at_their_wire_offset() {
+        let mut session = Session::new(SLAVE);
+        let mut store = store_with(&[
+            "{point: dev1.word, area: c, byte: 3, type: u16}",
+            "{point: dev1.word2, area: c, byte: 4, type: u16}",
+        ]);
+        // The store puts element 3 at wire bytes 6..8 (its documented contract);
+        // the session must translate the element index, not use it as a byte
+        // offset, or element 3 would read the zero bytes at 3..5.
+        let reply = exchange(
+            &mut session,
+            &mut store,
+            &job(51, &read_params(0x1E, 0x1E, 1, 3, 0), &[]),
+        );
+        let data = data_of(&reply);
+        assert_eq!(data[1], pdu::T_OCTET, "counters answer with the octet code");
+        assert_eq!(&data[4..6], &[0x12, 0x34], "4660 from element 3");
+
+        // Writing element 4 lands at 8..10, not at 4..6.
+        let params = vec![5, 1, 0x12, 0x0A, 0x10, 0x1E, 0, 1, 0, 0, 0x1E, 0, 0, 4];
+        let data = vec![0x00, 0x09, 0x00, 0x02, 0xAA, 0xBB];
+        let reply = exchange(&mut session, &mut store, &job(52, &params, &data));
+        assert_eq!(&reply[12..], &[FN_WRITE, 1, 0xFF]);
+        assert_eq!(store.read(PpiArea::C, 8, 2).unwrap(), vec![0xAA, 0xBB]);
+        assert_eq!(
+            store.read(PpiArea::C, 4, 2).unwrap(),
+            vec![0x00, 0x00],
+            "element 2 untouched"
+        );
+    }
+
+    #[test]
+    fn reads_a_real_as_four_bytes() {
+        let mut session = Session::new(SLAVE);
+        let mut store = store_with(&["{point: dev1.real, area: v, byte: 0, type: f32}"]);
+        // A REAL request carries 0x08 (S7-ANY REAL), not the 0x07 that DINT uses
+        // and not the 0x07 a data section would carry.
+        let reply = exchange(
+            &mut session,
+            &mut store,
+            &job(61, &read_params(0x84, 0x08, 1, 0, 1), &[]),
+        );
+        let data = data_of(&reply);
+        assert_eq!(data[1], pdu::T_WORD, "answered as WORD");
+        assert_eq!(
+            u16::from_be_bytes([data[2], data[3]]),
+            32,
+            "4 bytes = 32 bits"
+        );
+        assert_eq!(&data[4..8], &[0x3F, 0xC0, 0x00, 0x00], "f32 1.5");
+    }
+
+    #[test]
+    fn reads_several_bits_in_one_item() {
+        let mut session = Session::new(SLAVE);
+        let mut store = store_with(&["{point: dev1.flag, area: sm, byte: 0, bit: 0, type: bool}"]);
+        // SM0.0 is the bool point (true); SM0.1 is untouched (false). A two-bit
+        // item must answer two bytes, not one.
+        let reply = exchange(
+            &mut session,
+            &mut store,
+            &job(71, &read_params(0x05, 0x01, 2, 0, 0), &[]),
+        );
+        let data = data_of(&reply);
+        assert_eq!(data[1], pdu::T_BIT, "bit transport");
+        assert_eq!(u16::from_be_bytes([data[2], data[3]]), 2, "two bits");
+        assert_eq!(&data[4..6], &[1, 0]);
     }
 }

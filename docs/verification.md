@@ -1770,3 +1770,49 @@ snap7.error.S7ProtocolError: Invalid read response transport size
   **不含**任何单协议档，因此不影响 `just gate-full`；要支持单协议档需先修那条 import 门，
   属独立清理项，不在本任务顺手做（AGENTS.md §2 最小 diff）。
 
+#### 深度审查（2026-12-16 第三轮，rs-iot master 开工前）：三处协议缺陷
+
+在给 rs-iot 写 PPI master 之前，先对从站做一轮源码级审查。**查出三处真缺陷**，共同点是
+「两个参考客户端恰好都不发这种帧」，所以此前的三方互认没有暴露它们——这也说明互认通过
+不等于协议面完整。
+
+| # | 缺陷 | 根因 | 后果 | 修法 |
+|---|---|---|---|---|
+| A | **写载荷被截断成 1 字节** | `Job::request` 用 `(declared / 8).max(1)` 一刀切。但数据段的 length 只在 `0x04/0x05` 时按**位**计数，`0x07`(REAL)/`0x09`(OCTET) 按**字节** | f32 写只落 1 字节、计数器写只落 1 字节，且**返回成功** | 按 `data[1]` 分派：`0x04/0x05 → /8`，其余按字节，未知码 `Malformed` |
+| B | **C/T 区读写打偏** | `Spec::byte_start()` 对元素索引区直接返回索引，而 `config::wire_span` 建影像时按 `索引×2` 摆放 | 读元素 3 拿到的是 wire byte 3..5 的零，写元素 4 写到 4..6；模型侧看似成功 | `byte_start()` 对索引区 `×2`，与 `wire_span` 对齐 |
+| C | **REAL 读被当成 2 字节** | 请求侧 S7-ANY 里 `REAL=0x08`、`DINT=0x07`；常量却把 `T_REAL=0x07` 当请求码用，`0x08` 落进 `_ => Some(2)` 兜底 | 客户端要 4 字节只拿到 2 字节，报 size mismatch | 拆成 `W_*`（请求侧）与 `T_*`（数据/响应侧）两套常量；`transport_width` 改为穷举，未知码返回 `None` 而不是猜 2 |
+
+顺带修掉两处同源小问题：多位读只回 1 位（现按 `count` 逐位回）、未知 transport 宽度被猜成 2
+（现拒绝）。
+
+**为什么三方互认没抓到**（这是本次审查最有价值的部分）
+- 两个客户端读 V/SM 都用 BYTE(`0x02`)、读 AI/AQ 用 WORD(`0x04`)，**从不发 `0x08`** ⇒ 缺陷 C 不可达。
+- python-snap7 的写 transport 映射表**没有 `COUNTER_200`**，落到默认 `0x04`（按位计数）⇒ 它的计数器写
+  走不到 `0x09`，缺陷 A 的 OCTET 分支不可达；只有 rs-snap7 与手算 master 会发 `0x09`。
+- 此前根本没有 C/T 的线上用例（只有单测直接读 `store`）⇒ 缺陷 B 不可达。
+
+**补的覆盖**
+- 互通（真实 python-snap7）：计数器读 `C3=77` + 写 `C5` 后回读 `1234` + 模型侧断言。
+- e2e（手算 master）：`W3b` REAL 读 `0x08` → 4 字节 `f32 2.5`；`W3c` 计数器 `0x09` 写 → 回读整 2 字节。
+- 单测：`write_payload_length_follows_the_data_transport`（REAL/OCTET/WORD 三形态）、
+  `request_widths_follow_the_s7_any_word_lengths`、`reads_and_writes_counters_at_their_wire_offset`、
+  `reads_a_real_as_four_bytes`、`reads_several_bits_in_one_item`。
+
+**变异验证（每条新覆盖都先证明会红）**
+
+| 变异 | 变红处 | 实测输出 |
+|---|---|---|
+| `byte_start()` 去掉 `×2`（复现 B） | 单测 2 条 + 互通 2 条 | 互通 `a_python_snap7_write_reaches_the_model` 与主用例同时 FAILED |
+| 写长度改回 `declared/8`（复现 A） | 单测 2 条 + **e2e W3c** | e2e `the whole 2-byte value landed… left: [18, 77] right: [18, 52]`——第一字节落了、第二字节还是旧值 |
+| `transport_width` 去掉 `W_REAL`（复现 C） | **e2e W3b** | `left: 16 right: 32`——REAL 被当成 2 字节 |
+
+三处变异全部逐字节还原（`diff /tmp/pdu.good` 为空）。还原后：单元 **43 passed**、
+e2e **2 passed**、互通 **3 passed**、`cargo clippy --features full --all-targets -- -D warnings` 干净。
+
+**审查发现但未改（设计层，记录待裁决）**
+- **E5 被模型写阻塞**：`serve()` 里的 `store.writeback()` 同步调 `SimulationState::write`（ack 超时 2s），
+  而 `E5` 要等它返回才发出。模拟线程卡住时 master 会先超时，而 python-snap7 的写**会重试**
+  （rs-snap7 已修掉这点）⇒ 存在重复写的窗口。建议：先回 `E5` 再做写回，或把写回交给独立线程。
+- **串口出错后状态仍报 running**：`run()` 的 `Err(_) => break` 只退出 worker，`driver_state` 不变。
+  与 `iec101` 面同形状（既有模式），非本轮引入。
+

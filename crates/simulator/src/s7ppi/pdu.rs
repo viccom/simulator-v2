@@ -40,36 +40,46 @@ pub const TYPE_ACK: u8 = 0x02;
 /// Acknowledgement carrying data.
 pub const TYPE_ACK_DATA: u8 = 0x03;
 
-/// Transport sizes as they appear in the S7-ANY specification and in a data
-/// section header.
-pub const T_BIT: u8 = 0x01;
-/// Byte transport (`0x02`), also the width every byte-addressed area uses.
-pub const T_BYTE: u8 = 0x02;
-/// Bit payload in a response: one byte per bit.
-pub const T_BIT_VALUE: u8 = 0x03;
-/// Word transport.
+/// S7-ANY word lengths, as they appear in a request's parameter specification.
+///
+/// These are **not** the same codes as the data-section transport sizes ([`T_*`]):
+/// a REAL request carries `0x08` here, while its data section carries `0x07`.
+/// Conflating the two made a REAL read 2 bytes wide, because `0x08` fell into the
+/// catch-all "16-bit" arm (caught by `request_widths_follow_the_s7_any_word_lengths`).
+pub const W_BIT: u8 = 0x01;
+pub const W_BYTE: u8 = 0x02;
+pub const W_CHAR: u8 = 0x03;
+pub const W_WORD: u8 = 0x04;
+pub const W_INT: u8 = 0x05;
+pub const W_DWORD: u8 = 0x06;
+pub const W_DINT: u8 = 0x07;
+pub const W_REAL: u8 = 0x08;
+/// S7-200 counter, element-indexed.
+pub const W_COUNTER200: u8 = 0x1E;
+/// S7-200 timer, element-indexed.
+pub const W_TIMER200: u8 = 0x1F;
+
+/// Data-section / response transport sizes. `0x04` and `0x05` declare their
+/// length in **bits**; the others count bytes.
+pub const T_BIT: u8 = 0x03;
 pub const T_WORD: u8 = 0x04;
-/// Signed 16-bit transport.
 pub const T_INT: u8 = 0x05;
-/// DWord transport.
 pub const T_DWORD: u8 = 0x06;
-/// Real transport.
 pub const T_REAL: u8 = 0x07;
 /// Counter/timer transport (S7-200 uses it for its 16-bit items).
 pub const T_OCTET: u8 = 0x09;
 
-/// Byte width a transport size implies for a *request*, or [`None`] when the
-/// size does not map to a fixed width (bit, counter/timer).
+/// Byte width a request's S7-ANY word length implies, or [`None`] for a code
+/// this slave does not recognise — an unknown width is refused rather than
+/// guessed, because guessing silently changes the answer's length.
 #[must_use]
 pub const fn transport_width(transport: u8) -> Option<usize> {
     match transport {
-        T_BIT => Some(1),
-        T_BYTE | T_BIT_VALUE => Some(1),
-        T_WORD | T_INT => Some(2),
-        T_DWORD | T_REAL => Some(4),
-        // 0x09 (BCD/octet) and the counter/timer codes address 16-bit items on
-        // the S7-200.
-        _ => Some(2),
+        W_BIT | W_BYTE | W_CHAR => Some(1),
+        W_WORD | W_INT => Some(2),
+        W_DWORD | W_DINT | W_REAL => Some(4),
+        0x1C..=0x1F => Some(2),
+        _ => None,
     }
 }
 
@@ -200,13 +210,16 @@ pub struct Spec {
 }
 
 impl Spec {
-    /// Byte offset the item starts at, for byte-addressed areas. Counters and
-    /// timers are element-indexed, so their index *is* the item number and each
-    /// item is two wire bytes.
+    /// Wire byte offset the item starts at.
+    ///
+    /// Counters and timers are element-indexed on the wire (item *n* is address
+    /// *n*), but each item occupies two bytes, so the store offset is `n * 2` —
+    /// the same scaling [`crate::s7ppi::config::wire_span`] applies when it
+    /// sizes the image. Using the index directly read the wrong bytes.
     #[must_use]
     pub fn byte_start(self) -> u32 {
-        if self.is_indexed() || self.transport == T_BIT {
-            self.address
+        if self.is_indexed() {
+            self.address.saturating_mul(2)
         } else {
             self.address / 8
         }
@@ -278,15 +291,17 @@ impl<'a> Job {
                     return Err(Reject::Malformed);
                 }
                 let declared = usize::from(u16::from_be_bytes([self.data[2], self.data[3]]));
-                let payload = self.data.get(4..).ok_or(Reject::Malformed)?;
-                // The declared length is bits for byte/word transports and bytes
-                // for the others; accept either encoding but never read past the
-                // bytes actually on the wire.
-                let byte_len = (declared / 8).max(1).min(payload.len());
-                Ok(Request::Write {
-                    spec,
-                    payload: &payload[..byte_len],
-                })
+                // The data section carries its own transport size, which is not
+                // the request's word length: 0x04/0x05 count bits there, the
+                // others count bytes. Dividing everything by 8 silently truncated
+                // REAL (0x07) and counter (0x09) writes to a single byte.
+                let byte_len = match self.data[1] {
+                    T_WORD | T_INT => declared / 8,
+                    T_BIT | T_DWORD | T_REAL | T_OCTET => declared,
+                    _ => return Err(Reject::Malformed),
+                };
+                let payload = self.data.get(4..4 + byte_len).ok_or(Reject::Malformed)?;
+                Ok(Request::Write { spec, payload })
             }
             _ => Err(Reject::Unsupported),
         }
@@ -332,11 +347,10 @@ impl Reject {
 /// Build a single-item read response: `04 01` parameters plus one data item.
 #[must_use]
 pub fn read_response(reference: u16, transport: u8, payload: &[u8]) -> Vec<u8> {
-    // WORD/INT count bits in the length field; a bit read declares the single
-    // bit it carries; the octet/BCD code counts bytes.
+    // WORD/INT count bits in the length field; a bit read declares one bit per
+    // payload byte (so a multi-bit item is not pinned to 1); the rest count bytes.
     let declared = match transport {
-        T_WORD | T_INT | T_BYTE => payload.len() * 8,
-        T_BIT_VALUE => 1,
+        T_WORD | T_INT => payload.len() * 8,
         _ => payload.len(),
     };
     let mut data = Vec::with_capacity(4 + payload.len());
@@ -427,7 +441,10 @@ mod tests {
             panic!("read expected");
         };
         assert!(spec.is_indexed());
-        assert_eq!(spec.byte_start(), 3);
+        // The element index stays in `address`; the wire byte offset is scaled,
+        // matching the image `wire_span` sizes.
+        assert_eq!(spec.address, 3);
+        assert_eq!(spec.byte_start(), 6);
     }
 
     #[test]
@@ -510,5 +527,58 @@ mod tests {
         );
         assert_eq!(Reject::Malformed.codes(), (0x81, 0x05));
         assert_eq!(Reject::Unsupported.codes(), (0x82, 0x05));
+    }
+
+    #[test]
+    fn write_payload_length_follows_the_data_transport() {
+        // The data section carries its own transport size, and it is NOT the
+        // request's S7-ANY word length: a REAL request puts 0x08 in the
+        // parameter spec but 0x07 in the data section, where the length counts
+        // **bytes**. Only 0x04/0x05 count bits there.
+        let real_params = vec![5, 1, 0x12, 0x0A, 0x10, 0x08, 0, 1, 0, 1, 0x84, 0, 0, 0];
+        let real_data = vec![0x00, 0x07, 0x00, 0x04, 0x3F, 0xC0, 0x00, 0x00];
+        let job = Job::decode(&build(TYPE_JOB, 1, 0, 0, &real_params, &real_data)).unwrap();
+        let Request::Write { payload, .. } = job.request().unwrap() else {
+            panic!("write expected");
+        };
+        assert_eq!(
+            payload,
+            &[0x3F, 0xC0, 0x00, 0x00],
+            "a REAL write is 4 bytes, not 1"
+        );
+
+        // Counters travel as OCTET (0x09), which also counts bytes.
+        let counter_params = vec![5, 1, 0x12, 0x0A, 0x10, 0x1E, 0, 1, 0, 0, 0x1E, 0, 0, 3];
+        let counter_data = vec![0x00, 0x09, 0x00, 0x02, 0xAA, 0xBB];
+        let job = Job::decode(&build(TYPE_JOB, 2, 0, 0, &counter_params, &counter_data)).unwrap();
+        let Request::Write { payload, .. } = job.request().unwrap() else {
+            panic!("write expected");
+        };
+        assert_eq!(payload, &[0xAA, 0xBB], "a counter write is 2 bytes, not 1");
+
+        // A WORD write still counts bits.
+        let word_params = vec![5, 1, 0x12, 0x0A, 0x10, 0x04, 0, 1, 0, 1, 0x84, 0, 0, 0];
+        let word_data = vec![0x00, 0x04, 0x00, 0x10, 0x11, 0x22];
+        let job = Job::decode(&build(TYPE_JOB, 3, 0, 0, &word_params, &word_data)).unwrap();
+        let Request::Write { payload, .. } = job.request().unwrap() else {
+            panic!("write expected");
+        };
+        assert_eq!(payload, &[0x11, 0x22]);
+    }
+
+    #[test]
+    fn request_widths_follow_the_s7_any_word_lengths() {
+        // The request spec carries S7-ANY word lengths: REAL is 0x08 there while
+        // 0x07 is DINT. Conflating the two made a REAL read 2 bytes wide.
+        assert_eq!(transport_width(0x08), Some(4), "REAL request is 4 bytes");
+        assert_eq!(transport_width(0x07), Some(4), "DINT request is 4 bytes");
+        assert_eq!(transport_width(0x06), Some(4), "DWORD request is 4 bytes");
+        assert_eq!(transport_width(0x1E), Some(2), "counter200 is 2 bytes");
+        assert_eq!(transport_width(0x1F), Some(2), "timer200 is 2 bytes");
+        assert_eq!(
+            transport_width(0x0B),
+            None,
+            "an unknown width is refused, not guessed"
+        );
     }
 }

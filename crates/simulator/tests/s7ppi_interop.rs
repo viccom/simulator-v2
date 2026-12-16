@@ -81,6 +81,13 @@ with PPIClient(PORT, station=2, local_station=0, baudrate=BAUD, timeout=1.0) as 
     check("V0 after write",
           struct.unpack(">H", bytes(client.read_area(PPIArea.V, 0, 2)))[0], 4660)
 
+    # Counters are element-indexed: element 3 lives at wire bytes 6..8, not 3..5.
+    # A slave that used the index as a byte offset answers zeros here.
+    check("C3", struct.unpack(">H", bytes(client.read_area(PPIArea.C, 3, 1)))[0], 77)
+    client.write_area(PPIArea.C, 5, struct.pack(">H", 1234))
+    check("C5 after write",
+          struct.unpack(">H", bytes(client.read_area(PPIArea.C, 5, 1)))[0], 1234)
+
     # An unmapped area is an S7 item error, not a hang and not a silent zero.
     try:
         client.read_area(PPIArea.AQ, 0, 1)
@@ -114,6 +121,9 @@ device_types:
           source: { constant: { value: -2000 } } }
       - { id: word, type: u16, kind: control, access: RW, owner: client, default: 7 }
       - { id: flag, type: bool, kind: control, access: RW, owner: client, default: false }
+      - { id: count, type: u16, kind: measurement, access: R, owner: source, default: 77,
+          source: { constant: { value: 77 } } }
+      - { id: csetw, type: u16, kind: control, access: RW, owner: client, default: 0 }
 devices:
   - { id: dev1, type: bench }
 drivers:
@@ -131,6 +141,8 @@ drivers:
         - { point: dev1.ai1, area: ai, byte: 2, type: i16 }
         - { point: dev1.word, area: v, byte: 0, type: u16 }
         - { point: dev1.flag, area: sm, byte: 0, bit: 0, type: bool }
+        - { point: dev1.count, area: c, byte: 3, type: u16 }
+        - { point: dev1.csetw, area: c, byte: 5, type: u16 }
 "#;
 
 const BAUD: &str = "19200";
@@ -281,6 +293,8 @@ const EXPECTED: &[&str] = &[
     "PASS V0",
     "PASS SM0",
     "PASS V0 after write",
+    "PASS C3",
+    "PASS C5 after write",
     "PASS AQ unmapped",
     "RESULT: ALL PASS",
 ];
@@ -351,6 +365,13 @@ fn a_python_snap7_write_reaches_the_model() {
     assert!(
         !bool_value(&bench, "dev1", "flag").unwrap_or(true),
         "the SM bool point was disturbed by a V-area write"
+    );
+    // The counter write must reach the model through the same projection path,
+    // at the element's wire offset rather than its index.
+    assert_eq!(
+        value(&bench, "dev1", "csetw"),
+        Some(1234.0),
+        "the counter write never reached the model at element 5"
     );
 }
 
