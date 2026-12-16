@@ -836,7 +836,7 @@ pub fn script_transaction(
     ))
 }
 
-pub fn allocate_bindings(plant: &PlantFile, device_type: &str) -> Value {
+pub fn allocate_bindings(plant: &PlantFile, device_type: &str) -> Result<Value, ConfigError> {
     let type_has = |binding: &str| {
         plant
             .device_types
@@ -864,6 +864,12 @@ pub fn allocate_bindings(plant: &PlantFile, device_type: &str) -> Value {
             .max()
             .unwrap_or(1)
             + 1;
+        if next > 247 {
+            return Err(ConfigError::validation(
+                "/bindings/modbus/unit_id",
+                "no free Modbus unit id left (next > 247)",
+            ));
+        }
         allocated.insert("modbus".into(), json!({ "unit_id": next }));
     }
     if type_has("iec104") {
@@ -880,9 +886,15 @@ pub fn allocate_bindings(plant: &PlantFile, device_type: &str) -> Value {
             .max()
             .unwrap_or(1)
             + 1;
+        if next > 254 {
+            return Err(ConfigError::validation(
+                "/bindings/iec104/ca",
+                "no free IEC104 common address left (next > 254)",
+            ));
+        }
         allocated.insert("iec104".into(), json!({ "ca": next, "ioa_base": 1 }));
     }
-    Value::Object(allocated)
+    Ok(Value::Object(allocated))
 }
 
 pub fn merge_allocated_bindings(device: &mut DeviceCfg, allocated: &Value) {

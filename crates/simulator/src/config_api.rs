@@ -662,7 +662,7 @@ async fn device_create(
             format!("unknown device type {:?}", device.device_type),
         ));
     }
-    let allocated = allocate_bindings(&plant, &device.device_type);
+    let allocated = allocate_bindings(&plant, &device.device_type)?;
     merge_allocated_bindings(&mut device, &allocated);
     let mut pending = Vec::new();
     let mut warnings = Vec::new();
