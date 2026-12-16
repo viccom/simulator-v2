@@ -1902,3 +1902,35 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 
 **修掉的真实缺陷**：无（新面首次实现即按 D88 的 ERR 映射与静默规则落地，
 未出现 T3.1c 那种「三方互认后才暴露」的返工）。
+
+
+### T7.1 — C1 设备 `enabled` 运行期语义 + C5 统一选择范围（M7，2026-12-17）
+
+**交付**
+
+- C1：`Runtime::new` 跳过 `!device.enabled`（无 values/sources/snapshot 条目）；
+  `apply_external_write` 对 disabled 设备返回 `DeviceDisabled`；`LuaRuntime::new`
+  不为 disabled 设备建 VM、不执行 `on_init`；scheduler 因而不推进 disabled 设备。
+- C5：`select_devices` 区分运行期范围（enabled）与声明范围（含 disabled）；
+  `driver_point_scope` 校验每条 mapping 的 `device.variable` 形状、声明范围与变量存在性，
+  返回运行时活点集合。S7/S7PPI/MELSEC/FINS/EIP/DLMS/DLT645/PMU 八面接入，
+  disabled 设备映射保留但惰性、不进入 `projected`；各面 `status()` 报活投影数。
+  `SimulationState::absence_reason` 区分 device 不存在 / disabled / variable 不存在，
+  八面缺失告警统一为 “is not projected (reason); reads 0 until it is”。
+
+**命令与真实输出**
+
+| 命令 | 结果 |
+|---|---|
+| `cargo fmt --all` | 无输出（格式化完成） |
+| `just gate` | **EXIT=0**：`cargo fmt --all -- --check` 通过；`cargo clippy -j 2 --workspace --all-targets -- -D warnings` 通过（仅外部 `iec104sim-core` 2 条 deprecated 警告）；`cargo test -j 2 --workspace` 全部 ok；`schema-check: ok (1 example(s), 10 face example(s), 8 type template(s))` |
+
+新测试：`sim-core/tests/device_enabled.rs`（4）、`sim-core/tests/driver_point_scope.rs`（6）、
+`sim-lua/tests/disabled_device.rs`（2）、`simulator/tests/disabled_projection.rs`（3）。
+既有测试按 D93 诚实改写：`dlms_lifecycle.rs` 把「悬空点读 Null」拆为 absent/unmappable/mapped
+三态并新增 bind 期拒绝悬空点的用例；`feature_gates.rs` 修正 fixture 的悬空映射。
+
+**变异验证（均已还原）**：删除 runtime 的 enabled 跳过 → 2 红；删除 sim-lua 跳过 → 1 红；
+把声明范围判断改回运行期范围 → `driver_point_scope` + DLMS 红；DLT645 跳过 scope → e2e 红。
+
+**证据三态**：已验证（上述命令与新测试）；未验证（推断）：无；不可达：无。

@@ -201,6 +201,13 @@ path = "tests/rest_e2e.rs"
 required-features = ["rest"]
 
 [[test]]
+name = "disabled_projection"
+path = "tests/disabled_projection.rs"
+# D93 is a cross-face rule: it needs a binding-driven face (modbus), a
+# mapping-driven one (s7) and the REST value/config faces to compare them.
+required-features = ["modbus", "s7", "rest"]
+
+[[test]]
 name = "run_smoke"
 path = "tests/run_smoke.rs"
 required-features = ["modbus", "opcua", "iec104", "rest", "lua"]

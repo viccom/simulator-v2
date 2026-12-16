@@ -47,6 +47,10 @@ pub struct Dlt645Server {
     password: [u8; 4],
     max_connections: usize,
     maps: Arc<BTreeMap<DataId, ResolvedMap>>,
+    /// The points this instance actually projects (selected *and* enabled
+    /// devices, D93), so `status()` reports the live projection rather than the
+    /// DI table length and disabling a meter stays a switch, not a config edit.
+    projected: BTreeSet<String>,
     warned: Arc<Mutex<HashSet<String>>>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
@@ -104,6 +108,20 @@ impl Dlt645Server {
             })?;
         let maps = resolve_maps(&raw_maps)
             .map_err(|error| anyhow::anyhow!("{pointer}/mappings: {error}"))?;
+        // D93: a 645 meter answers the DI table it is given, so the mapping has
+        // to stay inside the devices this driver actually selects.
+        let refs: Vec<sim_core::validate::DriverPointRef> = raw_maps
+            .iter()
+            .enumerate()
+            .map(|(index, map)| {
+                sim_core::validate::DriverPointRef::new(
+                    format!("{pointer}/mappings/{index}/point"),
+                    map.point.clone(),
+                )
+            })
+            .collect();
+        let projected = sim_core::validate::driver_point_scope(model, driver_id, cfg, &refs)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
         Ok(Self {
             driver_id: driver_id.to_string(),
             bind,
@@ -113,6 +131,7 @@ impl Dlt645Server {
             password,
             max_connections,
             maps: Arc::new(maps),
+            projected,
             warned: Arc::new(Mutex::new(HashSet::new())),
             stop: Arc::new(AtomicBool::new(false)),
             join: None,
@@ -231,9 +250,9 @@ impl ProtocolDriver for Dlt645Server {
 
     fn status(&self) -> DriverStatus {
         let devices = self
-            .maps
-            .values()
-            .map(|map| map.device.as_str())
+            .projected
+            .iter()
+            .filter_map(|point| point.split('.').next())
             .collect::<BTreeSet<_>>()
             .len();
         let bind = match self.transport {
@@ -252,7 +271,7 @@ impl ProtocolDriver for Dlt645Server {
             state: self.driver_state,
             bind: Some(bind),
             devices,
-            points: self.maps.len(),
+            points: self.projected.len(),
             model_version: self.model_version,
             last_error: self.last_error.clone(),
         }
@@ -298,7 +317,7 @@ impl Handler {
             return reject(ERR_NO_DATA);
         };
         let Some(projected) = self.state.project("dlt645", &map.device, &map.variable) else {
-            self.warn_once("read", &map.point, "model point is missing");
+            self.warn_absent(&map.point);
             return reject(ERR_NO_DATA);
         };
         if matches!(projected.value, Value::Null) {
@@ -373,6 +392,20 @@ impl Handler {
             .unwrap_or_else(|error| error.into_inner());
         if warned.insert(key) {
             eprintln!("[dlt645] mapped point {point} {kind} failed: {detail}");
+        }
+    }
+
+    fn warn_absent(&self, point: &str) {
+        let key = format!("missing:{point}");
+        let mut warned = self
+            .warned
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if warned.insert(key) {
+            let reason = self.state.absence_reason(point);
+            eprintln!(
+                "[dlt645] mapped point {point} is not projected ({reason}); reads 0 until it is"
+            );
         }
     }
 }

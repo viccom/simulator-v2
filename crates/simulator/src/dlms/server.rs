@@ -255,6 +255,11 @@ pub struct DlmsDriver {
     max_connections: usize,
     idle_timeout_s: u64,
     security_cfg: Arc<SecurityCfg>,
+    /// The point-backed objects this instance actually projects (selected *and*
+    /// enabled devices, D93), so `status()` reports the live projection instead
+    /// of the table length. Static objects (`text`/`octets`) carry no point and
+    /// are counted separately because they are always served.
+    projected: std::collections::BTreeSet<String>,
     runtime: Option<tokio::runtime::Runtime>,
     handle: Option<tokio::task::JoinHandle<()>>,
     driver_state: DriverState,
@@ -376,7 +381,24 @@ impl DlmsDriver {
                 "/drivers/{driver_id}/options: authentication low requires a non-empty password"
             ));
         }
-        let _ = sim_core::validate::driver_device_set(model, driver_id, cfg_driver)?;
+        // D93: a point-backed COSEM object must refer to a device this driver
+        // selects. Static objects (`text`/`octets`) carry no point and stay out
+        // of the check.
+        let refs: Vec<sim_core::validate::DriverPointRef> = security_cfg
+            .objects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, object)| {
+                object.point.as_ref().map(|point| {
+                    sim_core::validate::DriverPointRef::new(
+                        format!("/drivers/{driver_id}/options/objects/{index}/point"),
+                        point.clone(),
+                    )
+                })
+            })
+            .collect();
+        let projected =
+            sim_core::validate::driver_point_scope(model, driver_id, cfg_driver, &refs)?;
         Ok(Self {
             driver_id: driver_id.to_string(),
             configured_bind,
@@ -384,6 +406,7 @@ impl DlmsDriver {
             max_connections: number("max_connections", 16).clamp(1, 4096) as usize,
             idle_timeout_s: number("idle_timeout_s", 300).clamp(1, 86_400),
             security_cfg: Arc::new(security_cfg),
+            projected,
             runtime: None,
             handle: None,
             driver_state: DriverState::Stopped,
@@ -496,19 +519,12 @@ impl ProtocolDriver for DlmsDriver {
                 self.bind, self.security_cfg.device_sap
             )),
             devices: self
-                .security_cfg
-                .objects
+                .projected
                 .iter()
-                .filter_map(|object| object.point.as_deref())
                 .filter_map(|point| point.split('.').next())
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            points: self
-                .security_cfg
-                .objects
-                .iter()
-                .filter(|object| object.point.is_some())
-                .count(),
+            points: self.projected.len(),
             model_version: self.model_version,
             last_error: self.last_error.clone(),
         }

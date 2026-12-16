@@ -120,7 +120,7 @@ impl S7Image {
         let mut writes: Vec<StoreWrite> = Vec::new();
         for map in self.maps.iter() {
             let Some(value) = self.read_point(&map.point) else {
-                self.warn_missing(&map.point);
+                self.warn_unserved(&map.point);
                 continue;
             };
             let area_code = map.area.code();
@@ -252,14 +252,19 @@ impl S7Image {
             })
     }
 
-    fn warn_missing(&self, point_ref: &str) {
+    /// Report a mapping the face is not serving right now, naming the reason
+    /// (`absence_reason`) so a disabled device is not logged as a bad config.
+    fn warn_unserved(&self, point_ref: &str) {
         if self
             .warned
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(point_ref.to_string())
         {
-            eprintln!("[s7] mapped point {point_ref} missing; reads 0 until it appears");
+            let reason = self.state.absence_reason(point_ref);
+            eprintln!(
+                "[s7] mapped point {point_ref} is not projected ({reason}); reads 0 until it is"
+            );
         }
     }
 }

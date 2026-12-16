@@ -110,7 +110,7 @@ impl EipImage {
         let mut writes = 0;
         for map in self.tags.iter() {
             let Some(value) = self.read_point(&map.point) else {
-                warn_missing(st, &map.point);
+                warn_missing(st, &map.point, &self.state);
                 // A tag whose point disappeared must not keep serving
                 // stale bytes after a table swap.
                 let zero = vec![0u8; map.ty.width()];
@@ -167,7 +167,7 @@ impl EipImage {
                 continue;
             };
             let Some(value) = self.read_point(&map.point) else {
-                warn_missing(st, &map.point);
+                warn_missing(st, &map.point, &self.state);
                 continue;
             };
             match asm.kind {
@@ -289,9 +289,13 @@ impl EipImage {
     }
 }
 
-fn warn_missing(st: &mut ImageState, point: &str) {
+/// Report a mapping the face is not serving right now, naming the reason
+/// ([`SimulationState::absence_reason`]) so a disabled device is never logged as
+/// a bad config (D93 makes it a legal, lazy reference).
+fn warn_missing(st: &mut ImageState, point: &str, state: &crate::simulation::SimulationState) {
     if st.warned.insert(point.to_string()) {
-        eprintln!("[eip] mapped point {point} missing; reads 0 until it appears");
+        let reason = state.absence_reason(point);
+        eprintln!("[eip] mapped point {point} is not projected ({reason}); reads 0 until it is");
     }
 }
 

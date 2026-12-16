@@ -101,6 +101,28 @@ impl SimulationState {
         self.quality.check(face, device, variable, quality);
     }
 
+    /// Why a mapped `device.variable` currently has no value, phrased for a log
+    /// line.
+    ///
+    /// [`Self::project`] returns `None` for a point the model *does* have
+    /// whenever its device is switched off (D93), so the bare word "missing"
+    /// would send an operator hunting for a typo in a config that is fine. Every
+    /// mapping face reports an unserved point through here so the eight faces
+    /// cannot drift into eight different explanations of one state.
+    #[must_use]
+    pub fn absence_reason(&self, point: &str) -> String {
+        let Some((device, variable)) = point.split_once('.') else {
+            return format!("{point:?} is not a `device.variable` reference");
+        };
+        match self.model.devices.get(device) {
+            None => format!("device {device:?} is not in the model"),
+            Some(device) if !device.enabled => {
+                format!("device {device:?} is disabled")
+            }
+            Some(_) => format!("variable {variable:?} is not in device {device:?}"),
+        }
+    }
+
     /// Points currently inside a degradation episode (sorted). Observability
     /// surface for tests and for a future `/metrics` face.
     pub fn degraded_points(&self) -> Vec<String> {

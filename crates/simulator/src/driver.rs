@@ -29,7 +29,16 @@ pub struct DriverStatus {
     pub enabled: bool,
     pub state: DriverState,
     pub bind: Option<String>,
+    /// Devices this instance **actually projects** - not the devices its config
+    /// names. A device listed in `devices`/`filter` but switched off
+    /// (`enabled: false`, D93) is deliberately absent, because the point it
+    /// would contribute is absent from the snapshot every face reads.
     pub devices: usize,
+    /// Projected points: distinct model points for the mapping faces
+    /// (`s7`/`s7ppi`/`eip`/`melsec`/`fins`/`dlms`/`dlt645`), wire channels for
+    /// `pmu`, address-table entries for Modbus/IEC104/IEC101, variables for OPC
+    /// UA. A count of what is on the wire, so an operator comparing this with
+    /// the driver's own table can see what the live model removed.
     pub points: usize,
     pub model_version: u64,
     pub last_error: Option<String>,

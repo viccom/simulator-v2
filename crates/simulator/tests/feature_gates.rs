@@ -266,7 +266,7 @@ fn s7ppi_face_follows_the_feature() {
     // needed. The mapping is required: a face with no table has nothing to serve.
     let (ok, stderr) = check(&write_drivers(
         &dir,
-        "  ppi_1:\n    protocol: s7ppi\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options:\n      mappings:\n        - { point: dev1.sp, area: v, byte: 0, type: u16 }",
+        "  ppi_1:\n    protocol: s7ppi\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options:\n      mappings:\n        - { point: dev1.value, area: v, byte: 0, type: u16 }",
     ));
     assert!(ok, "with `s7-ppi` the serial face must validate: {stderr}");
     // Naming a TCP face on a serial-only protocol is a config mistake.
@@ -303,7 +303,7 @@ fn s7ppi_face_is_rejected_when_not_compiled() {
     let dir = temp_dir("s7ppi-absent");
     let (ok, stderr) = check(&write_drivers(
         &dir,
-        "  ppi_1:\n    protocol: s7ppi\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options:\n      mappings:\n        - { point: dev1.sp, area: v, byte: 0, type: u16 }",
+        "  ppi_1:\n    protocol: s7ppi\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options:\n      mappings:\n        - { point: dev1.value, area: v, byte: 0, type: u16 }",
     ));
     assert!(!ok, "without `s7-ppi` the face must fail");
     assert!(

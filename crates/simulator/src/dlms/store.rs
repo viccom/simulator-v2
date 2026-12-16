@@ -81,7 +81,10 @@ impl DlmsStore {
         if def.is_none() {
             let mut warned = self.warned.lock().unwrap_or_else(|e| e.into_inner());
             if warned.insert(name.to_string()) {
-                eprintln!("[dlms] mapped point {name} missing; reading zero until it appears");
+                let reason = self.state.absence_reason(name);
+                eprintln!(
+                    "[dlms] mapped point {name} is not projected ({reason}); reads 0 until it is"
+                );
             }
         }
         let def = def?;

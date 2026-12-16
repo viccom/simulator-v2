@@ -34,6 +34,11 @@ pub struct S7Server {
     /// store's own default (STOP) even for `cpu_state: run`.
     cpu_state: S7CpuState,
     maps: Arc<Vec<S7Map>>,
+    /// The subset of `maps` this instance actually projects: the mappings whose
+    /// device is selected *and* enabled (D93). Kept separate from the table so
+    /// `status()` can report the live projection instead of the table length,
+    /// and so disabling a device stays a switch rather than a config rewrite.
+    projected: std::collections::BTreeSet<String>,
     runtime: Option<tokio::runtime::Runtime>,
     handle: Option<S7Handle>,
     driver_state: DriverState,
@@ -111,8 +116,21 @@ impl S7Server {
             })?;
         super::config::validate_maps(&maps)
             .map_err(|error| anyhow::anyhow!("/drivers/{driver_id}/options/mappings: {error}"))?;
-        let selected = sim_core::validate::driver_device_set(model, driver_id, cfg_driver)?;
-        let _ = selected; // mappings address points by device.variable
+        // D93: the mapping table is only a projection if the driver actually
+        // selects the device it names. Before this the set was computed and
+        // dropped, so `devices: [a]` could still serve `b.value`.
+        let refs: Vec<sim_core::validate::DriverPointRef> = maps
+            .iter()
+            .enumerate()
+            .map(|(index, map)| {
+                sim_core::validate::DriverPointRef::new(
+                    format!("/drivers/{driver_id}/options/mappings/{index}/point"),
+                    map.point.clone(),
+                )
+            })
+            .collect();
+        let projected =
+            sim_core::validate::driver_point_scope(model, driver_id, cfg_driver, &refs)?;
         Ok(Self {
             driver_id: driver_id.to_string(),
             configured_bind,
@@ -121,6 +139,7 @@ impl S7Server {
             idle_timeout_s: idle_timeout_s.clamp(1, 86_400),
             cpu_state,
             maps: Arc::new(maps),
+            projected,
             runtime: None,
             handle: None,
             driver_state: DriverState::Stopped,
@@ -255,12 +274,12 @@ impl ProtocolDriver for S7Server {
             state: self.driver_state,
             bind: Some(self.bind.clone()),
             devices: self
-                .maps
+                .projected
                 .iter()
-                .filter_map(|map| map.point.split('.').next())
+                .filter_map(|point| point.split('.').next())
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            points: self.maps.len(),
+            points: self.projected.len(),
             model_version: self.model_version,
             last_error: self.last_error.clone(),
         }

@@ -100,7 +100,7 @@ impl FinsImage {
 
             for map in self.maps.iter() {
                 let Some(value) = self.read_point(&map.point) else {
-                    warn_missing(&mut st, &map.point);
+                    warn_missing(&mut st, &map.point, &self.state);
                     if map.ty.is_bool() {
                         let bit = map.bit.expect("validated");
                         st.last_bits.insert((map.area, map.address, bit), false);
@@ -476,9 +476,13 @@ fn set_bit(
     true
 }
 
-fn warn_missing(st: &mut ImageState, point: &str) {
+/// Report a mapping the face is not serving right now, naming the reason
+/// (`SimulationState::absence_reason`) so a disabled device is never logged as a
+/// bad config - D93 makes that mapping a legal, lazy reference.
+fn warn_missing(st: &mut ImageState, point: &str, state: &crate::simulation::SimulationState) {
     if st.warned.insert(point.to_string()) {
-        eprintln!("[fins] mapped point {point} missing; reads 0 until it appears");
+        let reason = state.absence_reason(point);
+        eprintln!("[fins] mapped point {point} is not projected ({reason}); reads 0 until it is");
     }
 }
 

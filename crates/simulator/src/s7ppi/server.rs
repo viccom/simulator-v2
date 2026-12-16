@@ -45,6 +45,10 @@ pub struct S7PpiServer {
     station: u8,
     scan: Duration,
     maps: Vec<PpiMap>,
+    /// The mappings this instance actually projects (selected *and* enabled
+    /// devices, D93). Kept beside the table so `status()` reports the live
+    /// projection and disabling a device stays a switch, not a config rewrite.
+    projected: std::collections::BTreeSet<String>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
     driver_state: DriverState,
@@ -112,6 +116,20 @@ impl S7PpiServer {
             })?;
         validate_maps(&maps)
             .map_err(|error| anyhow::anyhow!("/drivers/{driver_id}/options/mappings: {error}"))?;
+        // D93: this face never consulted the driver's device selection at all,
+        // so a PPI slave could be made to serve any point in the plant.
+        let refs: Vec<sim_core::validate::DriverPointRef> = maps
+            .iter()
+            .enumerate()
+            .map(|(index, map)| {
+                sim_core::validate::DriverPointRef::new(
+                    format!("/drivers/{driver_id}/options/mappings/{index}/point"),
+                    map.point.clone(),
+                )
+            })
+            .collect();
+        let projected = sim_core::validate::driver_point_scope(model, driver_id, cfg, &refs)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
         Ok(Self {
             driver_id: driver_id.to_string(),
             port_path,
@@ -119,6 +137,7 @@ impl S7PpiServer {
             station,
             scan: Duration::from_millis(scan_ms),
             maps,
+            projected,
             stop: Arc::new(AtomicBool::new(false)),
             join: None,
             driver_state: DriverState::Stopped,
@@ -206,9 +225,9 @@ impl ProtocolDriver for S7PpiServer {
 
     fn status(&self) -> DriverStatus {
         let devices = self
-            .maps
+            .projected
             .iter()
-            .filter_map(|map| map.point.split('.').next())
+            .filter_map(|point| point.split('.').next())
             .collect::<std::collections::BTreeSet<_>>()
             .len();
         DriverStatus {
@@ -223,7 +242,7 @@ impl ProtocolDriver for S7PpiServer {
                 self.station
             )),
             devices,
-            points: self.maps.len(),
+            points: self.projected.len(),
             model_version: self.model_version,
             last_error: self.last_error.clone(),
         }

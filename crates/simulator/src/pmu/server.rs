@@ -720,7 +720,10 @@ async fn stream_task(state: Arc<SimulationState>, cfg: Arc<PmuCfg>, gate: Arc<St
         let (frame, missing) = encode_data_frame_state(&cfg, &state, epoch, idx, fps, stat);
         for name in &missing {
             if warned.insert(name.clone()) {
-                eprintln!("[pmu] referenced point {name} missing, channel samples 0");
+                let reason = state.absence_reason(name);
+                eprintln!(
+                    "[pmu] mapped point {name} is not projected ({reason}); reads 0 until it is"
+                );
             }
         }
         if tx.send(frame).is_err() {
@@ -820,9 +823,48 @@ impl PmuServer {
             .map_err(|error| anyhow::anyhow!("/drivers/{driver_id}/options/channels: {error}"))?;
         cfg.validate()
             .map_err(|error| anyhow::anyhow!("/drivers/{driver_id}/options/channels: {error}"))?;
-        // The projection covers exactly the devices this driver selects.
-        let selected = sim_core::validate::driver_device_set(model, driver_id, cfg_driver)?;
-        let devices = selected.len();
+        // D93: a PMU channel references points by name, and an unknown name used
+        // to sample a silent 0 on the wire. Check every one of them against the
+        // declared scope, keeping the config path that names each reference.
+        let mut refs: Vec<sim_core::validate::DriverPointRef> = Vec::new();
+        for (index, phasor) in cfg.phasors.iter().enumerate() {
+            let base = format!("/drivers/{driver_id}/options/channels/phasors/{index}");
+            refs.push(sim_core::validate::DriverPointRef::new(
+                format!("{base}/re"),
+                phasor.re.clone(),
+            ));
+            refs.push(sim_core::validate::DriverPointRef::new(
+                format!("{base}/im"),
+                phasor.im.clone(),
+            ));
+        }
+        for (table, point) in [("freq", cfg.freq.as_ref()), ("dfreq", cfg.dfreq.as_ref())] {
+            if let Some(point) = point {
+                refs.push(sim_core::validate::DriverPointRef::new(
+                    format!("/drivers/{driver_id}/options/channels/{table}"),
+                    point.clone(),
+                ));
+            }
+        }
+        for (table, entries) in [("analogs", &cfg.analogs), ("digitals", &cfg.digitals)] {
+            for (index, entry) in entries.iter().enumerate() {
+                refs.push(sim_core::validate::DriverPointRef::new(
+                    format!("/drivers/{driver_id}/options/channels/{table}/{index}/point"),
+                    entry.point.clone(),
+                ));
+            }
+        }
+        let projected =
+            sim_core::validate::driver_point_scope(model, driver_id, cfg_driver, &refs)?;
+        let devices = projected
+            .iter()
+            .filter_map(|point| point.split('.').next())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        // `points` stays the **wire channel** count rather than the projected
+        // point count: CFG-2 declares this many channels and DATA must carry
+        // exactly that many, so the number describes the frame the master was
+        // handed, not how many of its sources are currently live.
         let points = cfg.phasors.len() * 2
             + usize::from(cfg.freq.is_some())
             + usize::from(cfg.dfreq.is_some())

@@ -356,11 +356,26 @@ fn validate_drivers(model: &Model) -> Result<()> {
     Ok(())
 }
 
-pub fn driver_device_set(
+/// Resolve the devices a driver selects.
+///
+/// `include_disabled` picks between the two scopes D93 separates:
+///   * `false` - the **runtime** scope: what a face may actually project, so a
+///     disabled device is absent. Turning a device off still rebuilds every face
+///     through `apply_model`, so the wire follows on the next model version.
+///   * `true` - the **declared** scope: what the configuration names. That is
+///     what a mapping has to refer to, and what blocks deleting a device a
+///     currently-disabled mapping still points at.
+///
+/// Deriving both from one path is the point. The declared set used to exist
+/// nowhere, and five faces computed the runtime set and dropped it, so the
+/// mapping table alone decided what the wire served (D93).
+fn select_devices(
     model: &Model,
     driver_id: &str,
     driver: &DriverCfg,
+    include_disabled: bool,
 ) -> Result<BTreeSet<String>> {
+    let usable = |device: &crate::model::Device| include_disabled || device.enabled;
     let mut devices: BTreeSet<String> = match &driver.devices {
         Some(ids) => {
             let mut selected = BTreeSet::new();
@@ -370,7 +385,7 @@ pub fn driver_device_set(
                         model
                             .devices
                             .values()
-                            .filter(|d| d.enabled)
+                            .filter(|d| usable(d))
                             .map(|d| d.id.clone()),
                     );
                 } else if !model.devices.contains_key(id) {
@@ -379,7 +394,7 @@ pub fn driver_device_set(
                         format!("unknown device {id:?}"),
                     )
                     .into());
-                } else if model.devices[id].enabled {
+                } else if usable(&model.devices[id]) {
                     selected.insert(id.clone());
                 }
             }
@@ -388,7 +403,7 @@ pub fn driver_device_set(
         None => model
             .devices
             .values()
-            .filter(|d| d.enabled)
+            .filter(|d| usable(d))
             .map(|d| d.id.clone())
             .collect(),
     };
@@ -436,6 +451,105 @@ pub fn driver_device_set(
         }
     }
     Ok(devices)
+}
+
+/// The runtime device scope of a driver (enabled devices only).
+pub fn driver_device_set(
+    model: &Model,
+    driver_id: &str,
+    driver: &DriverCfg,
+) -> Result<BTreeSet<String>> {
+    select_devices(model, driver_id, driver, false)
+}
+
+/// One `device.variable` reference read out of a driver's mapping table, tagged
+/// with the JSON Pointer that names where it was written. Every face keeps its
+/// table in a different shape (`options/mappings/0/point`,
+/// `options/tags/1/point`, `options/channels/phasors/0/re`,
+/// `options/objects/2/point`), so the caller supplies the pointer rather than
+/// this module guessing at eight layouts.
+#[derive(Debug, Clone)]
+pub struct DriverPointRef {
+    pub pointer: String,
+    pub point: String,
+}
+
+impl DriverPointRef {
+    pub fn new(pointer: impl Into<String>, point: impl Into<String>) -> Self {
+        Self {
+            pointer: pointer.into(),
+            point: point.into(),
+        }
+    }
+
+    /// `point` as `(device, variable)`; `None` when it is not that shape.
+    #[must_use]
+    pub fn parts(&self) -> Option<(&str, &str)> {
+        let (device, variable) = self.point.split_once('.')?;
+        if device.is_empty() || variable.is_empty() {
+            return None;
+        }
+        Some((device, variable))
+    }
+
+    fn bad_shape(&self) -> Error {
+        ValidationError::new(
+            self.pointer.as_str(),
+            format!("point {:?} must be `device.variable`", self.point),
+        )
+        .into()
+    }
+}
+
+/// Validate a face's point references against the driver's declared scope and
+/// return the subset that is live right now.
+///
+/// A reference is rejected when it is malformed, names a device the driver does
+/// not select, or names a variable that device does not have - each of which
+/// used to arrive on the wire as a silent zero or `Null`. A reference to a
+/// *disabled* device inside the declared scope is legal and simply absent from
+/// the returned set, so switching a device off never rewrites driver config
+/// (D93).
+pub fn driver_point_scope(
+    model: &Model,
+    driver_id: &str,
+    driver: &DriverCfg,
+    refs: &[DriverPointRef],
+) -> Result<BTreeSet<String>> {
+    let declared = select_devices(model, driver_id, driver, true)?;
+    let live = select_devices(model, driver_id, driver, false)?;
+    let mut scope = BTreeSet::new();
+    for reference in refs {
+        let (device, variable) = reference.parts().ok_or_else(|| reference.bad_shape())?;
+        if !declared.contains(device) {
+            return Err(ValidationError::new(
+                reference.pointer.as_str(),
+                format!(
+                    "point {:?} belongs to device {device:?}, which driver {driver_id:?} does not select",
+                    reference.point
+                ),
+            )
+            .into());
+        }
+        if !model.devices[device]
+            .variables
+            .iter()
+            .any(|candidate| candidate.id == variable)
+        {
+            return Err(ValidationError::new(
+                reference.pointer.as_str(),
+                format!(
+                    "point {:?} is not a variable of device {device:?}",
+                    reference.point
+                ),
+            )
+            .into());
+        }
+        if live.contains(device) {
+            scope.insert(reference.point.clone());
+        }
+    }
+    Ok(scope)
 }
 
 fn validate_rest(rest: &RestCfg) -> Result<()> {

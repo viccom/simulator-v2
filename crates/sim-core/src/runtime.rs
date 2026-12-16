@@ -32,6 +32,16 @@ impl Runtime {
         let clock = ClockState::from_config(&model.simulation);
         let mut devices = BTreeMap::new();
         for device in model.devices.values() {
+            // D93: `enabled: false` is a runtime statement, not just a write
+            // gate. A disabled device gets no values, no compiled source and no
+            // snapshot entry, so no protocol face can project it and `GET
+            // /values` cannot show a live simulated number for it. Its config is
+            // still validated (the model built it: owner/access/source,
+            // bindings, tick and Lua limits were all checked), it just does not
+            // run.
+            if !device.enabled {
+                continue;
+            }
             let mut values = Vec::with_capacity(device.variables.len());
             let mut sources = Vec::with_capacity(device.variables.len());
             for variable in &device.variables {
@@ -123,12 +133,20 @@ impl Runtime {
         source: WriteSource,
     ) -> std::result::Result<(), WriteError> {
         let now = self.clock.now_ms();
+        // A disabled device is absent from `self.devices`, so ask the model
+        // first: writing to it is a *declined* operation (409 on the REST face),
+        // not a 404 for something that does not exist.
+        if self
+            .model
+            .devices
+            .get(device_id)
+            .is_some_and(|device| !device.enabled)
+        {
+            return Err(WriteError::DeviceDisabled(device_id.to_string()));
+        }
         let Some(device) = self.devices.get_mut(device_id) else {
             return Err(WriteError::UnknownDevice(device_id.to_string()));
         };
-        if !device.device.enabled {
-            return Err(WriteError::DeviceDisabled(device_id.to_string()));
-        }
         let Some(index) = device
             .device
             .variables

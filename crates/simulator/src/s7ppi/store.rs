@@ -297,7 +297,10 @@ impl Store {
     /// Warn once per point about a mapping whose model point is absent.
     pub fn warn_missing(&mut self, point_ref: &str) {
         if self.warned.insert(point_ref.to_string()) {
-            eprintln!("[s7ppi] mapped point {point_ref} missing; reads 0 until it appears");
+            let reason = self.state.absence_reason(point_ref);
+            eprintln!(
+                "[s7ppi] mapped point {point_ref} is not projected ({reason}); reads 0 until it is"
+            );
         }
     }
 }

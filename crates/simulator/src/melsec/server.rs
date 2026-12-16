@@ -52,6 +52,10 @@ pub struct MelsecServer {
     frame: MelsecFrame,
     order: MelsecWordOrder,
     maps: Arc<Vec<MelsecMap>>,
+    /// The mappings this instance actually projects (selected *and* enabled
+    /// devices, D93), so `status()` reports the live projection rather than the
+    /// table length and disabling a device stays a switch, not a config rewrite.
+    projected: std::collections::BTreeSet<String>,
     runtime: Option<tokio::runtime::Runtime>,
     handle: Option<MelsecHandle>,
     driver_state: DriverState,
@@ -135,7 +139,19 @@ impl MelsecServer {
             })?;
         super::config::validate_maps(&maps)
             .map_err(|error| anyhow::anyhow!("/drivers/{driver_id}/options/mappings: {error}"))?;
-        let _ = sim_core::validate::driver_device_set(model, driver_id, cfg_driver)?;
+        // D93: every mapping must name a point of a device this driver selects.
+        let refs: Vec<sim_core::validate::DriverPointRef> = maps
+            .iter()
+            .enumerate()
+            .map(|(index, map)| {
+                sim_core::validate::DriverPointRef::new(
+                    format!("/drivers/{driver_id}/options/mappings/{index}/point"),
+                    map.point.clone(),
+                )
+            })
+            .collect();
+        let projected =
+            sim_core::validate::driver_point_scope(model, driver_id, cfg_driver, &refs)?;
         Ok(Self {
             driver_id: driver_id.to_string(),
             configured_bind,
@@ -145,6 +161,7 @@ impl MelsecServer {
             frame,
             order,
             maps: Arc::new(maps),
+            projected,
             runtime: None,
             handle: None,
             driver_state: DriverState::Stopped,
@@ -262,12 +279,12 @@ impl ProtocolDriver for MelsecServer {
             state: self.driver_state,
             bind: Some(format!("{} {:?}", self.bind, self.frame)),
             devices: self
-                .maps
+                .projected
                 .iter()
-                .filter_map(|map| map.point.split('.').next())
+                .filter_map(|point| point.split('.').next())
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            points: self.maps.len(),
+            points: self.projected.len(),
             model_version: self.model_version,
             last_error: self.last_error.clone(),
         }

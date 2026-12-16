@@ -38,6 +38,10 @@ pub struct EipServer {
     tags: Arc<Vec<EipTagMap>>,
     assemblies: Arc<Vec<EipAssemblyCfg>>,
     assembly_points: Arc<Vec<EipAssemblyPointMap>>,
+    /// The points this instance actually projects (selected *and* enabled
+    /// devices across both faces, D93), so `status()` reports the live
+    /// projection rather than the combined table length.
+    projected: std::collections::BTreeSet<String>,
     runtime: Option<tokio::runtime::Runtime>,
     handle: Option<EipHandle>,
     driver_state: DriverState,
@@ -127,8 +131,24 @@ impl EipServer {
             .unwrap_or_default();
         super::config::validate_mappings(&tags, &assemblies, &assembly_points)
             .map_err(|error| anyhow::anyhow!("/drivers/{driver_id}/options: {error}"))?;
-        let selected = sim_core::validate::driver_device_set(model, driver_id, cfg_driver)?;
-        let _ = selected;
+        // D93: both faces of this driver project by name, so both tables must
+        // stay inside the selected devices. The old code computed the set and
+        // dropped it, which let an explicit-messaging tag serve any point.
+        let mut refs: Vec<sim_core::validate::DriverPointRef> = Vec::new();
+        refs.extend(tags.iter().enumerate().map(|(index, tag)| {
+            sim_core::validate::DriverPointRef::new(
+                format!("/drivers/{driver_id}/options/tags/{index}/point"),
+                tag.point.clone(),
+            )
+        }));
+        refs.extend(assembly_points.iter().enumerate().map(|(index, point)| {
+            sim_core::validate::DriverPointRef::new(
+                format!("/drivers/{driver_id}/options/assembly_points/{index}/point"),
+                point.point.clone(),
+            )
+        }));
+        let projected =
+            sim_core::validate::driver_point_scope(model, driver_id, cfg_driver, &refs)?;
         // The bind addresses are resolved at start; the configured strings are
         // kept for status and restart.
         Ok(Self {
@@ -143,6 +163,7 @@ impl EipServer {
             tags: Arc::new(tags),
             assemblies: Arc::new(assemblies),
             assembly_points: Arc::new(assembly_points),
+            projected,
             runtime: None,
             handle: None,
             driver_state: DriverState::Stopped,
@@ -368,17 +389,12 @@ impl ProtocolDriver for EipServer {
             state: self.driver_state,
             bind,
             devices: self
-                .tags
+                .projected
                 .iter()
-                .map(|tag| tag.point.split('.').next().unwrap_or(""))
-                .chain(
-                    self.assembly_points
-                        .iter()
-                        .map(|point| point.point.split('.').next().unwrap_or("")),
-                )
+                .filter_map(|point| point.split('.').next())
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            points: self.tags.len() + self.assembly_points.len(),
+            points: self.projected.len(),
             model_version: self.model_version,
             last_error: self.last_error.clone(),
         }

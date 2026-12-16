@@ -35,6 +35,12 @@ impl LuaRuntime {
         let mut lua_devices = BTreeMap::new();
         let mut mtimes = BTreeMap::new();
         for device in model.devices.values() {
+            // D93: a disabled device gets no VM at all, so `on_init` never runs
+            // and there is no `ctx.state` behind it. Creating the VM would have
+            // executed user code for a device the operator switched off.
+            if !device.enabled {
+                continue;
+            }
             let Some(script_name) = &device.script else {
                 continue;
             };
