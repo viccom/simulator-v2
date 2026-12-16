@@ -555,8 +555,12 @@ bindings:
   需要独立查询通道，另立任务。
 - 抓取端点本身无鉴权（与其余 REST 面一致；认证是 §2.2 的明确非目标）。
 
-`rest.enable_web` 是**保留字段**：schema/配置接受、实现不读取，无任何效果（D62）。关闭
-REST 用 `rest.enabled: false`。
+`rest.enable_web` 目前仍不被任何路由读取（D62），但**已裁决在 M7 激活**（D90）：`rest`
+feature 下内嵌零构建控制台，`enable_web: false` 时页面 404 而 API 照常。在 T7.5 落地前，
+把它设成 true/false 依然没有效果；关闭 REST 用 `rest.enabled: false`。
+
+设备模型 CRUD 也已在 M7 立项（D89 取代 D28）：新增 `/api/v1/config/*` 持久化配置 API。
+在此之前，结构变更仍然只能编辑 YAML 后 `POST /api/v1/config/reload`。
 
 ### 7.4 配置加载
 

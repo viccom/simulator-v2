@@ -190,7 +190,7 @@ $defs:
         default: true
         description: >-
           保留字段：schema 接受但当前实现不读取，设 true/false 均无效果（D62）。
-          关闭 REST 用 enabled: false。
+          M7 按 D90 激活为内嵌控制台开关。关闭 REST 用 enabled: false。
 
   log:
     type: object

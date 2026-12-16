@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M1–M5 完成（T5.1–T5.11），正在做 M5 收口补漏 T5.12/T5.13。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、**S7-200 PPI（s7ppi，串口）**、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、v1 迁移/差分（v2 内基线，非双跑）、设备类型库与 `simulator run`。
+> 状态：M1–M6 完成（含 M6-A/M6-B 收口）；**M7 进行中**（T7.0 完成，实施 `docs/designs/2026-12-16-frontend-console-design.md`：配置 API + 内嵌控制台，D89–D94）。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、**S7-200 PPI（s7ppi，串口）**、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、v1 迁移/差分（v2 内基线，非双跑）、设备类型库与 `simulator run`。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量

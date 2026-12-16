@@ -53,7 +53,7 @@
 | DLMS/COSEM | **覆盖（M6-B / T6.14 后）** | 无（AARQ 前门控已实测断言；删点读 `Null` 与 v1 typed zero 的差异经 D83 裁决） |
 | OPC UA | **覆盖（M6-A 后）** | 无（§13 逐行均为「覆盖」：地址空间、双时标、安全面、证书/账号、subscription 都有 e2e；companion / History / Events / Methods / PubSub 是 §0 非目标，不计入覆盖度） |
 | REST / SSE | **覆盖（M6-B / T6.2+T6.14 后）** | 缺资源侧指标（CPU/RSS/fd）、REST 鉴权（§2.2 非目标）、以及 v1 的 SSE `?interval_ms=` 周期查询参数（v2 固定 200 ms，已裁决不做，见 §14） |
-| Web 控制台 / 日志流 | **不适用** | v1 有内嵌 dashboard 与日志 tail；v2 有意不做（D62、§15.2） |
+| Web 控制台 / 日志流 | **缺口（M7 立项）** | v1 有内嵌 dashboard；v2 原裁决不做（D62），2026-12-16 经 D89/D90 改判为要做（T7.4/T7.5），日志 tail 仍列 Phase 2 |
 
 **优先级判断（M6-B 收口后）**：本表已无「实现缺口」类判定；剩余项只有**环境限制**（串口校验位、
 PmuSim、物理 t3.5）与**已裁决不做的产品面**（SSE 周期参数、Web dashboard、鉴权）。因此 M6-B 只剩
@@ -332,7 +332,7 @@ v1 证据：`integration_rest.rs`、`integration_web.rs`。v2 证据：`rest_e2e
 | **`GET /metrics`** | **无**（v1 `src/rest.rs` 全部 8 条路由里没有 metrics，源码零 `metrics` 命中；原表「v1 有 Prometheus 风格指标」是文档漂移） | **已实现**（D81）：Prometheus 文本格式；`simulator_ticks_total`、`simulator_writes_total{result=ok|rejected}`、`simulator_uptime_seconds`、`simulator_model_version`、`simulator_loop_tick_milliseconds`、每驱动 `simulator_driver_{enabled,devices,points}`、HTTP RED `simulator_http_requests_total{route,method,status}` + 时延总和 | 覆盖（T6.2，v2 独有） |
 | **`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start\|stop\|reload`** | **无**（v1 没有运行期实例管理端点；同上属漂移） | **已实现**（D81）：列表与 `config/status` 同源；单实例 `stop` 就地停、`start`/`reload` 走 D48 `rebuild`（动态端口会变，响应回 `bind`）；状态门 404/409 | 覆盖（T6.2，v2 独有） |
 | **`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`** | **无**（v1 只有 `/api/points/{name}` 一族） | **已实现**（D81）：详情来自模型、值来自快照；脚本 reload 经模拟线程控制通道，`reset_state` 默认 false，degraded 设备可被一次 reload 救回 | 覆盖（T6.2，v2 独有） |
-| **内嵌 Web dashboard HTML** | 有 | 不做（见 §15.2） | 不适用 |
+| **内嵌 Web dashboard HTML** | 有 | **已立项未实现**（M7 / D90 / T7.5；`rest.enable_web` 尚未被读取） | 缺口（T7.5 收） |
 | **日志流实时 tail + 历史回放** | 有 | 不做（v2 日志走 stdout/stderr；SSE 只发值与事件） | 不适用（D62：`rest.enable_web` 保留字段、不读取） |
 | per-point `interval_ms` 多档刷新 | 有（`integration_intervals.rs`，靠起进程 + 3.6 s 墙钟轮询 REST 统计变化次数） | **已断言**（T6.14）：`sim-core/tests/intervals.rs` 7 例，改在**虚拟时钟**上直接驱动 `Scheduler`，因此节拍是**精确值**而非统计区间 —— 同一设备上 fast(20ms)/slow(200ms)/未标注三种点逐拍钉死数值与变化次数；`interval_ms` 向上取整到设备 tick 的**规则本身**在 `Runtime::new` 处断言（30→40、50→60、10→100），因为虚拟网格上取不取整不可观测（50 与 60 都需要 3 个 20 ms 拍），这点已写进测试注释；缺省=设备 tick、混拍设备的 gcd 环路周期、以及**两条校验**（非 source 拥有者被拒、范围 10..=60000）也都有断言。变异验证 5 项（去 round-up / 去 epsilon / 拆节拍门 / 环路取 max 而非 gcd / 放宽范围）各自使对应用例变红；**一项变异存活并已说明**：把缺省 `interval_ms` 从 `device.tick_ms` 改成常量 10 不会变红，因为 tick 也被校验在 `10..=60000`，而 `ceil(10/tick)*tick == tick` 恒成立——该变异是**等价变异**，不是缺测。剩余差异（保留为缺口）：v1 的 SSE `?interval_ms=` 查询参数 v2 无（v2 值流固定 200 ms），见下一行 | 覆盖（T6.14） |
 
@@ -392,9 +392,9 @@ v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存
   `GET /api/v1/config/status` + `/api/v1/events/stream` 报告 applied/rejected。
 - **模型版本单调递增 + 投影 rebuild**：改模型后每个驱动 `rebuild` 到新 model_version，
   旧 OPC UA 会话失效、旧地址映射不残留（104/S7/Modbus 各有断言）。
-- **`rest.enable_web`** 是保留字段（当前实现不读取、无效果，D62）。v1 的内嵌 dashboard 与
-  日志 tail **不在 v2 范围**：v2 的可观测性走 REST/SSE + 结构化 stdout，Web 大屏归 hmi 侧，
-  不在仿真器里做 UI。
+- **`rest.enable_web`** 当前仍是保留字段（实现不读取、无效果，D62）。2026-12-16 改判：
+  v1 的内嵌 dashboard 这一项**转入 v2 范围**（D89/D90，M7 T7.5）——设备模型 CRUD 需要可操作面。
+  日志 tail 仍不在范围（v2 日志走 stdout/stderr，SSE 只发值与事件，Phase 2 再议）。
 
 ### 15.3 工具链
 

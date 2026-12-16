@@ -34,7 +34,7 @@
   响应回实际 `bind`）、`GET /api/v1/devices/{id}[/values]`、
   `POST /api/v1/devices/{id}/reload`（单设备脚本热加载，`reset_state` 默认 false）。
   **仍未做**：CPU/RSS/fd 等资源侧指标；REST 面本身无鉴权（认证见
-  `docs/architecture.md` §2.2 非目标）。`rest.enable_web` 仍是无效果的保留字段。
+  `docs/architecture.md` §2.2 非目标）。`rest.enable_web` 仍是无效果的保留字段，M7 按 D90 激活为内嵌控制台开关。
 - 无质量协议面（Modbus/S7/EIP/MELSEC/FINS/PMU/DLMS）不伪造 quality：坏值照读，
   但按点位劣化一次性告警（D37/D63）。
 - IEC104 非数值与 SQ 已补齐（T6.4/D78）：`bytes(≤4)` 走 `m_bo_na_1`（超长置 QDS IV），

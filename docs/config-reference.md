@@ -23,7 +23,7 @@ drivers: { ... }
 - `simulation.seed`：根种子；随机源按 FNV-1a 派生设备/变量流（D18）。
 - `scripts_root`/`types_root`：相对**配置文件所在目录**。
 - `rest.enabled: false` 关闭 REST；禁止用 `bind: "off"` 魔法（D26）。
-- `rest.enable_web` 是**保留字段**：schema 接受、实现不读取，设不设都无效果（D62）。
+- `rest.enable_web`：schema 接受，**当前实现仍不读取**（D62）；M7 按 D90 激活为内嵌控制台开关，在那之前设不设都无效果。关闭 REST 用 `rest.enabled: false`。
 
 ## 2. Device 与 Variable
 
