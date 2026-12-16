@@ -97,6 +97,19 @@ m6b-e2e:
 examples-e2e:
     cargo test -j 2 -p simulator --features full --test examples_faces
 
+# M7 configuration API + embedded console. `config_crud_e2e` freezes the
+# REST contract, `web_e2e` freezes the embedded assets/CSP; the validation
+# tests cover C1/C2/C5/C6 and disabled projections.
+m7-e2e:
+    cargo test -j 2 -p sim-core --test config_validation
+    cargo test -j 2 -p sim-core --test driver_point_scope
+    cargo test -j 2 -p sim-core --test device_enabled
+    cargo test -j 2 -p sim-lua --test disabled_device
+    cargo test -j 2 -p simulator --test config_crud_e2e
+    cargo test -j 2 -p simulator --test web_e2e
+    cargo test -j 2 -p simulator --test driver_validation
+    cargo test -j 2 -p simulator --features "modbus,s7,rest" --test disabled_projection
+
 # T3.1c: the S7-200 PPI serial face. `s7ppi_e2e` drives the slave with hand-built
 # frames over a socat pty; `s7ppi_interop` drives the same slave with python-snap7's
 # own PPIClient and prints SKIP (rather than passing silently) when
@@ -114,4 +127,4 @@ dlt645-e2e:
     cargo test -j 2 -p simulator --features dlt645 --test dlt645_e2e
     cargo test -j 2 -p simulator --features full --lib dlt645
 
-gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e s7ppi-e2e dlt645-e2e examples-e2e feature-matrix
+gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e m7-e2e s7ppi-e2e dlt645-e2e examples-e2e feature-matrix

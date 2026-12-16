@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M6 全部 done；M7 进行中**：M7 配置 API + 内嵌控制台（T7.0–T7.6 完成，T7.7 待做） |
-| 当前 task | **T7.4–T7.6 done（2026-12-17）**：`/api/v1/config/*` CRUD（plant/类型/变量/设备/驱动/协议能力/脚本/validate）、`If-Match`/ETag/脱敏/引用保护/事务保存、内嵌零构建控制台（总览/设备/类型/驱动/实时/配置事件 + SSE + 写值 + JSON 编辑 + 冲突/rollback 展示）。新增 `config_crud_e2e` 9 例、`web_e2e` 1 例，全部通过。下一项 T7.7 收口。 |
-| 下一个动作 | **T7.7**：`just gate-full`、feature matrix、status/verification/coverage-matrix/AGENTS 状态收口 |
+| 当前 milestone | **M1–M7 全部 done**：M7 配置 API + 内嵌控制台（T7.0–T7.7 完成；T7.8 Phase 2 未立项） |
+| 当前 task | **M7 收口 done（2026-12-17）**：`/api/v1/config/*` CRUD、If-Match/ETag/脱敏/引用保护/事务保存、内嵌零构建控制台、M7 e2e 入 `gate-full`；`just gate-full` **EXIT=0**（full lib 231 passed；config_crud 9、web 1、各协议 e2e 全 ok）。PMU 动态端口测试竞态已修为同时预留 mgmt+1。 |
+| 下一个动作 | 无既定任务。Phase 2 候选：Lua 在线编辑、日志 SSE、degraded 查询、按驱动增量应用、模板库管理（T7.8，未立项） |
 | 阻塞 | 无 |
-| 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、T7.1 C1+C5（本提交）。M6-B：`0c54436` M5 协议面可跑示例 + D84（T6.9）；`093d0bc` 帧层/边界补测合集 + D82/D83（T6.14）；`3a286be` REST T6.2 产品面；`6a3bc3d` EIP T6.13 测试债；`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | **按当前 HEAD `d577da4` 复验（2026-12-16，见 §5 M6-B 收口复验）**：`just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`/`examples-e2e`，**79** 个 ok 块 / **540** 条通过（跨 recipe 累计）/ 0 FAILED）；`cargo test -j 2 --workspace` **218 passed / 0 failed**（默认档 32 个 ok 块；T6.14 另有 9 条在 full / modbus-rtu 档，T6.9 的 2 条在 full 档；D85 的 u16 DPI 新增 2 条 → 216→**218**）；full 档 `--lib` **164 passed**；`vendor/snap7-server` 独立 **17 passed**（须在 workspace 外副本跑）；`m6b-e2e` 由 6 套增至 9 套（+`intervals`、`dlms_lifecycle`、`mapping_guardrails`），另加 `examples-e2e`（`examples_faces` 2 例）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 未变动（M6 全程零新增依赖，D42）。⚠ `vendor/` **已在 D85 变更**（`4e4ac76`：COTP CC 补成 18 字节）——早期条目「`vendor/` 全程未变动」只对当时为止的 M6-B 各项成立 |
+| 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
+| 门禁 | **M7 收口复验（2026-12-17）**：`just gate-full` **EXIT=0**（gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix）；full 档 `--lib` **231 passed / 0 failed**；minimal `--features rest` 测试通过；`serialport` 仍不在 default 树内；`config_crud_e2e` 9、`web_e2e` 1、M7 校验测试全通过。首次 full run 在 `pmu_e2e` 撞到 mgmt+1 动态端口竞态，已修为测试同时预留端口对后重跑全绿。 |
 
 ## 2. 里程碑
 

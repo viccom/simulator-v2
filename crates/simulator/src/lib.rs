@@ -1,7 +1,9 @@
 //! Simulator runtime, protocol drivers, and REST service.
 
 pub mod capability;
+#[cfg(feature = "rest")]
 pub mod config_api;
+#[cfg(feature = "rest")]
 pub mod config_service;
 #[cfg(feature = "dlms")]
 pub mod dlms;

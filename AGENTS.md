@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M1–M6 完成（含 M6-A/M6-B 收口）；**M7 进行中**（T7.0 完成，实施 `docs/designs/2026-12-16-frontend-console-design.md`：配置 API + 内嵌控制台，D89–D94）。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、**S7-200 PPI（s7ppi，串口）**、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、v1 迁移/差分（v2 内基线，非双跑）、设备类型库与 `simulator run`。
+> 状态：M1–M6 完成（含 M6-A/M6-B 收口）；**M7 已完成**（T7.0–T7.7：D89–D94 配置 API + 内嵌零构建控制台）。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、**S7-200 PPI（s7ppi，串口）**、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、`/api/v1/config/*` CRUD、内嵌控制台、v1 迁移/差分（v2 内基线，非双跑）、设备类型库与 `simulator run`。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量
@@ -131,9 +131,10 @@ Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全�
 
 ## 10. 当前下一步
 
-M5 已在 final gate 停止（`just gate-full` EXIT=0）。后续候选（未实现，另行立项）：IEC104 发送侧
-k 窗口/t1/t2/t3、跨设备因果、历史数据、完整 61850/OPC UA companion、Web/云/多租户/认证。
-协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
+M7 已收口（T7.0–T7.7，`just gate-full` EXIT=0）：配置 API + 内嵌控制台完成，M7 测试已进入
+`gate-full`（`m7-e2e`）。Phase 2 候选（未立项）：Lua 在线编辑、日志 SSE、degraded 查询、
+按驱动增量应用、模板库管理。更远候选：跨设备因果、历史数据、完整 61850/OPC UA companion、
+云/多租户/认证。协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
 
 2026-12-16 计划 vs 代码审查：新增 T5.12（MELSEC/FINS `high_low` 字序测试，此前零断言）与
 T5.13（D37 无质量协议质量告警，此前 degraded 的 Bad 静默返回）；其余缺项进 M6 backlog

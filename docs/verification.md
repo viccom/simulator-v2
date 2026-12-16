@@ -2028,3 +2028,22 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 
 **证据三态**：已验证（上述命令）；未验证（推断）：未做真实浏览器交互自动化（无浏览器依赖），
 前端通过静态资产契约 + JS 语法检查；不可达：无。
+
+
+### T7.7 — M7 收口与 feature matrix（2026-12-17）
+
+**命令与真实输出**
+
+| 命令 | 结果 |
+|---|---|
+| `just gate-full` | **EXIT=0**：`gate`（fmt/clippy/workspace test/schema-check）+ m3/m4/m5/m6a/m6b/**m7**/s7ppi/dlt645/examples e2e + feature-matrix 全部通过 |
+| `cargo test -j 2 -p simulator --features full --lib`（gate-full 内） | **231 passed / 0 failed** |
+| `cargo clippy -j 2 -p simulator --no-default-features --features rest --all-targets -- -D warnings`（gate-full 内） | 通过；minimal `--features rest` 测试通过（含 `web_e2e`） |
+| `cargo tree -p simulator -i serialport` | 预期失败（default 不含 RTU）；`--features modbus-rtu` 时命中 `serialport v4.10.1` |
+
+**测试竞态修复**：首次 `gate-full` 在 `pmu_e2e` 报 `Address already in use`。根因是测试只挑了一个
+临时空闲 mgmt 端口，协议要求 data=mgmt+1，二者并非原子预留。修复为 `pick_free_pair()`：
+在释放前同时成功绑定 mgmt 与 mgmt+1；单独复跑与第二次 `gate-full` 均通过。
+
+**证据三态**：已验证（上述命令与 EXIT=0）；未验证（推断）：真实浏览器交互仍需人工打开
+`http://127.0.0.1:<rest.bind>/`（本环境未安装浏览器自动化）；不可达：无。

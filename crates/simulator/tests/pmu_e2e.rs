@@ -248,9 +248,7 @@ fn pmu_substation_serves_cfg_data_and_rate_download() {
     // `127.0.0.1:0` would give the data pipe port 1 (privileged), so the mgmt
     // port is picked here: bind a scratch listener, read its port, drop it, and
     // configure mgmt with it — the data pipe is mgmt+1 by protocol rule.
-    let scratch = std::net::TcpListener::bind("127.0.0.1:0").expect("pick a free port");
-    let mgmt_port = scratch.local_addr().unwrap().port();
-    drop(scratch);
+    let mgmt_port = pick_free_pair();
     let path = write_project(&dir, &format!("127.0.0.1:{mgmt_port}"));
     let model = std::sync::Arc::new(Model::load(&path).expect("load"));
     let sim = SimulationHandle::new(model.clone()).expect("simulation");
@@ -458,4 +456,20 @@ fn pmu_substation_serves_cfg_data_and_rate_download() {
     sim.stop();
     let _ = fs::remove_dir_all(dir);
     let _ = Value::Bool(false); // keep the Value import referenced for doc parity
+}
+
+fn pick_free_pair() -> u16 {
+    for _ in 0..100 {
+        let mgmt = std::net::TcpListener::bind("127.0.0.1:0").expect("pick mgmt port");
+        let port = mgmt.local_addr().unwrap().port();
+        if port == u16::MAX {
+            continue;
+        }
+        if let Ok(data) = std::net::TcpListener::bind(("127.0.0.1", port + 1)) {
+            drop(data);
+            drop(mgmt);
+            return port;
+        }
+    }
+    panic!("could not find a free PMU mgmt/data port pair");
 }
