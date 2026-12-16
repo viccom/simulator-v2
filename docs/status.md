@@ -32,6 +32,7 @@
 | **M6-B T6.12 S7 测试债** | **done** | 13 条 e2e 补齐 u8/i8、length 语义、multi-item、25 项分批、RTC、T/C 索引、连接数/空闲超时/并发/流水线/畸形帧；修 `cpu_state` 不上报缺陷；D79（T/C 不做模型映射）+ D80（分片属客户端） |
 | **M6-B T6.13 EIP 测试债** | **done** | 11 种 CIP 类型 round-trip（`eip_types`）、run/idle 两态（`eip_io`）、空表 rebuild 清两面（`eip_rebuild`）；`m6b-e2e` 增至 6 套，73 个 ok 块 |
 | **M6-B 收口** | **done（2026-12-16）** | 六项全关（T6.4/T6.12/T6.13/T6.2/T6.14/T6.9）；workspace **216 passed**、gate-full **79 ok 块 / EXIT=0**；新增决策 D78–D84；backlog 清空 |
+| **M6 rs-iot 协议互通验证（D85）** | **done（2026-12-16）** | 六个 rs-iot 真 simulator e2e **48/48**、S7 插件级 **1/1**、Modbus/OPC UA/S7/EIP 的 v2 e2e **41/41**；`just gate` EXIT=0；三处 D85 修复（u16 DPI、控制写 COT=3、S7 18B COTP CC） |
 | **M6-B T6.9 M5 协议面示例** | **done** | `examples/faces/` 8 份完整可跑示例（RTU/101/PMU/S7/EIP/MELSEC/FINS/DLMS）+ 入口 README；`examples_faces` 2 例（先 `check` 再真正启动，TCP 端口逐個 connect 验证）；`schema-check` 覆盖 8 份新示例；**顺带修掉真实缺陷**：`check` 从不解析 driver options、会接受 `run` 拒收的配置（D84） |
 | **M6-B T6.14 帧层/边界补测** | **done** | 24 条用例跨 8 文件（默认档 201→216）：Modbus 半帧/流水线/qty=0 + coil 类型校验、RTU 8E1 流量、`interval_ms` 虚拟时钟精确节拍、DLMS 对象全周期 + AARQ 前门控、MELSEC/FINS 缩界拒绝、S7/MELSEC/EIP `bind` 期映射守卫；更正覆盖表 5 条误判 + 7 面升「覆盖」；**D82**（migrate 不再产出自相矛盾的 plant）+ **D83**（DLMS 删点读 Null，注释谎言已改） |
 | **M6-B T6.2 REST 产品面** | **done** | 新增 8 条路由（13→21）：`GET /metrics`、`GET /api/v1/drivers`、`POST /api/v1/drivers/{id}/start|stop|reload`、`GET /api/v1/devices/{id}[/values]`、`POST /api/v1/devices/{id}/reload`；manager 新增单实例生命周期方法（stop 就地、start/reload 走 rebuild）；模拟线程控制通道 + reload_device；D81；`instances_api` 9 例（default 档） |

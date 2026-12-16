@@ -652,7 +652,6 @@ async fn run_reader(
                         &mut t2_armed,
                         &mut testfr_sent,
                         &mut pending_selects,
-                        &mut last_sent,
                     ).await {
                         return Ok(());
                     }
@@ -708,7 +707,6 @@ async fn process_apdu(
     t2_armed: &mut Option<Instant>,
     testfr_sent: &mut Option<Instant>,
     pending_selects: &mut HashSet<(u32, u8)>,
-    last_sent: &mut BTreeMap<(u16, u32), Vec<u8>>,
 ) -> bool {
     match link::parse_apci(frame) {
         Ok(link::FrameType::U(kind)) => {
@@ -769,7 +767,7 @@ async fn process_apdu(
             } else {
                 *t2_armed = outcome.arm_at;
             }
-            dispatch_asdu(frame, conn, map, state, tx, pending_selects, last_sent).await
+            dispatch_asdu(frame, conn, map, state, tx, pending_selects).await
         }
         Err(_) => {
             // Desync inside an APDU body: stay silent and resync on the next START.
@@ -845,7 +843,6 @@ async fn dispatch_asdu(
     state: &Arc<SimulationState>,
     tx: &UnboundedSender<OutItem>,
     pending_selects: &mut HashSet<(u32, u8)>,
-    last_sent: &mut BTreeMap<(u16, u32), Vec<u8>>,
 ) -> bool {
     let peeled = match asdu::peel(frame) {
         Ok(peeled) => peeled,
@@ -914,18 +911,7 @@ async fn dispatch_asdu(
             .is_ok()
         }
         ti @ 45..=51 => {
-            deny_or_execute(
-                frame,
-                &peeled,
-                ti,
-                conn,
-                map,
-                state,
-                tx,
-                pending_selects,
-                last_sent,
-            )
-            .await
+            deny_or_execute(frame, &peeled, ti, conn, map, state, tx, pending_selects).await
         }
         _ => tx
             .send(OutItem::Echo {
@@ -948,7 +934,6 @@ async fn deny_or_execute(
     state: &Arc<SimulationState>,
     tx: &UnboundedSender<OutItem>,
     pending_selects: &mut HashSet<(u32, u8)>,
-    last_sent: &mut BTreeMap<(u16, u32), Vec<u8>>,
 ) -> bool {
     let deny = |cot: u8, tx: &UnboundedSender<OutItem>| {
         tx.send(OutItem::Echo {
@@ -1002,12 +987,6 @@ async fn deny_or_execute(
     if !deny(asdu::COT_ACTCON, tx) {
         return false;
     }
-    if let Some(value) = state.value(&point.device, &point.variable) {
-        last_sent.insert(
-            (point.ca, point.ioa),
-            project_element(point.ti, point.data_type, &value),
-        );
-    }
     if selected {
         return deny(asdu::COT_ACTTERM, tx);
     }
@@ -1015,9 +994,9 @@ async fn deny_or_execute(
 }
 
 /// Queue COT=3 frames for points whose projected element or quality moved
-/// since we last told the peer. A write executed locally (control path)
-/// records its own outcome in `last_sent`, so it does not also arrive as a
-/// spontaneous.
+/// since we last told the peer. A control-path write deliberately leaves
+/// `last_sent` untouched: the master needs the new value back as a
+/// spontaneous (v1 did the same; rs-iot's client uses it to refresh rtdata).
 ///
 /// Comparison happens on the **encoded element**, not on the model value: that
 /// is what the master can observe, and it is the only exact comparison for

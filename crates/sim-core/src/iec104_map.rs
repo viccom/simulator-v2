@@ -219,7 +219,8 @@ fn no_monitor_type(protocol: &str, data_type: DataType, pointer: &str) -> Error 
 
 fn validate_ti(ti: u8, data_type: DataType, pointer: &str) -> Result<()> {
     let valid = match ti {
-        1 | 3 => matches!(data_type, DataType::Bool),
+        1 => matches!(data_type, DataType::Bool),
+        3 => matches!(data_type, DataType::Bool | DataType::U16),
         5 | 9 | 11 | 13 => data_type.is_numeric(),
         7 => matches!(data_type, DataType::U32 | DataType::I32 | DataType::Bytes),
         _ => false,
@@ -331,6 +332,22 @@ devices:
         let map = model.iec104.values().next().expect("projection");
         assert_eq!(map.points[0].ti, 7, "bytes default to M_BO_NA_1");
         assert_eq!(map.points[0].ioa, 9);
+    }
+
+    #[test]
+    fn double_point_accepts_bool_and_raw_u16_dpi() {
+        assert!(
+            load_variable("bool", "{ ioa: 31, asdu_type: m_dp_na_1 }").is_ok(),
+            "bool is the natural DPI representation"
+        );
+        let model = load_variable("u16", "{ ioa: 32, asdu_type: m_dp_na_1 }")
+            .expect("u16 carries the raw DPI 0..3 used by v1/rs-iot");
+        let map = model.iec104.values().next().expect("projection");
+        assert_eq!(map.points[0].ti, 3);
+        assert!(
+            load_variable("f32", "{ ioa: 33, asdu_type: m_dp_na_1 }").is_err(),
+            "a float cannot be a double-point state"
+        );
     }
 
     #[test]

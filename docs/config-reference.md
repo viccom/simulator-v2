@@ -90,6 +90,8 @@ devices:
 - 支持 TI：`m_sp_na_1(1)`、`m_dp_na_1(3)`、`m_st_na_1(5)`、`m_bo_na_1(7)`、
   `m_me_na_1(9)`、`m_me_nb_1(11)`、`m_me_nc_1(13)`；缺省 bool→1，数值→13，
   `bytes`→7（小端零扩展到 32 位 BSI；超过 4 字节发 0 并置 QDS `IV`，不截断）。
+- `m_dp_na_1` 绑定接受 `bool`（0/1）或 `u16`（原始 DPI 0..3）；后者用于 v1/rs-iot
+  兼容，`u16` 值按低两位上线。
 - `string` / `timestamp` 在 104/101 上**加载期拒绝**：这两个协议没有字符串或独立时间值
   监视类型（`simulator check` 报错；时标只出现在 TI 30–40 的 CP56Time2a 里，本服务器未实现）。
 - 监视方向自动做 **SQ 打包**（D78）：同 `(CA, TI)` 且 IOA 连续的点合成一帧，`VSQ=0x80|N`，

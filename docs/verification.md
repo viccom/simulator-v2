@@ -1473,3 +1473,97 @@ v1 的 `SharedPoints` 措辞。三处已按实测行为改写，行为本身不�
 **诚实边界**：pty 不承载串口校验位（8E1 只证能开/能宣告/能往返）；RTU 的 3.5 字符间隔维持 D58 的
 定长探测；PmuSim 互操作仍 SKIP；`modbus_map.rs:195` 的 binding 级 bool 校验经单射性证明**不可达**，
 未为它写永不为真的断言；SSE `?interval_ms=` 周期参数 v2 无（已核对本环境无消费者，记为已声明缺口）。
+
+### 2026-12-16 / rs-iot 协议互通（D85）
+
+**范围**：simulator-v2 当前工作树（HEAD `fe8d2f9` + 本轮 D85 修复）；rs-iot 只读，
+本轮未改其源码。桥接 `/tmp/sim-v2-bridge.py` 仅用于测试，不入库。
+
+桥接做四件事：把 v1 单文件内嵌 `points:` 拆成 `migrate` 需要的两文件；在原 REST 端口
+提供 v1 `/api/points/{name}` 只读兼容视图；把 v1 的 bool `0/1` 源归一化为 `true/false`，
+并等 `sim_time_s > 0` 后再宣告就绪；FINS TCP-only 时补 `127.0.0.1:0` 的无害 UDP
+占位 `bind`（v2 通用校验仍要求顶层 `bind`，本缺口未在产品内修）。
+
+命令模板（在 `rs-iot/` 下执行）：
+
+    SIMULATOR_BIN=/tmp/sim-v2-bridge.py \
+    SIMULATOR_V2_BIN=/home/ncpe/iot-git/simulator-v2/target/debug/simulator \
+    RS_IOT_REQUIRE_TEST_FIXTURE=1 \
+    cargo test -j 2 --no-default-features --features "lua,proto-extra-all" \
+      --test <suite> -- --nocapture --test-threads=1
+
+**rs-iot 真 simulator e2e（实测输出摘要）**
+
+| suite | 结果 |
+|---|---|
+| `iec104_client_sim_e2e` | `9 passed; 0 failed`（six-type 监视、C_SC/C_DC/C_RC/C_SE_NA/NB/NC/C_BO、SBO、GI、COT=3、负确认、重连） |
+| `iec101_client_sim_e2e` | `9 passed; 0 failed`（GI golden、六类读写、SBO、时钟同步、负确认、重连、30s soak） |
+| `pmu_client_sim_e2e` | `6 passed; 0 failed`（CFG-1/2、DATA 全通道、25/100 fps、坏帧、重连、30s soak；PMU 只读） |
+| `melsec_client_sim_e2e` | `8 passed; 0 failed`（u16/i16/u32/i32/f32/bool 读写、3E/4E、未映射拒绝、重连） |
+| `fins_client_sim_e2e` | `10 passed; 0 failed`（UDP/TCP、六类型读写、word_order 两档、未映射 Null、stop） |
+| `dlms_client_sim_e2e` | `6 passed; 0 failed`（with-list、writable setpoint、只读拒绝、low auth、GBT、重关联） |
+
+合计 **48/48**，无 SKIP（`RS_IOT_REQUIRE_TEST_FIXTURE=1`）。
+
+**S7 插件级 harness（rs-iot `s7Client`，临时 crate）**
+
+临时 crate：`/tmp/rsiot-s7-v2.oGvhyC`（源码在 `/tmp`，未入库；rs-iot 源码未改）。
+测试使用 rs-iot `s7Client`（`tokio-s7`）对 v2 的 S7 面：
+
+- 读：`DB1.DBD0=12.5`、`DB1.DBW4=32000`、`M10.0=true` 全部进入 rtdata。
+- 写：`DB1.DBD8=42.5`、`DB1.DBD12=123456`、`DB1.DBX6.3=true`；v2 REST 与 rtdata
+  均回读到新值。
+- 只读点 `DB1.DBD0` 在写命令后仍为 `12.5`。
+- 首次实测暴露真实差异：`tokio-s7` 报
+  `Invalid CotpConnection frame length: expected 18, got 7`；把 v2 的 COTP CC 补成
+  18 字节后，日志变为 `connected ... 协商 PDU 480B`，用例通过。
+
+命令：
+
+    cd /tmp/rsiot-s7-v2.oGvhyC
+    CARGO_TARGET_DIR=/home/ncpe/iot-git/rs-iot/target \
+      cargo test -j 2 --test s7_v2 -- --nocapture --test-threads=1
+
+输出：`1 passed; 0 failed`。
+
+**v2 第三方客户端 e2e（rs-iot 这四个协议的现有测试是进程内 mock，不在真 simulator 上）**
+
+| 协议 | 测试 | 结果 |
+|---|---|---|
+| Modbus TCP/RTU | `modbus_e2e` 8 + `modbus_rtu_e2e` 3 | `11 passed; 0 failed` |
+| OPC UA | `opcua_e2e` 3 + `opcua_security_e2e` 8 | `11 passed; 0 failed` |
+| S7 | `s7_e2e` 1 + `s7_lifecycle` 7 + `s7_types` 6 | `14 passed; 0 failed` |
+| EIP | `eip_e2e` 1 + `eip_io` 2 + `eip_rebuild` 1 + `eip_types` 1 | `5 passed; 0 failed` |
+
+命令（在 `simulator-v2/` 下）：
+
+    cargo test -j 2 -p simulator --features full \
+      --test modbus_e2e --test modbus_rtu_e2e \
+      --test opcua_e2e --test opcua_security_e2e \
+      --test s7_e2e --test s7_lifecycle --test s7_types \
+      --test eip_e2e --test eip_io --test eip_rebuild --test eip_types
+
+合计 **41/41**。Modbus/OPC UA/EIP 使用与 rs-iot 相同的客户端库
+（`tokio-modbus` / `async-opcua` / `rust-ethernet-ip`），但不是 rs-iot 插件级；
+S7 的插件级证据见上一节。
+
+**门禁与 vendor 单测**
+
+    just gate                         # EXIT=0；fmt/clippy/test/schema-check
+    cargo test -j 2 --manifest-path <vendor-copy>/Cargo.toml
+                                      # 17 passed; 0 failed
+
+vendor 副本仅用于执行 `vendor/snap7-server` 自己的 17 条单测（该 crate 不在
+workspace 内，`just gate` 不会跑它的测试）。18 字节 CC 的断言在
+`handshake_completes_with_valid_client` 中。
+
+**已验证 / 未覆盖**
+
+- 已验证：上述 48 + 1 + 41 条命令与结果均来自本轮真实执行；`just gate` 与 vendor
+  单测均真实通过。
+- 未覆盖/不可达：FINS TCP-only 顶层 `bind` 缺口仍由桥接绕过；v1 内嵌 `points:`、
+  v1 `/api/points`、bool `0/1`、首 tick 由桥接兼容；S7 字符串/WSTRING/raw 不在 v2
+  映射面；IEC104/101 时标 TI 30–40、101 SQ、bool DPI 0/1 语义未覆盖；EIP
+  string/struct tag、OPC UA companion/History/Events/Methods/PubSub、DLMS
+  HDLC/P1/ACTION 不在 v2 范围；Modbus RTU 的 t3.5 与真实线路校验位受 pty 限制；
+  PMU 为只读协议，PmuSim 第三方主站本机不可达。

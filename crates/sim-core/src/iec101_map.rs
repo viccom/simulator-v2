@@ -202,7 +202,8 @@ fn no_monitor_type(protocol: &str, data_type: DataType, pointer: &str) -> Error 
 
 fn validate_ti(ti: u8, data_type: DataType, pointer: &str) -> Result<()> {
     let valid = match ti {
-        1 | 3 => matches!(data_type, DataType::Bool),
+        1 => matches!(data_type, DataType::Bool),
+        3 => matches!(data_type, DataType::Bool | DataType::U16),
         5 | 9 | 11 | 13 => data_type.is_numeric(),
         7 => matches!(data_type, DataType::U32 | DataType::I32 | DataType::Bytes),
         _ => false,
@@ -344,6 +345,18 @@ devices:
         assert!(map.points[0].writable);
         assert_eq!(map.get(1, 7).map(|p| p.variable.as_str()), Some("v"));
         assert!(map.get(2, 7).is_none(), "CA is part of the key");
+    }
+
+    #[test]
+    fn double_point_accepts_bool_and_raw_u16_dpi() {
+        let bool_map = plant("{}", "{ ioa: 31, asdu_type: m_dp_na_1 }", "bool");
+        assert_eq!(bool_map.iec101.values().next().unwrap().points[0].ti, 3);
+        let u16_map = plant("{}", "{ ioa: 32, asdu_type: m_dp_na_1 }", "u16");
+        assert_eq!(u16_map.iec101.values().next().unwrap().points[0].ti, 3);
+        assert!(
+            load("{}", "{ ioa: 33, asdu_type: m_dp_na_1 }", "f32").is_err(),
+            "a float cannot be a double-point state"
+        );
     }
 
     #[test]

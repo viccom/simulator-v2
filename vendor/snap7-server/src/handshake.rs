@@ -31,17 +31,18 @@ where
 {
     // Step 1: receive CR
     let cr = recv_tpkt_cotp(&mut transport).await?;
-    let src_ref = match cr {
-        CotpPdu::ConnectRequest { src_ref, .. } => src_ref,
+    let (src_ref, rack, slot) = match cr {
+        CotpPdu::ConnectRequest {
+            src_ref, rack, slot, ..
+        } => (src_ref, rack, slot),
         _ => return Err(Error::NegotiationFailed),
     };
 
-    // Step 2: send CC — dst_ref = client's src_ref, our src_ref = 0x0001
-    let cc = CotpPdu::ConnectConfirm {
-        dst_ref: src_ref,
-        src_ref: 0x0001,
-    };
-    send_tpkt_cotp(&mut transport, &cc).await?;
+    // Step 2: send CC — dst_ref = client's src_ref, our src_ref = 0x0001.
+    // The 7-byte minimal CC is accepted by snap7, but rs-iot's tokio-s7
+    // parser hard-codes an 18-byte COTP Connection frame for both CR and CC.
+    // Emit the standard parameterised CC so both clients can parse it.
+    send_cotp_cc(&mut transport, src_ref, rack, slot).await?;
 
     // Step 3: receive S7 NegotiateRequest in a COTP Data PDU
     let mut payload = recv_cotp_data(&mut transport).await?;
@@ -73,6 +74,48 @@ where
     send_cotp_data(&mut transport, s7_buf.freeze()).await?;
 
     Ok(negotiated)
+}
+
+/// Send an 18-byte COTP Connection Confirm.
+///
+/// `tokio-s7` (the rs-iot client) parses every non-Data COTP PDU as a fixed
+/// 18-byte `CotpConnection`; a minimal 7-byte CC therefore fails its parser
+/// even though snap7 accepts it. The parameter block below is the same shape
+/// as a real S7 PLC's CC (TPDU size + both TSAPs) and is ignored by clients
+/// that only need `dst_ref`/`src_ref`.
+async fn send_cotp_cc<T: AsyncWrite + Unpin>(
+    transport: &mut T,
+    dst_ref: u16,
+    rack: u8,
+    slot: u8,
+) -> Result<()> {
+    let dst_tsap = u16::from_be_bytes([0x01, ((rack & 0x07) << 5) | (slot & 0x1F)]);
+    let body = [
+        0x11u8,
+        0xD0,
+        (dst_ref >> 8) as u8,
+        dst_ref as u8,
+        0x00,
+        0x01,
+        0x00,
+        0xC0,
+        0x01,
+        0x0A,
+        0xC1,
+        0x02,
+        0x01,
+        0x00,
+        0xC2,
+        0x02,
+        (dst_tsap >> 8) as u8,
+        dst_tsap as u8,
+    ];
+    let total = (body.len() + 4) as u16;
+    let mut frame = Vec::with_capacity(body.len() + 4);
+    frame.extend_from_slice(&[0x03, 0x00, (total >> 8) as u8, total as u8]);
+    frame.extend_from_slice(&body);
+    transport.write_all(&frame).await?;
+    Ok(())
 }
 
 /// Read one TPKT frame from `transport` and decode the contained COTP PDU.
@@ -216,6 +259,9 @@ mod tests {
             let total = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
             let mut body = vec![0u8; total - 4];
             client_io.read_exact(&mut body).await.unwrap();
+            assert_eq!(body.len(), 18, "tokio-s7 requires an 18-byte COTP CC");
+            assert_eq!(body[0], 0x11);
+            assert_eq!(body[1], 0xD0);
             let mut b = Bytes::from(body);
             let cc = CotpPdu::decode(&mut b).unwrap();
             assert!(
