@@ -1816,3 +1816,18 @@ e2e **2 passed**、互通 **3 passed**、`cargo clippy --features full --all-tar
 - **串口出错后状态仍报 running**：`run()` 的 `Err(_) => break` 只退出 worker，`driver_state` 不变。
   与 `iec101` 面同形状（既有模式），非本轮引入。
 
+#### 插件级互通（2026-12-16，rs-iot `s7ppiClient` 落地时）：位写写回缺陷
+
+rs-iot 的 `tests/s7ppi_sim_e2e.rs` 让 `s7ppiClient` 经 socat PTY 对接本仓库 `s7ppi` 从站，
+读 `AI/AQ/V/SM/M/C/T/I` 全区并写回 RW 点位。第一次真跑时读到/写到 `SM0.0` 的写后回读失败：
+写 `false` 后立刻读回仍是 `true`。
+
+- **根因**：`session.rs` 的写分支只在**字节写**路径调 `store.writeback(...)`；位写只改影像
+  （`store.write_bit`），模型仍保留旧值，下一拍 `sync_once()` 又把模型旧值刷回影像。
+- **修复**：位写成功后按覆盖字节范围（`(address % 8 + count).div_ceil(8)`）调
+  `store.writeback(area, address / 8, span)`。
+- **回归**：单元 `bit_write_pushes_back_to_the_model`（写 `SM0.0=false` 后 `sync_once()==0`
+  且读回仍 `false`）；`s7ppi_sim_e2e` 写 `SM0.0=false` 后 rtdata 读回 `false`。
+- **复验**：`s7ppi` 单元 **44 passed**、`s7ppi_e2e` **2 passed**、`s7ppi_interop` **3 passed**；
+  `s7ppi_sim_e2e`（跨仓插件级）**1 passed**；`cargo clippy -p simulator --features s7-ppi --all-targets -- -D warnings` 干净。
+

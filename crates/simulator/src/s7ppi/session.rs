@@ -298,6 +298,14 @@ impl Session {
                         let address = spec.address + offset as u32;
                         all &= store.write_bit(area, address / 8, (address % 8) as u8, raw != 0);
                     }
+                    if all {
+                        // A bit write only changed the image; without pushing it
+                        // back into the model the next `sync_once` re-projects the
+                        // stale model value over it and the write silently reverts.
+                        let byte_start = spec.address / 8;
+                        let span = (spec.address % 8 + u32::from(spec.count)).div_ceil(8);
+                        store.writeback(area, byte_start, span as usize);
+                    }
                     all
                 } else {
                     let written = store.write_bytes(area, spec.byte_start(), payload);
@@ -473,6 +481,7 @@ device_types:
           source: { constant: { value: 1.5 } } }
       - { id: flag, type: bool, kind: status, access: R, owner: source, default: true,
           source: { constant: { value: true } } }
+      - { id: client_flag, type: bool, kind: control, access: RW, owner: client, default: true }
 devices:
   - { id: dev1, type: bench }
 "#,
@@ -894,5 +903,21 @@ devices:
         assert_eq!(data[1], pdu::T_BIT, "bit transport");
         assert_eq!(u16::from_be_bytes([data[2], data[3]]), 2, "two bits");
         assert_eq!(&data[4..6], &[1, 0]);
+    }
+
+    #[test]
+    fn bit_write_pushes_back_to_the_model() {
+        let mut session = Session::new(SLAVE);
+        let mut store =
+            store_with(&["{point: dev1.client_flag, area: sm, byte: 0, bit: 0, type: bool}"]);
+        let params = vec![5, 1, 0x12, 0x0A, 0x10, 0x01, 0, 1, 0, 0, 0x05, 0, 0, 0];
+        let data = vec![0x00, 0x03, 0x00, 0x01, 0x00];
+        let reply = exchange(&mut session, &mut store, &job(72, &params, &data));
+        assert_eq!(&reply[12..], &[FN_WRITE, 1, 0xFF]);
+        assert_eq!(store.read_bit(PpiArea::Sm, 0, 0), Some(false));
+        // Before the writeback fix, sync_once saw model=true and image=false and
+        // restored the bit to true; now the model already holds false.
+        assert_eq!(store.sync_once(), 0, "writeback 后同步不应回滚");
+        assert_eq!(store.read_bit(PpiArea::Sm, 0, 0), Some(false));
     }
 }
