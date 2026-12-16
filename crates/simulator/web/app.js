@@ -285,6 +285,7 @@ function driverRows(drivers) {
 }
 
 async function renderOverview() {
+  await Promise.all([ensureTypes(), ensureProtocols()]);
   const quality = { good: 0, uncertain: 0, bad: 0, problems: [] };
   for (const [device, variables] of Object.entries(state.values.devices || {})) {
     for (const [variable, value] of Object.entries(variables)) {
