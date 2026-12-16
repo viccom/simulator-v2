@@ -1968,3 +1968,32 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 现按能力表拒绝）。`simulator check` 对未编入协议的 disabled 驱动输出 warning，不影响退出码。
 
 **证据三态**：已验证（上述命令与输出）；未验证（推断）：无；不可达：无。
+
+
+### T7.3 — C4 持久化基线/ETag + C7 回滚可观测性（M7，2026-12-17）
+
+**交付**
+
+- `DriverManager` 新增 `persisted_plant`、启动时读取的精确磁盘字节指纹、per-process `boot_id`；
+  `current_etag()` 为 `<boot_id>:<model_version>`。`GET /api/v1/config/status` 返回 `etag`、
+  `boot_id`、`runtime_overlays`，并设置带引号的 `ETag` 响应头。
+- `PUT /api/v1/drivers/{id}` 成功后只把 driver 记入运行期 overlay，不更新持久化基线；
+  响应保留旧字段 `driver`（字符串），新增 `etag` 与 `status`（实际 bind/state/points）。
+- `POST /api/v1/config/reload` 读取并解析磁盘字节，成功后更新 `persisted_plant` 与指纹、
+  清空 overlay，返回 `{model_version, etag, warnings}`；overlay 丢弃时为
+  `runtime_overlay_discarded`。
+- `apply_model` 失败返回 `ApplyFailure`（`rollback: restored|failed`）；REST 映射为
+  HTTP 500 `{code:"apply_failed", rollback, error}`。回滚失败时沿用既有 `mark_failed` 路径。
+  `disk_changed()` 暴露外部编辑，供 T7.4 写前返回 409。
+
+**命令与真实输出**
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -j 2 -p simulator --test config_api` | **4 passed**：ETag 头/版本递增；占用端口导致 apply 失败返回 `apply_failed`+`restored` 且版本不变；reload 丢弃 overlay、刷新基线/指纹；两个 manager 的 boot_id 不同 |
+| `cargo test -j 2 -p simulator --test driver_manager --test iec104_flow` | **6 + 10 passed**（reload 返回结构变化后的既有行为） |
+| `cargo test -j 2 -p simulator --features "modbus,s7,rest" --test disabled_projection` | **3 passed** |
+| `just gate` | **EXIT=0**（fmt/clippy/workspace test/schema-check） |
+
+**证据三态**：已验证（上述命令）；未验证（推断）：回滚失败分支难以在单测中稳定制造，
+代码路径已实现但未做故障注入；不可达：无。

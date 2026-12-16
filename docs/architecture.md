@@ -512,7 +512,10 @@ bindings:
 - `GET /api/v1/values/stream`（SSE）：帧周期**固定 200 ms**（`rest.rs:317`），无客户端可调周期参数。
   v1 有 `?interval_ms=`（clamp 200..=10000、缺省 1000）；v2 不做，因为本环境无消费者且 v2 有意不做
   内嵌 dashboard（D62）——已登记为产品面缺口，见 coverage-matrix §14。
-- `POST /api/v1/config/reload`；`GET /api/v1/config/status`。
+- `POST /api/v1/config/reload`：读取外部 YAML，成功后更新持久化基线/磁盘指纹并返回
+  `{model_version, etag, warnings}`；运行期 `PUT /drivers/{id}` overlay 会在此被丢弃并列入
+  `runtime_overlay_discarded`。`GET /api/v1/config/status` 输出 `model_version`、`boot_id`、
+  `etag`、driver 状态与运行期 overlay，并设置带引号的 `ETag` 响应头。
 - `GET /api/v1/events/stream`（SSE：driver started/stopped/failed、config applied/rejected）。
 
 按设备寻址（T6.2 / D81）：
@@ -528,7 +531,8 @@ bindings:
 实例生命周期（T6.2 / D81）：
 
 - `GET /api/v1/drivers`：实例清单，与 `GET /api/v1/config/status` 同源同形状。
-- `PUT /api/v1/drivers/{id}`：返回 `live` 或 `restart-required`（D50）。
+- `PUT /api/v1/drivers/{id}`：运行期 overlay，返回 `live` 或 `restart-required`（D50）、
+  `etag` 与 `status`（实际 bind/state/points）；不写 YAML、不更新 `persisted_plant`。
 - `POST /api/v1/drivers/{id}/start|stop|reload`：单实例生命周期，**不复用**
   `apply_driver_cfg`（那会整套 stop + 整套重绑，D50/D65）。`stop` 就地停且不动邻居；
   `start` 与 `reload` 都走 D48 `rebuild`——因为各驱动对「stop 后再 start」的能力并不一致
@@ -565,9 +569,13 @@ feature 下内嵌零构建控制台，`enable_web: false` 时页面 404 而 API 
 ### 7.4 配置加载
 
 1. YAML 解析。
-2. JSON Schema 校验。
-3. 语义校验：ID、引用、owner/access、bindings 合并、同协议面驱动不重叠、Modbus block/地址、脚本存在、驱动设备集合。
-4. 构建模型与投影；失败则拒绝启动/重载，保留旧模型。
+2. schema 等价约束校验（计数、范围、枚举、路径根 containment）。
+3. 语义校验：ID、引用、owner/access、bindings 合并、同协议面驱动不重叠、Modbus block/地址、
+   脚本存在；未使用类型与 disabled 设备同样校验，全部 source 纯编译。
+4. Lua dry-run（含未使用类型的默认脚本）。
+5. 驱动纯校验：enabled/disabled 全量 options/transport/bind/mapping；不创建 listener；
+   未编入协议面的 disabled 驱动只给 warning。
+6. 构建模型与投影；失败则拒绝启动/重载，保留旧模型。
 
 ## 8. 配置与 schema
 

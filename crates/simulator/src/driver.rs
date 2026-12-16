@@ -5,7 +5,8 @@ use sim_core::model::Model;
 
 use crate::simulation::SimulationState;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DriverState {
     Stopped,
     Running,
@@ -22,7 +23,7 @@ impl fmt::Display for DriverState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct DriverStatus {
     pub id: String,
     pub protocol: &'static str,

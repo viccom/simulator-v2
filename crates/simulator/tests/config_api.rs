@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -85,7 +85,7 @@ impl Drop for Harness {
     }
 }
 
-fn http(addr: &str, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+fn http_full(addr: &str, method: &str, path: &str, body: Option<&str>) -> (u16, String, String) {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(4)))
@@ -104,10 +104,15 @@ fn http(addr: &str, method: &str, path: &str, body: Option<&str>) -> (u16, Strin
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|status| status.parse().ok())
         .unwrap_or(0);
-    let body = response
+    let (head, body) = response
         .split_once("\r\n\r\n")
-        .map(|(_, body)| body.to_string())
+        .map(|(head, body)| (head.to_string(), body.to_string()))
         .unwrap_or_default();
+    (status, head, body)
+}
+
+fn http(addr: &str, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+    let (status, _, body) = http_full(addr, method, path, body);
     (status, body)
 }
 
@@ -124,6 +129,20 @@ async fn config_api_applies_driver_and_reloads_transactionally() {
     let status_json = json(&body);
     assert_eq!(status_json["model_version"], 1);
     assert_eq!(status_json["drivers"][0]["state"], "running");
+    let etag = status_json["etag"].as_str().expect("etag");
+    assert!(etag.ends_with(":1"), "{etag}");
+    assert_eq!(
+        status_json["boot_id"].as_str().unwrap(),
+        etag.split_once(':').unwrap().0
+    );
+
+    let (status, head, body) = http_full(&h.addr, "GET", "/api/v1/config/status", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        head.lines()
+            .any(|line| line.eq_ignore_ascii_case(&format!("ETag: \"{etag}\""))),
+        "config status must carry the same quoted ETag: {head}"
+    );
 
     let (status, body) = http(&h.addr, "GET", "/api/v1/features", None);
     assert_eq!(status, 200);
@@ -145,6 +164,11 @@ async fn config_api_applies_driver_and_reloads_transactionally() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(json(&body)["apply"], "live");
     assert_eq!(json(&body)["model_version"], 2);
+    assert_eq!(
+        json(&body)["etag"],
+        format!("{}:2", etag.split_once(':').unwrap().0)
+    );
+    assert_eq!(json(&body)["status"]["state"], "running");
 
     let mut events = TcpStream::connect(&h.addr).unwrap();
     events
@@ -205,4 +229,106 @@ async fn config_api_applies_driver_and_reloads_transactionally() {
     assert_eq!(drivers[0]["state"], "running", "{body}");
     assert_eq!(drivers[0]["model_version"], 3, "{body}");
     assert!(drivers[0]["last_error"].is_null(), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn apply_failure_reports_rollback_and_keeps_the_model_version() {
+    let h = Harness::new("apply-failure").await;
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied_addr = occupied.local_addr().unwrap();
+    let before_etag = {
+        let manager = h.manager.lock().unwrap_or_else(|error| error.into_inner());
+        assert_eq!(manager.model_version(), 1);
+        manager.current_etag()
+    };
+    let mut driver = {
+        let manager = h.manager.lock().unwrap_or_else(|error| error.into_inner());
+        manager.model().drivers["mb1"].clone()
+    };
+    driver.bind = Some(occupied_addr.to_string());
+    let body = serde_json::to_string(&driver).unwrap();
+    let (status, body) = http(&h.addr, "PUT", "/api/v1/drivers/mb1", Some(&body));
+    assert_eq!(status, 500, "{body}");
+    let failed = json(&body);
+    assert_eq!(failed["code"], "apply_failed");
+    assert_eq!(failed["rollback"], "restored");
+
+    let manager = h.manager.lock().unwrap_or_else(|error| error.into_inner());
+    assert_eq!(
+        manager.model_version(),
+        1,
+        "a failed apply must not bump the version"
+    );
+    assert_eq!(manager.current_etag(), before_etag);
+    assert!(manager.is_ready(), "the rollback must restore a ready face");
+    let status = manager.config_status();
+    assert_eq!(status["drivers"][0]["state"], "running");
+    assert!(status["drivers"][0]["bind"].as_str().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_discards_runtime_overlays_and_refreshes_persisted_baseline() {
+    let h = Harness::new("reload-overlay").await;
+    let mut driver = {
+        let manager = h.manager.lock().unwrap_or_else(|error| error.into_inner());
+        manager.model().drivers["mb1"].clone()
+    };
+    driver.description = Some("runtime overlay".to_string());
+    let body = serde_json::to_string(&driver).unwrap();
+    let (status, body) = http(&h.addr, "PUT", "/api/v1/drivers/mb1", Some(&body));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["model_version"], 2);
+    {
+        let manager = h.manager.lock().unwrap_or_else(|error| error.into_inner());
+        assert_eq!(manager.persisted_plant().drivers["mb1"].description, None);
+        assert_eq!(manager.runtime_overlays(), vec!["mb1".to_string()]);
+        assert!(!manager.disk_changed());
+    }
+
+    let text = fs::read_to_string(&h.path).unwrap();
+    fs::write(&h.path, text.replace("tick_ms: 10", "tick_ms: 20")).unwrap();
+    {
+        let manager = h.manager.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(manager.disk_changed(), "an external edit must be visible");
+    }
+
+    let (status, body) = http(&h.addr, "POST", "/api/v1/config/reload", None);
+    assert_eq!(status, 200, "{body}");
+    let reload = json(&body);
+    assert_eq!(reload["model_version"], 3);
+    assert!(reload["etag"].as_str().unwrap().ends_with(":3"));
+    assert!(reload["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning["code"] == "runtime_overlay_discarded"));
+
+    let manager = h.manager.lock().unwrap_or_else(|error| error.into_inner());
+    assert_eq!(manager.persisted_plant().simulation.tick_ms, 20);
+    assert_eq!(manager.persisted_plant().drivers["mb1"].description, None);
+    assert!(manager.runtime_overlays().is_empty());
+    assert!(!manager.disk_changed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_process_generation_gets_a_different_boot_id() {
+    let first = Harness::new("boot-a").await;
+    let second = Harness::new("boot-b").await;
+    let first_id = {
+        let manager = first
+            .manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        manager.boot_id().to_string()
+    };
+    let second_id = {
+        let manager = second
+            .manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        manager.boot_id().to_string()
+    };
+    assert_ne!(first_id, second_id);
+    assert!(!first_id.is_empty());
+    assert!(!second_id.is_empty());
 }

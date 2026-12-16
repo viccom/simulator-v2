@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{MatchedPath, Path, Request, State};
+use axum::http::header;
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -100,33 +101,59 @@ struct AppState {
     http: Arc<Mutex<HttpCounters>>,
 }
 
-struct ApiError(StatusCode, String);
+struct ApiError {
+    status: StatusCode,
+    body: serde_json::Value,
+}
 
 impl ApiError {
+    fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self {
+            status,
+            body: json!({ "error": message, "code": code }),
+        }
+    }
+
     fn bad_request(message: impl Into<String>) -> Self {
-        Self(StatusCode::BAD_REQUEST, message.into())
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
     }
 
     fn not_found(message: impl Into<String>) -> Self {
-        Self(StatusCode::NOT_FOUND, message.into())
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
     }
 
     fn forbidden(message: impl Into<String>) -> Self {
-        Self(StatusCode::FORBIDDEN, message.into())
+        Self::new(StatusCode::FORBIDDEN, "forbidden", message)
     }
 
     fn conflict(message: impl Into<String>) -> Self {
-        Self(StatusCode::CONFLICT, message.into())
+        Self::new(StatusCode::CONFLICT, "conflict", message)
     }
 
     fn unavailable(message: impl Into<String>) -> Self {
-        Self(StatusCode::SERVICE_UNAVAILABLE, message.into())
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service_unavailable",
+            message,
+        )
+    }
+
+    fn apply_failed(message: String, rollback: crate::manager::RollbackState) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            body: json!({
+                "error": message,
+                "code": "apply_failed",
+                "rollback": rollback,
+            }),
+        }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({ "error": self.1 }))).into_response()
+        (self.status, Json(self.body)).into_response()
     }
 }
 
@@ -289,11 +316,13 @@ async fn put_driver(
     let mut manager = lock_manager(&state);
     let mode = manager
         .apply_driver_cfg(&driver_id, cfg)
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        .map_err(map_config_error)?;
     Ok(Json(json!({
         "driver": driver_id,
+        "status": manager.driver(&driver_id),
         "apply": mode.as_str(),
         "model_version": manager.model_version(),
+        "etag": manager.current_etag(),
     })))
 }
 
@@ -301,14 +330,24 @@ async fn reload_config(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mut manager = lock_manager(&state);
-    let version = manager
-        .reload_config()
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    Ok(Json(json!({ "model_version": version })))
+    let report = manager.reload_config().map_err(map_config_error)?;
+    Ok(Json(json!(report)))
 }
 
-async fn config_status(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    Json(lock_manager(&state).config_status())
+async fn config_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let manager = lock_manager(&state);
+    let etag = manager.current_etag();
+    (
+        [(header::ETAG, format!("\"{etag}\""))],
+        Json(manager.config_status()),
+    )
+}
+
+fn map_config_error(error: anyhow::Error) -> ApiError {
+    if let Some(failure) = error.downcast_ref::<crate::manager::ApplyFailure>() {
+        return ApiError::apply_failed(failure.message.clone(), failure.rollback);
+    }
+    ApiError::bad_request(error.to_string())
 }
 
 async fn values_stream(

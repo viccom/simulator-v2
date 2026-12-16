@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use sim_core::config::PlantFile;
 #[cfg(any(feature = "modbus", feature = "opcua", feature = "iec104"))]
 use sim_core::config::Protocol;
 use sim_core::model::Model;
@@ -16,6 +18,30 @@ use crate::registry::Registry;
 use crate::simulation::{SimulationHandle, SimulationState};
 
 type DriverSet = (BTreeMap<String, Box<dyn ProtocolDriver>>, Registry);
+
+/// What happened to the previous runtime set after a candidate failed to start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RollbackState {
+    Restored,
+    Failed,
+}
+
+/// Structured apply failure so REST can return `code: "apply_failed"` and the
+/// actual rollback outcome instead of flattening both into a string (D91/C7).
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct ApplyFailure {
+    pub message: String,
+    pub rollback: RollbackState,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ConfigReloadReport {
+    pub model_version: u64,
+    pub etag: String,
+    pub warnings: Vec<serde_json::Value>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyMode {
@@ -98,6 +124,15 @@ impl EventHub {
 
 pub struct DriverManager {
     model: Arc<Model>,
+    /// Last successfully loaded/saved plant. Runtime `PUT /drivers/{id}` edits
+    /// are overlays and never touch this baseline (D89/C4).
+    persisted_plant: PlantFile,
+    /// Exact bytes last read from / written to `source_path`.
+    disk_fingerprint: Vec<u8>,
+    /// Opaque per-process generation; keeps ETags from matching after a
+    /// restart that resets `model_version` to 1.
+    boot_id: String,
+    runtime_overlays: std::collections::BTreeSet<String>,
     simulation: SimulationHandle,
     drivers: BTreeMap<String, Box<dyn ProtocolDriver>>,
     registry: Registry,
@@ -107,6 +142,9 @@ pub struct DriverManager {
 
 impl DriverManager {
     pub fn start(model: Arc<Model>) -> anyhow::Result<Self> {
+        let disk_fingerprint = std::fs::read(&model.source_path).unwrap_or_default();
+        let persisted_plant = model.file.clone();
+        let boot_id = fresh_boot_id();
         let simulation = SimulationHandle::new(model.clone())?;
         let events = EventHub::new();
         let (drivers, registry) = match start_driver_set(&model, simulation.state(), &events) {
@@ -120,6 +158,10 @@ impl DriverManager {
         simulation.state().set_ready(true);
         let manager = Self {
             model,
+            persisted_plant,
+            disk_fingerprint,
+            boot_id,
+            runtime_overlays: std::collections::BTreeSet::new(),
             simulation,
             drivers,
             registry,
@@ -144,6 +186,38 @@ impl DriverManager {
 
     pub fn model_version(&self) -> u64 {
         self.model.model_version
+    }
+
+    pub fn boot_id(&self) -> &str {
+        &self.boot_id
+    }
+
+    /// Opaque `<boot_id>:<model_version>` value. JSON responses carry it
+    /// without quotes; the HTTP `ETag` header adds quotes around the same text.
+    pub fn current_etag(&self) -> String {
+        format!("{}:{}", self.boot_id, self.model.model_version)
+    }
+
+    pub fn persisted_plant(&self) -> &PlantFile {
+        &self.persisted_plant
+    }
+
+    /// Exact bytes last read from or written to the plant file.
+    pub fn disk_fingerprint(&self) -> &[u8] {
+        &self.disk_fingerprint
+    }
+
+    /// Whether the file changed behind our back since the last successful
+    /// load/save. The config service turns this into 409
+    /// `external_change_detected` before writing.
+    pub fn disk_changed(&self) -> bool {
+        std::fs::read(&self.model.source_path)
+            .map(|bytes| bytes != self.disk_fingerprint)
+            .unwrap_or(true)
+    }
+
+    pub fn runtime_overlays(&self) -> Vec<String> {
+        self.runtime_overlays.iter().cloned().collect()
     }
 
     pub fn write(
@@ -180,23 +254,50 @@ impl DriverManager {
         self.events.clone()
     }
 
-    pub fn reload_config(&mut self) -> anyhow::Result<u64> {
+    pub fn reload_config(&mut self) -> anyhow::Result<ConfigReloadReport> {
         let path = self.model.source_path.clone();
-        let mut candidate = match Model::load(&path) {
+        let overlays = self.runtime_overlays();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(self.reject(None, error.into())),
+        };
+        let file: PlantFile = match serde_yaml::from_slice(&bytes) {
+            Ok(file) => file,
+            Err(error) => return Err(self.reject(None, error.into())),
+        };
+        let mut candidate = match Model::from_file(file, &path) {
             Ok(candidate) => candidate,
             Err(error) => return Err(self.reject(None, error.into())),
         };
         candidate.model_version = self.model.model_version.saturating_add(1);
+        let candidate_file = candidate.file.clone();
         if let Err(error) = self.apply_model(Arc::new(candidate)) {
             return Err(self.reject(None, error));
         }
+        self.persisted_plant = candidate_file;
+        self.disk_fingerprint = bytes;
+        self.runtime_overlays.clear();
         self.events.publish(RuntimeEvent {
             event: "config_applied".to_string(),
             model_version: self.model.model_version,
             driver: None,
             message: Some("configuration reloaded".to_string()),
         });
-        Ok(self.model.model_version)
+        let warnings = overlays
+            .into_iter()
+            .map(|driver| {
+                serde_json::json!({
+                    "code": "runtime_overlay_discarded",
+                    "message": format!("runtime overlay for driver {driver:?} was discarded by reload"),
+                    "driver_ids": [driver],
+                })
+            })
+            .collect();
+        Ok(ConfigReloadReport {
+            model_version: self.model.model_version,
+            etag: self.current_etag(),
+            warnings,
+        })
     }
 
     pub fn apply_driver_cfg(
@@ -225,6 +326,7 @@ impl DriverManager {
         if let Err(error) = self.apply_model(Arc::new(candidate)) {
             return Err(self.reject(Some(driver_id.to_string()), error));
         }
+        self.runtime_overlays.insert(driver_id.to_string());
         self.apply_modes.insert(driver_id.to_string(), mode);
         self.events.publish(RuntimeEvent {
             event: "config_applied".to_string(),
@@ -373,7 +475,10 @@ impl DriverManager {
             .collect::<Vec<_>>();
         serde_json::json!({
             "model_version": self.model.model_version,
+            "boot_id": self.boot_id,
+            "etag": self.current_etag(),
             "ready": self.is_ready(),
+            "runtime_overlays": self.runtime_overlays,
             "drivers": drivers,
         })
     }
@@ -452,10 +557,18 @@ impl DriverManager {
                         for driver_id in self.registry.enabled_driver_ids() {
                             self.registry.mark_failed(&driver_id, detail.to_string());
                         }
-                        return Err(detail);
+                        return Err(ApplyFailure {
+                            message: detail.to_string(),
+                            rollback: RollbackState::Failed,
+                        }
+                        .into());
                     }
                 }
-                Err(error)
+                Err(ApplyFailure {
+                    message: error.to_string(),
+                    rollback: RollbackState::Restored,
+                }
+                .into())
             }
         }
     }
@@ -475,6 +588,14 @@ impl DriverManager {
             });
         }
     }
+}
+
+fn fresh_boot_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("{:x}{:x}", nanos, std::process::id())
 }
 
 impl Drop for DriverManager {

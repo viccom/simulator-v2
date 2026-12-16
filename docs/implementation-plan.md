@@ -1146,10 +1146,10 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 | C1 | 设备 `enabled` 运行期语义：disabled 不执行 source/Lua（无 `on_init`/`on_tick`）、不进 snapshot/投影，写返回 `DeviceDisabled` | `sim-core/runtime.rs`、`sim-core/scheduler.rs`、`sim-lua/runtime.rs`、`simulator/simulation.rs` | 完成（T7.1） |
 | C2 | 纯配置校验流水线：schema 等价约束、未使用类型与 disabled 设备、`CompiledSource::compile`、Lua dry-run、结构化 pointer；`check` 与 `/config/validate` 同源 | `sim-core/{validate.rs,model.rs,source.rs}`、`simulator/main.rs` | 完成（T7.2） |
 | C3 | 驱动 `validate_config` 与 `bind`/`start` 分离：校验不开 socket/串口；严格枚举；能力表元数据同源 | `simulator/{driver.rs,manager.rs,driver_modbus.rs,driver_opcua.rs,iec104/*,**/server.rs}` | 完成（T7.2；能力表在 `simulator/capability.rs`） |
-| C4 | `persisted_plant` 持久化基线 + 文件指纹 + `boot_id:model_version` ETag；`PUT /drivers/{id}` 只做运行期 overlay | `simulator/{manager.rs,rest.rs}` + 新增 `config_service.rs`/`plant_store.rs` | 待做 |
+| C4 | `persisted_plant` 持久化基线 + 文件指纹 + `boot_id:model_version` ETag；`PUT /drivers/{id}` 只做运行期 overlay | `simulator/{manager.rs,rest.rs}` + 新增 `config_service.rs`/`plant_store.rs` | 完成（T7.3；ConfigService 在 T7.4 接线） |
 | C5 | 统一选择范围与映射投影：所有协议只投影 enabled 且被选中的设备；越界/悬空 mapping 拒绝；disabled 映射惰性 | `sim-core/validate.rs`、各协议 server/map | 完成（T7.1） |
 | C6 | 路径根安全 + 脚本文件事务：`scripts_root`/`types_root` 相对且规范 containment，拒绝 symlink 逃逸；`copy_script` 与 plant 同事务 | `sim-core/{validate.rs,model.rs}`、`sim-lua/loader.rs`、`simulator/main.rs` | 完成（T7.2 路径安全 + `script_txn`；REST `copy_script` 接线随 T7.4） |
-| C7 | 回滚可观测性：`apply_failed` + `rollback: restored\|failed`，回滚失败标 `Failed`，暴露动态端口变化 | `simulator/manager.rs`、`rest.rs`、`registry.rs` | 待做 |
+| C7 | 回滚可观测性：`apply_failed` + `rollback: restored\|failed`，回滚失败标 `Failed`，暴露动态端口变化 | `simulator/manager.rs`、`rest.rs`、`registry.rs` | 完成（T7.3） |
 
 ### 12.2 分期任务
 
@@ -1158,7 +1158,7 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 | T7.0 | 评审设计稿；D89–D94 入 `decisions.md`；同步 `architecture.md` §7.3、`config-reference.md`、`schema` 描述、`coverage-matrix.md` Web 行 | — | **完成（2026-12-16）** |
 | T7.1 | 实施 C1 + C5 | T7.0 | **完成（2026-12-17）** |
 | T7.2 | 实施 C2 + C3 + C6 | T7.0 | **完成（2026-12-17）** |
-| T7.3 | 实施 C4 + C7 | T7.0 | 待做 |
+| T7.3 | 实施 C4 + C7 | T7.0 | **完成（2026-12-17）** |
 | T7.4 | 实施 C8：`/config/*` REST CRUD + `/config/protocols` + `/config/scripts` + 静态路由 + 契约 e2e | T7.1–T7.3 | 待做 |
 | T7.5 | 内嵌前端骨架与只读视图（总览/设备/类型/驱动/实时/事件 + SSE + 写值） | T7.4 | 待做 |
 | T7.6 | 前端编辑流（表单/映射编辑器/422 定位/409 冲突/秘密 `***`/rollback 展示） | T7.5 | 待做 |
