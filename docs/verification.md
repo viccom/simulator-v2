@@ -2020,7 +2020,7 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 
 | 命令 | 结果 |
 |---|---|
-| `cargo test -j 2 -p simulator --test config_crud_e2e` | **11 passed**（If-Match 428/409、类型/变量/设备/驱动 CRUD、copy_script、引用保护、secrets、external edit、web enable、unsupported_feature、invalid_script；新增 JSON 契约夹具与类型整体替换/设备删除的悬空组 409） |
+| `cargo test -j 2 -p simulator --test config_crud_e2e` | **15 passed**（If-Match 428/409、类型/变量/设备/驱动的 GET/POST/PUT/PATCH/DELETE、`/config/validate` 纯校验、copy_script、引用保护、secrets、external edit、web enable、unsupported_feature、invalid_script；JSON 契约夹具与类型整体替换/设备删除的悬空组 409） |
 | `cargo test -j 2 -p simulator --test web_e2e` | **1 passed**（内嵌 HTML/JS/CSS、CSP、无外链，JS 含 If-Match/EventSource） |
 | `node --check crates/simulator/web/app.js` | 通过（`js-ok`） |
 | `cargo test -j 2 -p simulator --test config_api` | **4 passed**（T7.3 回归） |
@@ -2040,6 +2040,9 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 - 错误 `details[]` 补上文档承诺的 `message`；`effective_variables` 补齐 `VariableCfg` 的 `enum` 与
   `bindings`；`filter.groups` 悬空在变量更新/删除、类型整体替换、设备删除四条路径统一返回
   409 `reference_conflict` 并带 driver pointer。
+- 方法级覆盖补齐：`POST /config/validate`（有效 200、`precision:200` 422、无版本/磁盘副作用）、
+  `PUT /config/devices/{id}`（保存成功、id/type 不可变、拒绝 copy_script）、
+  `PUT /config/drivers/{id}`（保存成功 + resolved）、`PUT /config/device-types/{type}`（保存成功 + 实例重校验）。
 
 **证据三态**：已验证（上述命令与真实输出；真实 Chromium 交互 12/12，截图已人工查看）；
 未验证：无；不可达：无。

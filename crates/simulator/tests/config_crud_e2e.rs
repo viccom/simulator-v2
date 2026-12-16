@@ -900,3 +900,162 @@ async fn json_contract_fixture_matches_live_api() {
         "POST without If-Match",
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn validate_is_pure_and_rejects_bad_candidates() {
+    let h = Harness::new("validate", "").await;
+    let plant = h.get("/api/v1/config/plant").json();
+    let version = plant["model_version"].clone();
+    let etag = plant["etag"].as_str().unwrap().to_string();
+
+    let mut bad = plant["plant"].clone();
+    bad["device_types"]["bench"]["variables"][0]["precision"] = json!(200);
+    let rejected = h.request("POST", "/api/v1/config/validate", Some(&bad), None);
+    assert_eq!(rejected.status, 422, "{}", rejected.body);
+    let body = rejected.json();
+    assert_eq!(body["code"], "validation_error");
+    assert!(body["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|detail| detail["pointer"].as_str().unwrap().ends_with("/precision")));
+
+    let mut good = plant["plant"].clone();
+    good["device_types"]["bench"]["description"] = json!("validated only");
+    let accepted = h.request("POST", "/api/v1/config/validate", Some(&good), None);
+    assert_eq!(accepted.status, 200, "{}", accepted.body);
+    let body = accepted.json();
+    assert_eq!(body["valid"], true);
+    assert!(body["warnings"].as_array().unwrap().is_empty());
+
+    // Neither branch may touch the persisted plant or the model version.
+    let after = h.get("/api/v1/config/plant").json();
+    assert_eq!(after["model_version"], version);
+    assert_eq!(after["etag"], etag);
+    assert!(after["plant"]["device_types"]["bench"]["description"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_put_replaces_mutable_fields_and_guards_identity() {
+    let h = Harness::new("device-put", "").await;
+    let detail = h.get("/api/v1/config/devices/dev1").json();
+    let mut device = detail["device"].clone();
+    device.as_object_mut().unwrap().remove("variable_count");
+    device["name"] = json!("Renamed bench");
+
+    let put = h.request(
+        "PUT",
+        "/api/v1/config/devices/dev1",
+        Some(&device),
+        Some(&h.etag),
+    );
+    assert_eq!(put.status, 200, "{}", put.body);
+    let body = put.json();
+    assert_eq!(body["device"]["name"], "Renamed bench");
+    assert_eq!(body["device"]["type"], "bench");
+    let etag = body["etag"].as_str().unwrap().to_string();
+    let reread = h.get("/api/v1/config/devices/dev1").json();
+    assert_eq!(reread["device"]["name"], "Renamed bench");
+
+    let mut wrong_id = device.clone();
+    wrong_id["id"] = json!("dev2");
+    let reply = h.request(
+        "PUT",
+        "/api/v1/config/devices/dev1",
+        Some(&wrong_id),
+        Some(&etag),
+    );
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert_eq!(reply.json()["details"][0]["pointer"], "/id");
+
+    let mut wrong_type = device.clone();
+    wrong_type["type"] = json!("other");
+    let reply = h.request(
+        "PUT",
+        "/api/v1/config/devices/dev1",
+        Some(&wrong_type),
+        Some(&etag),
+    );
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert_eq!(reply.json()["details"][0]["pointer"], "/type");
+
+    let mut with_copy = device.clone();
+    with_copy["copy_script"] = json!(true);
+    let reply = h.request(
+        "PUT",
+        "/api/v1/config/devices/dev1",
+        Some(&with_copy),
+        Some(&etag),
+    );
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert_eq!(reply.json()["code"], "validation_error");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn driver_put_replaces_configuration_and_reports_resolution() {
+    let h = Harness::new("driver-put", "").await;
+    let detail = h.get("/api/v1/config/drivers/mb1").json();
+    let mut driver = detail["driver"].clone();
+    driver["description"] = json!("updated by PUT");
+
+    let put = h.request(
+        "PUT",
+        "/api/v1/config/drivers/mb1",
+        Some(&driver),
+        Some(&h.etag),
+    );
+    assert_eq!(put.status, 200, "{}", put.body);
+    let body = put.json();
+    assert_eq!(body["driver"]["description"], "updated by PUT");
+    assert_eq!(body["resolved"]["transport"], "tcp");
+    assert_eq!(body["resolved"]["compiled"], true);
+    assert!(body["resolved"]["selected_devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|device| device == "dev1"));
+    let etag = body["etag"].as_str().unwrap().to_string();
+
+    let mut wrong_id = driver.clone();
+    wrong_id["id"] = json!("other");
+    let reply = h.request(
+        "PUT",
+        "/api/v1/config/drivers/mb1",
+        Some(&wrong_id),
+        Some(&etag),
+    );
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert_eq!(reply.json()["details"][0]["pointer"], "/id");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_type_put_replaces_a_type_and_revalidates_instances() {
+    let h = Harness::new("type-put", "").await;
+    let detail = h.get("/api/v1/config/device-types/bench").json();
+    let mut device_type = detail["device_type"].clone();
+    device_type["description"] = json!("bench type v2");
+
+    let put = h.request(
+        "PUT",
+        "/api/v1/config/device-types/bench",
+        Some(&device_type),
+        Some(&h.etag),
+    );
+    assert_eq!(put.status, 200, "{}", put.body);
+    let body = put.json();
+    assert_eq!(body["device_type"]["description"], "bench type v2");
+    let etag = body["etag"].as_str().unwrap().to_string();
+    let reread = h.get("/api/v1/config/device-types/bench").json();
+    assert_eq!(reread["device_type"]["description"], "bench type v2");
+
+    let mut wrong_id = device_type.clone();
+    wrong_id["id"] = json!("other");
+    let reply = h.request(
+        "PUT",
+        "/api/v1/config/device-types/bench",
+        Some(&wrong_id),
+        Some(&etag),
+    );
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert_eq!(reply.json()["details"][0]["pointer"], "/id");
+}
