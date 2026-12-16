@@ -357,6 +357,15 @@ v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存
 - **quality 显式建模**（Good/Uncertain/Bad + QDS 投影 + 双时标），并在无质量字段的协议面上
   按 episode 一次性告警（D63，`quality_projection.rs`）。v1 无 quality 概念。
 
+### 15.1b 协议面：S7-200 PPI（v1 没有）
+
+- `protocol: s7ppi`（`s7-ppi` feature）：PPI over RS-485 从站。v1 的 S7 面与 v2 的 `s7` 面
+  都只实现 S7comm/TCP 的 `Db/Mk/Pe/Pa` 四区，**`ai`/`aq`/`sm`/`v`/`c`/`t` 两个版本都没有**，
+  因此这一面没有 v1 对照物，不属于「v1 基线缺失」。
+- 它的价值是给 rs-iot 的 S7-200 模拟量调研一个可对测的对端，并已用 **python-snap7** 与
+  **rs-snap7** 两套第三方客户端互认（`docs/verification.md` T3.1c）。
+- 收窄（有意，见 D86）：不做多主令牌环、不做 PPI over TCP、SD3 只解码不应答、单 item/PDU。
+
 ### 15.2 运行期形态
 
 - **feature 编译期裁剪**：`--no-default-features --features rest` 的 minimal 档不含 Lua/协议栈，

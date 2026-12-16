@@ -8,7 +8,9 @@
 | 项 | 值 |
 |---|---|
 | 当前 milestone | **M1–M6 全部 done**：收口补漏 + M6-A（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 已收口**（T6.4、T6.12、T6.13、T6.2、T6.14、T6.9） |
-| 当前 task | 无进行中项，**backlog 已清空**。P1（§9.2）、P2（§9.3）、P3（§9.4 T6.9）全部关闭；
+| 当前 task | **T3.1c S7-200 PPI 从站 done（2026-12-16，未提交）**：新增 `s7-ppi` feature 与
+  `protocol: s7ppi` 面（D86/D87），三层测试 38/2/3 全绿 + 与 python-snap7、rs-snap7 两套
+  第三方客户端互认。除此**backlog 已清空**：P1（§9.2）、P2（§9.3）、P3（§9.4 T6.9）全部关闭；
   后续候选（历史/跨设备/完整 61850/Web/云/多租户/认证）仍未立项，见 `implementation-plan.md` §9.5 |
 | 下一个动作 | 无既定任务。可选项：`/metrics` 资源侧指标（CPU/RSS/fd）、设备 degraded 位上报、
   SSE `?interval_ms=` 周期参数（均已记入 `architecture.md` §7.3 与 `coverage-matrix.md` §14/§16 末注，需另立任务） |
@@ -32,6 +34,12 @@
 | **M6-B T6.12 S7 测试债** | **done** | 13 条 e2e 补齐 u8/i8、length 语义、multi-item、25 项分批、RTC、T/C 索引、连接数/空闲超时/并发/流水线/畸形帧；修 `cpu_state` 不上报缺陷；D79（T/C 不做模型映射）+ D80（分片属客户端） |
 | **M6-B T6.13 EIP 测试债** | **done** | 11 种 CIP 类型 round-trip（`eip_types`）、run/idle 两态（`eip_io`）、空表 rebuild 清两面（`eip_rebuild`）；`m6b-e2e` 增至 6 套，73 个 ok 块 |
 | **M6-B 收口** | **done（2026-12-16；同日按 HEAD `d577da4` 复验）** | 六项全关（T6.4/T6.12/T6.13/T6.2/T6.14/T6.9）；新增决策 D78–D84；backlog 清空。**D85 互通修复后复验**：workspace **218 passed**、full `--lib` 164、gate-full **79 ok 块 / 540 通过（跨 recipe 累计）/ EXIT=0**、vendor 独立 **17 passed**（收口当时记的 216 是 D85 加测前的值） |
+| **T3.1c S7-200 PPI 从站** | **done（2026-12-16）** | 新增 `s7-ppi` feature + `protocol: s7ppi` 面：
+  SD1/SD2/SC 成帧（模 256 和校验）、PPI 承载的 S7 PDU 子集（Setup/Read/Write）、
+  E5→轮询两步应答 + FCB 重复轮询、`ai/aq/sm/v/c/t/i/q/m` 区码、模型投影影像；
+  三层测试 38（单元）/2（pty 手算 master）/3（python-snap7 互通）+ 1（8E1 缺省）全绿；
+  `s7ppi-e2e` 入 gate-full；修掉「应答 transport size 回显请求」这个真实互通缺陷；
+  D86（独立协议面 + 四条线级规则）、D87（第三方测试 SKIP 约定） |
 | **M6 rs-iot 协议互通验证（D85）** | **done（2026-12-16）** | 六个 rs-iot 真 simulator e2e **48/48**、插件级 **4/4**（S7/Modbus/OPC UA/EIP）、Modbus/OPC UA/S7/EIP 的 v2 e2e **41/41**；`just gate` EXIT=0；三处 D85 修复（u16 DPI、控制写 COT=3、S7 18B COTP CC） |
 | **M6-B T6.9 M5 协议面示例** | **done** | `examples/faces/` 8 份完整可跑示例（RTU/101/PMU/S7/EIP/MELSEC/FINS/DLMS）+ 入口 README；`examples_faces` 2 例（先 `check` 再真正启动，TCP 端口逐個 connect 验证）；`schema-check` 覆盖 8 份新示例；**顺带修掉真实缺陷**：`check` 从不解析 driver options、会接受 `run` 拒收的配置（D84） |
 | **M6-B T6.14 帧层/边界补测** | **done** | 24 条用例跨 8 文件（默认档 201→216）：Modbus 半帧/流水线/qty=0 + coil 类型校验、RTU 8E1 流量、`interval_ms` 虚拟时钟精确节拍、DLMS 对象全周期 + AARQ 前门控、MELSEC/FINS 缩界拒绝、S7/MELSEC/EIP `bind` 期映射守卫；更正覆盖表 5 条误判 + 7 面升「覆盖」；**D82**（migrate 不再产出自相矛盾的 plant）+ **D83**（DLMS 删点读 Null，注释谎言已改） |

@@ -1051,3 +1051,34 @@ $ python3 tools/check_schema.py          -> ok (1 example(s), 8 face example(s),
   `state=running`（`start` 绑定成功才会置位）与 TCP 侧 connect 共同覆盖。
 - 示例固定端口只用于「照文档跑」；测试一律改写为空闲端口，避免与开发机上的实例冲突。
 - PMU 的数据口按 `mgmt + 1` 推导，所以测试为它分配**连续两个**空闲端口（`:0` 会让数据口变成 1）。
+
+## 11.7 T3.1c — S7-200 PPI 从站（2026-12-16 完成）
+
+**立项依据**：rs-iot 侧的 S7 模拟量调研结论是「S7-200 的 `AI`/`AQ`/`SM` 只存在于 PPI
+（RS-485），S7comm/TCP 上根本没有这些区」。要验证这条结论、并给未来的 `s7PpiClient`
+一个可对测的对端，simulator-v2 必须先有一个 PPI 从站——本机两个仿真器的 S7 面都只实现
+`Db/Mk/Pe/Pa`。
+
+**交付**：`protocol: s7ppi`（新 feature `s7-ppi`，D86）。SD1/SD2/SC 成帧（模 256 和校验、
+8E1 缺省）、PPI 承载的 S7 PDU 子集（SetupCommunication/Read/Write）、E5→轮询两步应答 +
+FCB 重复轮询重发、`ai/aq/sm/v/c/t/i/q/m` 区码与家族窗口校验、模型投影影像与写回。
+
+**测试三层**（细节与实测输出见 `docs/verification.md` T3.1c）
+- `s7ppi` 单元 **38**：帧向量、PDU 编解码、影像/写回、会话时序；不需要串口。
+- `s7ppi_e2e` **2**：`socat` pty 上用手算字节的 master 打真进程，验全链路与端口释放。
+- `s7ppi_interop` **3**：**python-snap7 自己的 `PPIClient`** 驱动同一从站（D87 的
+  `SIM_PYTHON_SNAP7_DIR` + SKIP 约定）；另手工用 **rs-snap7** 的 Rust 客户端跑了同一矩阵。
+- `sim-core` 另加 1 条：8E1 缺省是配置解析事实，pty 测不出来，必须在配置层断言。
+
+**修掉的真实缺陷**：应答的 transport size 回显了请求。S7 的规则是应答描述从站发什么
+（字节/字读统一 `0x04` 按位计数、位读 `0x03`），回显 `0x02`/`0x01` 会让 python-snap7 与
+rs-snap7 同时判协议错误。首轮手工互通即撞上，详见验证文档。
+
+**两条变异暴露的覆盖缺口（都已补）**：① 区内越界原先只有单测覆盖，e2e 只测「整区未映射」，
+补 W8a 后变异才在 e2e 变红；② 校验位缺省在 pty 上不可观测，改为在 `sim-core` 断言
+`link.describe() == "9600 8E1"`。
+
+**诚实边界**：pty 不承载校验位，8E1 只到配置/成帧层；真实 RS-485 时序、碰撞与电气兼容
+仍需真机（rs-iot T3.1c 的剩余部分）。不做多主令牌环 / PPI over TCP / SD3 服务；单 item/PDU。
+`--no-default-features --features s7-ppi` 单档编不过——**既有形状**（`s7`/`iec101`/`pmu`
+单独开同样红），门禁不含任何单协议档，故不影响 `just gate-full`，清理另立。

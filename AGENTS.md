@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M1–M5 完成（T5.1–T5.11），正在做 M5 收口补漏 T5.12/T5.13。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、v1 迁移/差分（v2 内基线，非双跑）、设备类型库与 `simulator run`。
+> 状态：M1–M5 完成（T5.1–T5.11），正在做 M5 收口补漏 T5.12/T5.13。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、**S7-200 PPI（s7ppi，串口）**、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、v1 迁移/差分（v2 内基线，非双跑）、设备类型库与 `simulator run`。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量
@@ -89,6 +89,7 @@ Feature 档：
 - `default`：`opcua + modbus + iec104 + rest + lua`
 - `full`：全部协议 + `rest + lua`（M5 七协议与 RTU 均已注册驱动）
 - `modbus-rtu`：`["modbus", "dep:serialport"]`，只进 `full`，不进 `default`；`just feature-matrix` 单独构建该档并断言 default 档查不到 `serialport`
+- `s7-ppi`：`["dep:serialport"]`，只进 `full`，不进 `default`（与 `modbus-rtu`、`iec101` 同理由：串口面不该让默认构建拖上 serialport）。注意它**不是** `s7` 的第二面——见 D86
 
 新增集成测试时必须同步在 `crates/simulator/Cargo.toml` 写 `[[test]] required-features`，
 否则 minimal 档会出现「三档 build 全绿但测试目标编不过」的假绿（见 `decisions.md` D53）。
@@ -101,6 +102,9 @@ M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 �
 - 协议 e2e 使用动态端口：`127.0.0.1:0` 绑定后读实际端口；不引入新的全局固定端口表。
 - 串口测试用 `socat` pty 对（T5.8 已验证：`pty,raw,echo=0,link=...` 两端 + 裸 `File` I/O 收发帧，测试端不需要串口 crate）；只有 pty 创建失败才 SKIP 并在 `docs/verification.md` 记录原因，不得记成 pass。
 - 第三方客户端沿用 v1 dev-deps：`tokio-modbus`、`async-opcua-client`、`snap7-client`、`plc-comm-slmp`、`omron-fins`、`dlms-cosem-kit`、`iec104sim-core`；`PmuSim` 用 `SIM_PMUSIM_DIR`，缺失则 SKIP。
+python-snap7 的 PPI 互通走 `SIM_PYTHON_SNAP7_DIR`（同上 SKIP 约定，D87）：它是外部
+Python 客户端而非 Rust dev-dep，因为 python-snap7 需要 rustc ≥ 1.95 / edition 2024，
+把工作区 MSRV（1.85）整体抬高不值当；`tests/s7ppi_interop.rs` 用 `python3` 子进程驱动它。
 - flaky 测试必须报告并隔离，不靠重跑掩盖；连续两次同场景失败按阻塞处理。
 - 每个 milestone 至少有一次“同一 seed/dt 两次运行输出一致”的确定性检查（M2 起）。
 

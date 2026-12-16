@@ -1664,3 +1664,109 @@ workspace 外的副本并补空 `[workspace]` 表——`docs/verification.md` �
   gate-full 覆盖 `gate` + m3/m4/m5/m6a/m6b/examples-e2e + feature-matrix，minimal 档与
   serialport 归属断言在其中。
 - 未覆盖：本轮不改代码，故未新增断言；D85 互通本身的证据见上一节（48/48、插件级 4/4、41/41）。
+### T3.1c — S7-200 PPI 从站（rs-iot AI/AQ 验证的 simulator 侧前置）
+
+rs-iot 的 S7 模拟量调研需要一个 PPI 对端才能验证：本机两个仿真器的 S7 都只实现
+`Db/Mk/Pe/Pa` 四区（S7comm/TCP），而 `AI`/`AQ`/`SM`/`V` 只存在于 PPI（RS-485）。
+本轮新增 `s7-ppi` feature 与 `protocol: s7ppi` 面（D86）：SD1/SD2/SC 成帧 +
+PPI 承载的 S7 PDU 子集（Setup/Read/Write）+ 从站会话 + 模型投影影像。
+
+**测试分三层，各证一件事**
+
+| 层 | 命令 | 结果 |
+|---|---|---|
+| 单元：帧/PDU/影像/会话（含 E5→轮询时序，无需串口） | `cargo test -j 2 -p simulator --features s7-ppi --lib s7ppi` | **38 passed / 0 failed** |
+| 自建 master 打真线（`socat` pty 对；帧逐字节手算，**不走本仓库编码器**） | `cargo test -j 2 -p simulator --features s7-ppi --test s7ppi_e2e` | **2 passed / 0 failed** |
+| **第三方客户端互通**（python-snap7 自己的 `PPIClient`） | `SIM_PYTHON_SNAP7_DIR=… cargo test -j 2 -p simulator --features s7-ppi --test s7ppi_interop` | **3 passed / 0 failed** |
+| 8E1 缺省（配置解析事实，pty 测不出来） | `cargo test -j 2 -p sim-core --lib ppi_defaults_to_the_line_at_8e1` | **1 passed** |
+
+第三方那层不只看退出码，`-- --nocapture` 的两条路径都实测过：
+
+```text
+### env UNSET ###  SKIP: SIM_PYTHON_SNAP7_DIR is unset or not a python-snap7 checkout …
+### env SET ###    PASS pdu_length: 240
+                   RESULT: ALL PASS
+```
+
+互通矩阵（python-snap7 3.8.0，station=2 / 19200 8E1，逐项断言）：`pdu_length=240`、
+`AI hex=03e8f830`、`AIW0=1000`、`AIW2=-2000`（负值走符号路径）、`V0=7`、`SM0=0`、
+`V0 after write=4660`、`AQ`（未映射）回 **S7 条目错误 0x0A** 而不是挂死或回零。
+
+第二个第三方实现 **rs-snap7（Rust）** 的 `PpiClient` 手工跑同一套矩阵：**7/7 PASS**，
+两个客户端读到的字节完全一致。这是无真机条件下能拿到的最强证据——两份互不相干的
+实现 + 本仓库自研从站三方咬合（复现见下）。
+
+**复现（手工，两台第三方客户端）**
+
+```bash
+socat -d -d pty,raw,echo=0,link=/tmp/ttyP0 pty,raw,echo=0,link=/tmp/ttyP1 &
+# 把 examples/faces/s7ppi.yaml 的 bind 改成 /tmp/ttyP0
+cargo run -j 2 -p simulator --features s7-ppi -- run examples/faces/s7ppi.yaml
+# 客户端一：python-snap7（>= 3.2）
+python3 -c 'import sys; sys.path.insert(0,"/path/python-snap7")
+from s7 import PPIClient, PPIArea
+with PPIClient("/tmp/ttyP1", station=2, baudrate=19200) as c:
+    print(c.pdu_length, bytes(c.read_area(PPIArea.AI,0,2)).hex())'
+# 客户端二：rs-snap7（Rust）。它需要 rustc >= 1.95 且 edition 2024，不能作为本工作区的
+# dev-dependency（rust-version = 1.85 会被整体抬高），因此在工作区**外**建一个临时 crate：
+#   rs-snap7 = { path = "../Protocol-Research/rs-snap7", features = ["ppi"] }
+# 然后用 rs_snap7::ppi::{PpiClient, PpiTransport, Serial} 跑与上面相同的矩阵。
+cargo run -q   # 在该临时 crate 目录内
+```
+
+⚠ `socat` 在任一端关闭后**整条通道即失效**（pty 语义，非驱动缺陷），因此每个场景都要
+新建一对——`a_stopped_slave_releases_the_line_for_the_next_start` 正是按这个事实写成
+「每轮一对」的，它测的是**驱动有没有释放设备句柄**，不是 socat 能不能重连。
+
+### 修掉的真实缺陷（不是测试债）
+
+**应答的 transport size 回显了请求。** `session::item_width` 原先对非索引区直接回
+`spec.transport`。S7 的规则是**应答描述从站发什么**：字节读与字读统一回 `0x04`(WORD)、
+按位计数，位读回 `0x03`。后果不是不优雅，而是第三方客户端直接判协议错误——首轮手工
+互通就撞在 `V` 区上：
+
+```text
+snap7.error.S7ProtocolError: Invalid read response transport size
+```
+
+`rs-snap7` 与 `python-snap7` 的解析器对同一形态都给同样的拒绝（前者
+`parse_read` 的 transport 臂只收 3/4/5/6/7/9，`0x02` 落到通配臂直接报同一句协议错误）。修法：按响应侧规则
+映射 transport，并按 `WORD/INT/BYTE → 位数`、`位值 → 1`、`octet/BCD → 字节数` 写 length。
+
+### 变异验证（每条新断言都先证明会红）
+
+| # | 变异 | 变红的用例 | 实测输出 |
+|---|---|---|---|
+| 1 | `item_width` 非索引区改回 `spec.transport`（**复现上面已修的缺陷**） | `s7ppi_interop` 2 条 + `s7ppi_e2e` 位读断言 | python 端 `Invalid read response transport size`；Rust 端 `bit value transport size: left: 1 right: 3` |
+| 2 | 只变异**字节**路径（位路径保持正确） | `s7ppi_e2e::ppi_slave_serves_the_model_over_pty` | `byte read is answered as WORD, not echoed 0x02: left: 2 right: 4`——证明新加的这条不是第 1 条的重复 |
+| 3 | `poll()` 用 `pending.take()`（首次轮询消费掉答案） | 单元 `a_repeat_poll_gets_the_same_reply_again` + e2e | 单元 FAILED；e2e `timed out waiting for a complete PPI frame, have []` |
+| 4 | `wire_span` 对 C/T 不再 ×2 | 单元 3 条（`wire_span_scales_item_indexed_areas`、`overlapping_and_malformed_claims_are_rejected`、`item_indexed_areas_address_two_bytes_per_item`） | `left: (3,2) right: (6,2)`，且影像读出 `[0,0]` |
+| 5 | 去掉 `ai` 窗口上界（`max_byte → u32::MAX`） | **只有** `analog_windows_are_enforced` | `AIW64` 被接受，不再报 `max byte 63` |
+| 6 | 区内越界改为零填充 | 单元 2 条 + （补测后）e2e W8a | e2e `address invalid, not a zeroed item: left: 255 right: 10` |
+| 7 | `S7Ppi` 缺省校验位 `Even → None` | `sim-core` 的 `ppi_defaults_to_the_line_at_8e1` | `left: "9600 8N1" right: "9600 8E1"` |
+
+**两条变异暴露的覆盖缺口（已补）**：
+- 变异 6 第一次跑时 **互通层全绿**——原来只有单测覆盖区内越界，e2e 的 W9 只测「整区未映射」。
+  补 W8a（AI 映 2 字、请求 3 字）后重跑变异 6，e2e 才变红。
+- 变异 7 第一次跑时 **所有 pty 套件全绿**（pty 不承载校验位，8E1/8N1 在虚拟线上等价）。
+  这条不该由串口测试负责，改为在 `sim-core` 断言配置解析结果（第 4 层那 1 条）。
+
+变异 1–7 全部逐字节还原；还原后 `session.rs`/`config.rs`/`store.rs`/`transport.rs`
+与变异前 `diff` 为空，38 / 2 / 3 / 1 四条命令复跑全绿。
+
+### 已知边界（诚实记录）
+
+- **pty 不承载校验位**：8E1 在虚拟线上只到配置/成帧层面；真实 RS-485 的位时序、碰撞、
+  方向切换与电气兼容**仍未验证**（rs-iot 侧 T3.1c 的剩余部分，需要 USB-PPI 适配器 + 真机）。
+  与 101 面同一限制、同一理由（AGENTS.md §6）。
+- **不做多主令牌环、不做 PPI over TCP、不实现 SD3 服务**（只解码不应答）：见 D86。
+- **单 item/PDU**：多 item 读被拒而非半答。真实 PPI master 与两个参考客户端都只发单 item，
+  但这是**已知收窄**，不是完整 PPI 读面。
+- **单协议 feature 档编不过**（**既有形状，非本轮引入**）：
+  `--no-default-features --features s7-ppi` 报 `manager.rs:6` 的
+  `use sim_core::config::Protocol` 未引入——该 import 只在 modbus/opcua/iec104 下启用。
+  实测 `--features s7`、`iec101`、`pmu` 单独开**同样红**（s7 是同一个 `Protocol` 错误，
+  iec101/pmu 是另外的）。仓库门禁只跑 minimal / default / full / modbus-rtu 四档，
+  **不含**任何单协议档，因此不影响 `just gate-full`；要支持单协议档需先修那条 import 门，
+  属独立清理项，不在本任务顺手做（AGENTS.md §2 最小 diff）。
+

@@ -429,6 +429,7 @@ REST/SSE tokio task ── read Snapshot / write queue ──┘
 | IEC 104 | Device → CA 或 IOA 块 | IOA/TI/quality；控制方向 45–51 | 每设备独立站 |
 | IEC 101 | Device → 链路地址/CA/IOA 块 | 同 104 | 串口 |
 | S7 | Device → DB/area 块 | DB/byte/bit/type | 模板生成 |
+| S7-200 PPI | Device → S7-200 区（ai/aq/sm/v/c/t/i/q/m） | area/byte/[bit]/type | 串口 RS-485；与 S7 是**两个协议**（区码表与链路层都不同，D86）；ai/aq 只容纳 16 位字 |
 | EtherNet/IP | Device → tag namespace/assembly | tag/assembly | 显式 + Class 1 |
 | MELSEC | Device → D/W/M/X 块 | device/address/type | |
 | FINS | Device → DM/CIO 等区域 | area/address/bit | |
