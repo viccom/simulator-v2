@@ -8,11 +8,11 @@
 | 项 | 值 |
 |---|---|
 | 当前 milestone | **M1–M7 全部 done**：M7 配置 API + 内嵌控制台（T7.0–T7.7 完成；T7.8 Phase 2 未立项） |
-| 当前 task | **M7 收口 done（2026-12-17）**：`/api/v1/config/*` CRUD、If-Match/ETag/脱敏/引用保护/事务保存、内嵌零构建控制台、M7 e2e 入 `gate-full`；`just gate-full` **EXIT=0**（full lib 231 passed；config_crud 9、web 1、各协议 e2e 全 ok）。PMU 动态端口测试竞态已修为同时预留 mgmt+1。 |
+| 当前 task | **M7 收口 done（2026-12-17）**：`/api/v1/config/*` CRUD、If-Match/ETag/脱敏/引用保护/事务保存、内嵌零构建控制台、M7 e2e 入 `gate-full`。收口复审补齐 C8 第 7/8 项：`config_api_contract.json` 逐 DTO 锁字段/类型、错误 `details[].message`、`effective_variables` 的 `enum`/`bindings`、类型整体替换与设备删除的悬空组 409；Chromium CDP 真实浏览器验收 **12/12**（SSE/编辑持久化/驱动启停/写值/设备增删）。 |
 | 下一个动作 | 无既定任务。Phase 2 候选：Lua 在线编辑、日志 SSE、degraded 查询、按驱动增量应用、模板库管理（T7.8，未立项） |
 | 阻塞 | 无 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | **M7 收口复验（2026-12-17）**：`just gate-full` **EXIT=0**（gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix）；full 档 `--lib` **231 passed / 0 failed**；minimal `--features rest` 测试通过；`serialport` 仍不在 default 树内；`config_crud_e2e` 9、`web_e2e` 1、M7 校验测试全通过。首次 full run 在 `pmu_e2e` 撞到 mgmt+1 动态端口竞态，已修为测试同时预留端口对后重跑全绿。 |
+| 门禁 | **M7 收口复审（2026-12-17）**：`just gate-full` **EXIT=0**（gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix）；full 档 `--lib` **231 passed / 0 failed**；minimal `--features rest` 测试通过；`serialport` 仍不在 default 树内；`config_crud_e2e` **11**、`web_e2e` 1、M7 校验测试全通过。浏览器验收 12/12（Chromium headless + CDP）。首次 full run 的 `pmu_e2e` mgmt+1 端口竞态已在 T7.7 修为同时预留端口对。 |
 
 ## 2. 里程碑
 

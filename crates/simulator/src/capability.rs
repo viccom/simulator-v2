@@ -232,6 +232,18 @@ pub fn options_for(protocol: Protocol, transport: Transport) -> Vec<OptionSpec> 
     if transport == Transport::Serial {
         options.extend(serial_options());
     }
+    for spec in &mut options {
+        spec.required = matches!(
+            (protocol, spec.name),
+            (Protocol::S7, "mappings")
+                | (Protocol::S7Ppi, "mappings")
+                | (Protocol::Melsec, "mappings")
+                | (Protocol::Fins, "mappings")
+                | (Protocol::Dlt645, "mappings")
+                | (Protocol::Dlms, "objects")
+                | (Protocol::Pmu, "channels")
+        );
+    }
     options
 }
 

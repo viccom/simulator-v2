@@ -447,7 +447,7 @@ ConfigService（新增；在同一个 DriverManager 锁内编排）
 }
 ```
 
-  - `details[].pointer` 是相对请求体的 RFC 6901 JSON Pointer；`references` 用于 `reference_conflict`，元素为 `{kind, id, pointer}`，`kind` 取 `device|driver|variable|type|filter`；`model_version_conflict` 带 `current_model_version` 与 `current_etag`；`apply_failed` 带 `rollback: "restored" | "failed"`。错误消息不得回显密码/密钥。
+  - `details[].pointer` 是相对请求体的 RFC 6901 JSON Pointer，`details[].message` 是该字段的错误说明；`references` 用于 `reference_conflict`，元素为 `{kind, id, pointer}`（`filter.groups` 悬空时额外带 `group`），`kind` 取 `device|driver|variable|type|filter`；`model_version_conflict` 带 `current_model_version` 与 `current_etag`；`apply_failed` 带 `rollback: "restored" | "failed"`。错误消息不得回显密码/密钥。
   - 状态码与 `code`：
     - `400`：`invalid_json`；
     - `403`：`write_forbidden`（沿用点值写入 owner/access 语义）；
@@ -1063,7 +1063,7 @@ C8 不是额外的前置修复，而是配置 API 的交付验收。**以下全�
 4. §5.3–§5.7 的所有 DTO 字段已冻结：`effective_variables`、`selected_by_drivers`/`mapped_by_drivers`、`resolved.selected_devices`/`active_devices`/`projected_devices`/`projected_points`、`redacted_fields`、`warnings`、`rollback`。
 5. 现有 `GET /api/v1/drivers`、`GET /api/v1/values`、SSE `values/stream`/`events/stream` 字段兼容；SSE 只带 `model_version` 的刷新规则（通过 `/config/status` 取 ETag）已经写入前端契约。
 6. `rest.enable_web` 的 `/`、`/assets/app.js`、`/assets/app.css` 路由可用；`enable_web=false` 时页面 404、API 仍 200。
-7. `tests/config_crud_e2e.rs` 与 `tests/web_e2e.rs`（按 D53 声明 `required-features`）锁定上述形状并通过；提供一份与文档字段一致的 JSON 契约样例/快照。
+7. `tests/config_crud_e2e.rs` 与 `tests/web_e2e.rs`（按 D53 声明 `required-features`）锁定上述形状并通过；提供一份与文档字段一致的 JSON 契约样例/快照 `crates/simulator/tests/fixtures/config_api_contract.json`，由 e2e 对每个 DTO 的必填键、可选键与字段类型逐项断言。
 8. 没有悬而未决的字段命名、状态码、错误 pointer 或 secret 处理问题；任何后续修改都必须同步 e2e/文档，不得静默破坏前端。
 
 ### 9.3 分期任务

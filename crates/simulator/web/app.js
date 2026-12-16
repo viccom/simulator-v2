@@ -340,7 +340,7 @@ async function renderDevices() {
       <td><code>${esc(device.script || '—')}</code></td>
       <td>${device.tick_ms}</td>
       <td>${device.variable_count}</td>
-      <td>${(device.selected_by_drivers || []).map((driver) => `<span class="badge">${esc(driver.id)}</span>`).join(' ')}</td>
+      <td>${(device.selected_by_drivers || []).map((driver) => `<span class="badge">${esc(typeof driver === 'string' ? driver : driver.id)}</span>`).join(' ')}</td>
       <td><div class="actions">
         <button class="button small ghost" data-action="device-toggle" data-id="${esc(device.id)}" data-enabled="${device.enabled}">${device.enabled ? '禁用' : '启用'}</button>
         <button class="button small ghost" data-action="device-edit" data-id="${esc(device.id)}">编辑</button>
@@ -575,6 +575,9 @@ async function saveEditor(form) {
   let payload = JSON.parse(form.elements.json.value);
   let saved = null;
   if (kind === 'device') {
+    for (const key of ['variable_count', 'selected_by_drivers', 'mapped_by_drivers']) {
+      delete payload[key];
+    }
     const isNew = state.editor.isNew;
     if (isNew) {
       if (form.elements.copy_script?.checked) {

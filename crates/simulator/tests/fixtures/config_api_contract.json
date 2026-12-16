@@ -1,0 +1,294 @@
+{
+  "version": 1,
+  "source": "docs/designs/2026-12-16-frontend-console-design.md sections 5.1-5.7",
+  "description": "Executable JSON contract for the M7 configuration API. tests/config_crud_e2e.rs fetches each check path, resolves `at` (RFC 6901 pointer, empty = root) and asserts: every `required` key is present, no key outside `required` + `optional` appears, and each declared type matches. Update this file, the e2e test and the design doc in the same change.",
+  "checks": [
+    { "path": "/api/v1/config/status", "at": "", "dto": "config_status" },
+    { "path": "/api/v1/config/status", "at": "/drivers/0", "dto": "runtime_driver" },
+    { "path": "/api/v1/config/devices", "at": "", "dto": "device_list" },
+    { "path": "/api/v1/config/devices", "at": "/devices/0", "dto": "device_summary" },
+    { "path": "/api/v1/config/devices/dev1", "at": "", "dto": "device_detail" },
+    { "path": "/api/v1/config/devices/dev1", "at": "/device", "dto": "device_config" },
+    { "path": "/api/v1/config/devices/dev1", "at": "/effective_variables/0", "dto": "effective_variable" },
+    { "path": "/api/v1/config/devices/dev1", "at": "/selected_by_drivers/0", "dto": "selected_driver" },
+    { "path": "/api/v1/config/devices/dev1", "at": "/mapped_by_drivers/0", "dto": "mapped_driver" },
+    { "path": "/api/v1/config/drivers", "at": "", "dto": "driver_list" },
+    { "path": "/api/v1/config/drivers", "at": "/drivers/0", "dto": "driver_config" },
+    { "path": "/api/v1/config/drivers/s7_contract", "at": "", "dto": "driver_detail" },
+    { "path": "/api/v1/config/drivers/s7_contract", "at": "/driver", "dto": "driver_config" },
+    { "path": "/api/v1/config/drivers/s7_contract", "at": "/resolved", "dto": "driver_resolved" },
+    { "path": "/api/v1/config/drivers/s7_contract", "at": "/resolved/projected_points/0", "dto": "projected_point" },
+    { "path": "/api/v1/config/protocols", "at": "", "dto": "protocol_list" },
+    { "path": "/api/v1/config/protocols", "at": "/protocols/0", "dto": "protocol_capability" },
+    { "path": "/api/v1/config/protocols", "at": "/protocols/0/faces/0", "dto": "protocol_face" },
+    { "path": "/api/v1/config/protocols", "at": "/protocols/0/faces/0/bind", "dto": "face_bind" },
+    { "path": "/api/v1/config/protocols", "at": "/protocols/0/faces/0/bind/fields/0", "dto": "bind_field" },
+    { "path": "/api/v1/config/protocols", "at": "/protocols/0/faces/0/options/0", "dto": "option_field" },
+    { "path": "/api/v1/config/protocols", "at": "/protocols/0/faces/0/mapping", "dto": "face_mapping" },
+    { "path": "/api/v1/config/plant", "at": "", "dto": "plant_envelope" },
+    { "path": "/api/v1/config/scripts", "at": "", "dto": "script_list" },
+    { "path": "/api/v1/config/scripts", "at": "/scripts/0", "dto": "script_entry" },
+    { "path": "/api/v1/config/device-types", "at": "", "dto": "type_list" },
+    { "path": "/api/v1/config/device-types", "at": "/device_types/0", "dto": "type_summary" },
+    { "path": "/api/v1/config/device-types/bench", "at": "", "dto": "type_detail" },
+    { "path": "/api/v1/config/device-types/bench", "at": "/device_type", "dto": "type_view" },
+    { "path": "/api/v1/config/device-types/bench", "at": "/device_type/variables/0", "dto": "type_variable" },
+    { "path": "/api/v1/config/device-types/bench", "at": "/used_by_drivers/0", "dto": "used_by_driver" }
+  ],
+  "dtos": {
+    "config_status": {
+      "required": ["model_version", "boot_id", "etag", "ready", "runtime_overlays", "drivers"],
+      "types": {
+        "model_version": "number", "boot_id": "string", "etag": "string", "ready": "bool",
+        "runtime_overlays": "array<string>", "drivers": "array<object>"
+      }
+    },
+    "runtime_driver": {
+      "required": ["id", "protocol", "enabled", "state", "bind", "devices", "points", "model_version", "last_error", "apply_mode"],
+      "types": {
+        "id": "string", "protocol": "string", "enabled": "bool", "state": "string",
+        "bind": "string|null", "devices": "number", "points": "number", "model_version": "number",
+        "last_error": "string|null", "apply_mode": "string|null"
+      }
+    },
+    "device_list": {
+      "required": ["model_version", "etag", "devices"],
+      "types": { "model_version": "number", "etag": "string", "devices": "array<object>" }
+    },
+    "device_summary": {
+      "required": ["id", "type", "name", "description", "enabled", "script", "tick_ms", "variable_count", "selected_by_drivers", "mapped_by_drivers"],
+      "types": {
+        "id": "string", "type": "string", "name": "string|null", "description": "string|null",
+        "enabled": "bool", "script": "string|null", "tick_ms": "number", "variable_count": "number",
+        "selected_by_drivers": "array<string>", "mapped_by_drivers": "array<string>"
+      }
+    },
+    "device_detail": {
+      "required": ["model_version", "etag", "device", "effective_variables", "selected_by_drivers", "mapped_by_drivers"],
+      "types": {
+        "model_version": "number", "etag": "string", "device": "object",
+        "effective_variables": "array<object>", "selected_by_drivers": "array<object>",
+        "mapped_by_drivers": "array<object>"
+      }
+    },
+    "device_config": {
+      "required": ["id", "type", "name", "description", "location", "vendor", "model", "serial", "firmware", "script", "enabled", "tick_ms", "lua", "params", "overrides", "bindings", "variable_count"],
+      "types": {
+        "id": "string", "type": "string", "name": "string|null", "description": "string|null",
+        "location": "string|null", "vendor": "string|null", "model": "string|null",
+        "serial": "string|null", "firmware": "string|null", "script": "string|null",
+        "enabled": "bool", "tick_ms": "number|null", "lua": "object|null", "params": "object",
+        "overrides": "object", "bindings": "object", "variable_count": "number"
+      }
+    },
+    "effective_variable": {
+      "required": ["id", "type", "kind", "access", "owner", "group", "unit", "range", "precision", "interval_ms", "enum", "default", "source", "script_override", "script_writable", "depends_on", "bindings", "description", "origin"],
+      "types": {
+        "id": "string", "type": "string", "kind": "string", "access": "string", "owner": "string",
+        "group": "string|null", "unit": "string|null", "range": "array|null", "precision": "number|null",
+        "interval_ms": "number|null", "enum": "array<object>", "default": "any", "source": "object|null",
+        "script_override": "bool", "script_writable": "bool", "depends_on": "array<string>",
+        "bindings": "object", "description": "string|null", "origin": "string"
+      }
+    },
+    "selected_driver": {
+      "required": ["id", "enabled", "protocol", "transport"],
+      "types": { "id": "string", "enabled": "bool", "protocol": "string", "transport": "string|null" }
+    },
+    "mapped_driver": {
+      "required": ["id", "enabled", "protocol", "pointers"],
+      "types": { "id": "string", "enabled": "bool", "protocol": "string", "pointers": "array<string>" }
+    },
+    "driver_list": {
+      "required": ["model_version", "etag", "drivers", "redacted_fields"],
+      "types": {
+        "model_version": "number", "etag": "string", "drivers": "array<object>",
+        "redacted_fields": "array<string>"
+      }
+    },
+    "driver_config": {
+      "required": ["id", "protocol", "enabled", "bind", "devices", "filter", "options", "description"],
+      "types": {
+        "id": "string", "protocol": "string", "enabled": "bool", "bind": "string|null",
+        "devices": "array<string>|null", "filter": "object|null", "options": "object",
+        "description": "string|null"
+      }
+    },
+    "driver_detail": {
+      "required": ["model_version", "etag", "driver", "resolved", "redacted_fields"],
+      "types": {
+        "model_version": "number", "etag": "string", "driver": "object", "resolved": "object",
+        "redacted_fields": "array<string>"
+      }
+    },
+    "driver_resolved": {
+      "required": ["transport", "compiled", "selected_devices", "active_devices", "projected_devices", "projected_points", "warnings"],
+      "types": {
+        "transport": "string|null", "compiled": "bool", "selected_devices": "array<string>",
+        "active_devices": "array<string>", "projected_devices": "array<string>",
+        "projected_points": "array<object>", "warnings": "array<object>"
+      }
+    },
+    "projected_point": {
+      "required": ["point", "source", "pointer"],
+      "types": { "point": "string", "source": "string", "pointer": "string|null" }
+    },
+    "projection_warning": {
+      "required": ["code", "pointer", "message"],
+      "types": { "code": "string", "pointer": "string", "message": "string" }
+    },
+    "protocol_list": {
+      "required": ["model_version", "etag", "protocols"],
+      "types": { "model_version": "number", "etag": "string", "protocols": "array<object>" }
+    },
+    "protocol_capability": {
+      "required": ["id", "label", "compiled", "default_transport", "faces"],
+      "types": {
+        "id": "string", "label": "string", "compiled": "bool", "default_transport": "string",
+        "faces": "array<object>"
+      }
+    },
+    "protocol_face": {
+      "required": ["transport", "feature", "compiled", "bind", "options", "mapping"],
+      "types": {
+        "transport": "string", "feature": "string", "compiled": "bool", "bind": "object",
+        "options": "array<object>", "mapping": "object"
+      }
+    },
+    "face_bind": {
+      "required": ["kind", "fields"],
+      "types": { "kind": "string", "fields": "array<object>" }
+    },
+    "bind_field": {
+      "required": ["key", "pointer", "kind", "required_when_enabled", "placeholder", "description"],
+      "types": {
+        "key": "string", "pointer": "string", "kind": "string", "required_when_enabled": "bool",
+        "placeholder": "string", "description": "string"
+      }
+    },
+    "option_field": {
+      "required": ["key", "pointer", "type", "required", "default", "min", "max", "enum", "secret", "advanced", "description", "example", "item_fields"],
+      "types": {
+        "key": "string", "pointer": "string", "type": "string", "required": "bool",
+        "default": "any", "min": "number|null", "max": "number|null", "enum": "array<string>",
+        "secret": "bool", "advanced": "bool", "description": "string", "example": "any",
+        "item_fields": "array<object>"
+      }
+    },
+    "item_field": {
+      "required": ["key", "type", "required"],
+      "types": { "key": "string", "type": "string", "required": "bool" }
+    },
+    "face_mapping": {
+      "required": ["mode", "description", "point_paths"],
+      "types": { "mode": "string", "description": "string", "point_paths": "array<string>" }
+    },
+    "plant_envelope": {
+      "required": ["model_version", "etag", "plant", "redacted_fields"],
+      "types": {
+        "model_version": "number", "etag": "string", "plant": "object",
+        "redacted_fields": "array<string>"
+      }
+    },
+    "script_list": {
+      "required": ["model_version", "etag", "scripts"],
+      "types": { "model_version": "number", "etag": "string", "scripts": "array<object>" }
+    },
+    "script_entry": {
+      "required": ["name", "size", "modified_ms", "used_by_devices", "used_by_types"],
+      "types": {
+        "name": "string", "size": "number", "modified_ms": "number|null",
+        "used_by_devices": "array<string>", "used_by_types": "array<string>"
+      }
+    },
+    "type_list": {
+      "required": ["model_version", "etag", "device_types"],
+      "types": { "model_version": "number", "etag": "string", "device_types": "array<object>" }
+    },
+    "type_summary": {
+      "required": ["id", "description", "default_script", "variables", "bindings", "instance_count"],
+      "types": {
+        "id": "string", "description": "string|null", "default_script": "string|null",
+        "variables": "array<object>", "bindings": "object", "instance_count": "number"
+      }
+    },
+    "type_detail": {
+      "required": ["model_version", "etag", "device_type", "used_by_devices", "used_by_drivers"],
+      "types": {
+        "model_version": "number", "etag": "string", "device_type": "object",
+        "used_by_devices": "array<string>", "used_by_drivers": "array<object>"
+      }
+    },
+    "type_view": {
+      "required": ["id", "description", "default_script", "variables", "bindings"],
+      "types": {
+        "id": "string", "description": "string|null", "default_script": "string|null",
+        "variables": "array<object>", "bindings": "object"
+      }
+    },
+    "type_variable": {
+      "required": ["id", "type", "kind", "access", "owner", "group", "unit", "range", "precision", "interval_ms", "enum", "default", "source", "script_override", "script_writable", "depends_on", "bindings", "description"],
+      "types": {
+        "id": "string", "type": "string", "kind": "string", "access": "string", "owner": "string",
+        "group": "string|null", "unit": "string|null", "range": "array|null", "precision": "number|null",
+        "interval_ms": "number|null", "enum": "array<object>", "default": "any", "source": "object|null",
+        "script_override": "bool", "script_writable": "bool", "depends_on": "array<string>",
+        "bindings": "object", "description": "string|null"
+      }
+    },
+    "used_by_driver": {
+      "required": ["id", "enabled", "pointer"],
+      "types": { "id": "string", "enabled": "bool", "pointer": "string" }
+    },
+    "write_envelope": {
+      "required": ["model_version", "etag", "apply", "warnings"],
+      "optional": ["device", "driver", "device_type", "variable", "allocated_bindings", "deleted"],
+      "types": {
+        "model_version": "number", "etag": "string", "apply": "object", "warnings": "array<object>",
+        "device": "object", "driver": "object", "device_type": "object", "variable": "object",
+        "allocated_bindings": "object", "deleted": "bool"
+      }
+    },
+    "write_warning": {
+      "required": ["code", "message"],
+      "optional": ["pointer", "driver_ids", "used_by_devices", "used_by_types"],
+      "types": {
+        "code": "string", "message": "string", "pointer": "string",
+        "driver_ids": "array<string>", "used_by_devices": "array<string>",
+        "used_by_types": "array<string>"
+      }
+    },
+    "apply_report": {
+      "required": ["mode", "restart_required", "restart_reasons", "drivers"],
+      "types": {
+        "mode": "string", "restart_required": "bool", "restart_reasons": "array<string>",
+        "drivers": "array<object>"
+      }
+    },
+    "apply_driver": {
+      "required": ["id", "protocol", "enabled", "state", "bind", "devices", "points"],
+      "types": {
+        "id": "string", "protocol": "string", "enabled": "bool", "state": "string",
+        "bind": "string|null", "devices": "number", "points": "number"
+      }
+    },
+    "error_envelope": {
+      "required": ["error", "code"],
+      "optional": ["details", "current_model_version", "current_etag", "references", "rollback"],
+      "types": {
+        "error": "string", "code": "string", "details": "array<object>",
+        "current_model_version": "number", "current_etag": "string",
+        "references": "array<object>", "rollback": "string"
+      }
+    },
+    "error_detail": {
+      "required": ["pointer", "message"],
+      "types": { "pointer": "string", "message": "string" }
+    },
+    "error_reference": {
+      "required": ["kind", "id", "pointer"],
+      "optional": ["group"],
+      "types": { "kind": "string", "id": "string", "pointer": "string", "group": "string" }
+    }
+  }
+}

@@ -2020,14 +2020,29 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 
 | 命令 | 结果 |
 |---|---|
-| `cargo test -j 2 -p simulator --test config_crud_e2e` | **9 passed**（If-Match 428/409、类型/变量/设备/驱动 CRUD、copy_script、引用保护、secrets、external edit、web enable、unsupported_feature、invalid_script） |
+| `cargo test -j 2 -p simulator --test config_crud_e2e` | **11 passed**（If-Match 428/409、类型/变量/设备/驱动 CRUD、copy_script、引用保护、secrets、external edit、web enable、unsupported_feature、invalid_script；新增 JSON 契约夹具与类型整体替换/设备删除的悬空组 409） |
 | `cargo test -j 2 -p simulator --test web_e2e` | **1 passed**（内嵌 HTML/JS/CSS、CSP、无外链，JS 含 If-Match/EventSource） |
 | `node --check crates/simulator/web/app.js` | 通过（`js-ok`） |
 | `cargo test -j 2 -p simulator --test config_api` | **4 passed**（T7.3 回归） |
 | `cargo clippy -j 2 -p simulator --all-targets -- -D warnings` | 通过 |
+| Chromium headless + CDP（`/tmp/ui-cdp3.mjs`，调试端口 9224；`simulator run /tmp/simulator-v2-ui-check/plant.yaml`，REST 28880，虚拟时钟） | **12/12 通过**：启动、SSE `connected`、总览、设备列表、编辑器回填、编辑持久化、UI 禁用/启用驱动、写值=42、新建设备、删除设备；`Page.captureScreenshot` 截图 `/tmp/ui-check.png` 渲染正常 |
 
-**证据三态**：已验证（上述命令）；未验证（推断）：未做真实浏览器交互自动化（无浏览器依赖），
-前端通过静态资产契约 + JS 语法检查；不可达：无。
+**浏览器验收发现并修复的两个真实缺陷**
+
+- `scripts_root` 目录尚不存在时 `GET /config/scripts` 返回 503；改为返回空列表。
+- 设备编辑器把 `DeviceSummary` 的 `variable_count`/`selected_by_drivers`/`mapped_by_drivers` 原样 PUT 回 `/config/devices/{id}`，被 `deny_unknown_fields` 拒绝；前端保存前剥离只读字段。
+
+**契约收口（C8 第 7/8 项）**
+
+- 新增 `crates/simulator/tests/fixtures/config_api_contract.json`：逐 DTO 声明必填键、可选键与字段类型；
+  `json_contract_fixture_matches_live_api` 对 status/devices/device-types/drivers/protocols/plant/scripts
+  的 GET 形状、写响应 `apply`、应用报告、`device_unselected` warning 与 404/422/428 错误包逐项断言。
+- 错误 `details[]` 补上文档承诺的 `message`；`effective_variables` 补齐 `VariableCfg` 的 `enum` 与
+  `bindings`；`filter.groups` 悬空在变量更新/删除、类型整体替换、设备删除四条路径统一返回
+  409 `reference_conflict` 并带 driver pointer。
+
+**证据三态**：已验证（上述命令与真实输出；真实 Chromium 交互 12/12，截图已人工查看）；
+未验证：无；不可达：无。
 
 
 ### T7.7 — M7 收口与 feature matrix（2026-12-17）
@@ -2045,5 +2060,8 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 临时空闲 mgmt 端口，协议要求 data=mgmt+1，二者并非原子预留。修复为 `pick_free_pair()`：
 在释放前同时成功绑定 mgmt 与 mgmt+1；单独复跑与第二次 `gate-full` 均通过。
 
-**证据三态**：已验证（上述命令与 EXIT=0）；未验证（推断）：真实浏览器交互仍需人工打开
-`http://127.0.0.1:<rest.bind>/`（本环境未安装浏览器自动化）；不可达：无。
+**收口复审（同日）**：契约夹具、错误 `details[].message`、`effective_variables` 补字段与悬空组
+409 修复后再次执行 `just gate-full`，**EXIT=0**；`config_crud_e2e` 增至 **11 passed**。
+真实浏览器交互由 Chromium headless + CDP 完成 12/12（证据见 T7.4–T7.6 补充节），不再是未验证项。
+
+**证据三态**：已验证（上述命令与 EXIT=0；浏览器 12/12）；未验证：无；不可达：无。

@@ -39,12 +39,16 @@ impl ConfigError {
     }
 
     pub fn validation(pointer: impl Into<String>, message: impl Into<String>) -> Self {
+        let pointer = pointer.into();
+        let message = message.into();
         let mut error = Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "validation_error",
-            message,
+            message.clone(),
         );
-        error.details.push(json!({ "pointer": pointer.into() }));
+        error
+            .details
+            .push(json!({ "pointer": pointer, "message": message }));
         error
     }
 
@@ -139,14 +143,34 @@ impl ConfigError {
         if let Some(sim_core::error::Error::Validation(validation)) =
             error.downcast_ref::<sim_core::error::Error>()
         {
-            return Self::validation(validation.pointer.clone(), validation.message.clone());
+            let pointer = validation.pointer.clone();
+            let message = validation.message.clone();
+            if message.contains("already selected by driver") {
+                let mut overlap = Self::conflict("overlap_conflict", message.clone());
+                overlap
+                    .details
+                    .push(json!({ "pointer": pointer, "message": message }));
+                return overlap;
+            }
+            let code = if pointer.contains("/options/transport") {
+                "invalid_transport"
+            } else if pointer.ends_with("/bind") {
+                "invalid_bind"
+            } else if pointer.contains("/script") || pointer.contains("/default_script") {
+                "invalid_script"
+            } else {
+                "validation_error"
+            };
+            return Self::validation(pointer, message).with_code(code);
         }
         let mut mapped = Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "validation_error",
             error.to_string(),
         );
-        mapped.details.push(json!({ "pointer": "" }));
+        mapped
+            .details
+            .push(json!({ "pointer": "", "message": error.to_string() }));
         mapped
     }
 }
@@ -481,6 +505,53 @@ pub fn variable_references(plant: &PlantFile, type_id: &str, variable_id: &str) 
     references
 }
 
+/// Filter groups must still resolve after a variable/type edit. The model
+/// validates unknown groups, but that would surface as a generic 422; the API
+/// spec requires 409 `reference_conflict` with the driver pointers instead.
+pub fn dangling_filter_groups(plant: &PlantFile) -> Vec<Value> {
+    let groups = effective_groups(plant);
+    let mut references = Vec::new();
+    for (driver_id, driver) in &plant.drivers {
+        let Some(filter) = &driver.filter else {
+            continue;
+        };
+        let Some(filter_groups) = &filter.groups else {
+            continue;
+        };
+        for group in filter_groups {
+            if !groups.contains(group) {
+                references.push(json!({
+                    "kind": "filter",
+                    "id": driver_id,
+                    "group": group,
+                    "pointer": format!("/drivers/{driver_id}/filter/groups"),
+                }));
+            }
+        }
+    }
+    references
+}
+
+fn effective_groups(plant: &PlantFile) -> BTreeSet<String> {
+    let mut groups = BTreeSet::new();
+    for device in &plant.devices {
+        let Some(device_type) = plant.device_types.get(&device.device_type) else {
+            continue;
+        };
+        for variable in &device_type.variables {
+            let group = device
+                .overrides
+                .get(&variable.id)
+                .and_then(|override_cfg| override_cfg.group.as_ref())
+                .or(variable.group.as_ref());
+            if let Some(group) = group {
+                groups.insert(group.clone());
+            }
+        }
+    }
+    groups
+}
+
 pub fn mapping_points(
     options: &BTreeMap<String, serde_yaml::Value>,
     pointer: &str,
@@ -704,13 +775,18 @@ pub fn scripts(manager: &DriverManager) -> Result<Vec<Value>, ConfigError> {
     let base = source_path.parent().unwrap_or_else(|| Path::new("."));
     let root = sim_core::validate::resolve_root(base, &plant.scripts_root, "/scripts_root")
         .map_err(|error| ConfigError::from_anyhow(error.into(), manager))?;
-    let entries = std::fs::read_dir(&root).map_err(|error| {
-        ConfigError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "persistence_unavailable",
-            error.to_string(),
-        )
-    })?;
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        // A script-less plant legitimately has no scripts_root directory yet.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(ConfigError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "persistence_unavailable",
+                error.to_string(),
+            ))
+        }
+    };
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {

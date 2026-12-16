@@ -127,8 +127,8 @@ impl ApiError {
         Self::new(StatusCode::FORBIDDEN, "forbidden", message)
     }
 
-    fn conflict(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::CONFLICT, "conflict", message)
+    fn conflict_code(code: &str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, code, message)
     }
 
     fn unavailable(message: impl Into<String>) -> Self {
@@ -656,12 +656,13 @@ async fn drivers(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> 
 fn lifecycle_error(error: crate::manager::DriverLifecycleError) -> ApiError {
     match error {
         crate::manager::DriverLifecycleError::Unknown(_) => ApiError::not_found(error.to_string()),
-        // Declined rather than silently ignored: a disabled driver has no
-        // instance to act on, and a driver that refuses mid-start conflicts
-        // with the state the caller last saw.
-        crate::manager::DriverLifecycleError::Disabled(_)
-        | crate::manager::DriverLifecycleError::WrongState { .. }
-        | crate::manager::DriverLifecycleError::Driver(_) => ApiError::conflict(error.to_string()),
+        crate::manager::DriverLifecycleError::Disabled(_) => {
+            ApiError::conflict_code("driver_disabled", error.to_string())
+        }
+        crate::manager::DriverLifecycleError::WrongState { .. }
+        | crate::manager::DriverLifecycleError::Driver(_) => {
+            ApiError::conflict_code("driver_state_conflict", error.to_string())
+        }
     }
 }
 
@@ -869,7 +870,9 @@ fn map_write_error(error: WriteError) -> ApiError {
             ApiError::not_found(error.to_string())
         }
         WriteError::NotWritable(_, _) => ApiError::forbidden(error.to_string()),
-        WriteError::DeviceDisabled(_) => ApiError::conflict(error.to_string()),
+        WriteError::DeviceDisabled(_) => {
+            ApiError::conflict_code("device_disabled", error.to_string())
+        }
         WriteError::Rejected(_) | WriteError::TypeMismatch(_) => {
             ApiError::bad_request(error.to_string())
         }

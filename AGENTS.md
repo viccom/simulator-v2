@@ -132,7 +132,10 @@ Milestone 完成 = 计划中该 milestone 全部任务关闭 + 对应门禁全�
 ## 10. 当前下一步
 
 M7 已收口（T7.0–T7.7，`just gate-full` EXIT=0）：配置 API + 内嵌控制台完成，M7 测试已进入
-`gate-full`（`m7-e2e`）。Phase 2 候选（未立项）：Lua 在线编辑、日志 SSE、degraded 查询、
+`gate-full`（`m7-e2e`）。2026-12-17 复审补齐 C8 第 7/8 项：可执行 JSON 契约夹具
+`crates/simulator/tests/fixtures/config_api_contract.json`、错误 `details[].message`、
+`effective_variables` 的 `enum`/`bindings`、悬空 `filter.groups` 四条路径统一 409；Chromium
+CDP 真实浏览器验收 12/12。Phase 2 候选（未立项）：Lua 在线编辑、日志 SSE、degraded 查询、
 按驱动增量应用、模板库管理。更远候选：跨设备因果、历史数据、完整 61850/OPC UA companion、
 云/多租户/认证。协议 e2e 统一走 `just gate-full`，不得恢复固定端口表。
 

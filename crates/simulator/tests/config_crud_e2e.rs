@@ -43,6 +43,69 @@ impl Reply {
     }
 }
 
+fn matches_contract_type(value: &Value, spec: &str) -> bool {
+    if spec == "any" {
+        return true;
+    }
+    spec.split('|').any(|part| match part {
+        "null" => value.is_null(),
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "bool" => value.is_boolean(),
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        other => {
+            let inner = other
+                .strip_prefix("array<")
+                .and_then(|inner| inner.strip_suffix('>'))
+                .unwrap_or_else(|| panic!("unknown contract type {other:?}"));
+            value
+                .as_array()
+                .is_some_and(|items| items.iter().all(|item| matches_contract_type(item, inner)))
+        }
+    })
+}
+
+fn assert_dto(contract: &Value, name: &str, value: &Value, context: &str) {
+    let dto = &contract["dtos"][name];
+    assert!(dto.is_object(), "contract DTO {name:?} is missing");
+    let list = |key: &str| -> Vec<&str> {
+        dto[key]
+            .as_array()
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    };
+    let required = list("required");
+    let optional = list("optional");
+    let object = value
+        .as_object()
+        .unwrap_or_else(|| panic!("{context}: expected an object for {name}, got {value}"));
+    for key in &required {
+        assert!(
+            object.contains_key(*key),
+            "{context}: {name} is missing required key {key:?}; got {:?}",
+            object.keys().collect::<Vec<_>>()
+        );
+    }
+    for key in object.keys() {
+        assert!(
+            required.contains(&key.as_str()) || optional.contains(&key.as_str()),
+            "{context}: {name} has an undeclared key {key:?}"
+        );
+    }
+    if let Some(types) = dto["types"].as_object() {
+        for (key, spec) in types {
+            let spec = spec.as_str().expect("contract type is a string");
+            if let Some(field) = object.get(key) {
+                assert!(
+                    matches_contract_type(field, spec),
+                    "{context}: {name}.{key} expected {spec}, got {field}"
+                );
+            }
+        }
+    }
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "simulator-v2-config-crud-{}-{name}",
@@ -191,6 +254,21 @@ async fn protocols_scripts_and_if_match_contract() {
         .unwrap()
         .iter()
         .any(|option| option["key"] == "max_connections"));
+    let s7 = body["protocols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|protocol| protocol["id"] == "s7")
+        .unwrap();
+    let mappings = s7["faces"][0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["key"] == "mappings")
+        .unwrap();
+    assert_eq!(mappings["required"], true);
+    assert!(mappings["example"].is_array());
+    assert!(!mappings["item_fields"].as_array().unwrap().is_empty());
 
     let scripts = h.get("/api/v1/config/scripts");
     assert_eq!(scripts.status, 200, "{}", scripts.body);
@@ -322,10 +400,20 @@ async fn device_crud_copies_scripts_and_protects_references() {
     assert_eq!(detail.status, 200, "{}", detail.body);
     assert_eq!(detail.json()["device"]["enabled"], false);
     assert_eq!(detail.json()["device"]["bindings"]["modbus"]["unit_id"], 2);
+    assert_eq!(detail.json()["effective_variables"][0]["origin"], "type");
     assert!(!detail.json()["effective_variables"]
         .as_array()
         .unwrap()
         .is_empty());
+    let list = h.get("/api/v1/config/devices");
+    let list_json = list.json();
+    let dev1 = list_json["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["id"] == "dev1")
+        .unwrap();
+    assert_eq!(dev1["selected_by_drivers"], json!(["mb1"]));
 
     let driver = h.request(
         "POST",
@@ -380,6 +468,9 @@ async fn driver_crud_reports_resolved_and_actual_status() {
     );
     assert_eq!(disable.status, 200, "{}", disable.body);
     etag = disable.json()["etag"].as_str().unwrap().to_string();
+    let start = h.request("POST", "/api/v1/drivers/mb1/start", None, None);
+    assert_eq!(start.status, 409, "{}", start.body);
+    assert_eq!(start.json()["code"], "driver_disabled");
     assert!(disable.json()["apply"]["drivers"]
         .as_array()
         .unwrap()
@@ -400,6 +491,106 @@ async fn driver_crud_reports_resolved_and_actual_status() {
         .unwrap()
         .iter()
         .any(|driver| driver["id"] == "mb1" && driver["state"] == "running"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_variable_edit_cannot_leave_a_filter_group_dangling() {
+    let contract: Value = serde_json::from_str(include_str!("fixtures/config_api_contract.json"))
+        .expect("contract fixture is valid JSON");
+    let h = Harness::new("group-ref", "").await;
+    let mut etag = h.etag.clone();
+    let create_type = h.request(
+        "POST",
+        "/api/v1/config/device-types",
+        Some(&json!({
+            "id": "grouped",
+            "variables": [{
+                "id": "value", "type": "u16", "kind": "measurement", "access": "R",
+                "owner": "source", "group": "g1", "default": 1,
+                "source": { "constant": { "value": 1 } },
+                "bindings": { "modbus": { "kind": "holding_register", "address": 0 } }
+            }]
+        })),
+        Some(&etag),
+    );
+    assert_eq!(create_type.status, 201, "{}", create_type.body);
+    etag = create_type.json()["etag"].as_str().unwrap().to_string();
+    let create_device = h.request(
+        "POST",
+        "/api/v1/config/devices",
+        Some(
+            &json!({ "id": "devg", "type": "grouped", "bindings": { "modbus": { "unit_id": 9 } } }),
+        ),
+        Some(&etag),
+    );
+    assert_eq!(create_device.status, 201, "{}", create_device.body);
+    etag = create_device.json()["etag"].as_str().unwrap().to_string();
+    let create_driver = h.request(
+        "POST",
+        "/api/v1/config/drivers",
+        Some(&json!({
+            "id": "group-driver", "protocol": "modbus", "bind": "127.0.0.1:0",
+            "filter": { "types": ["grouped"], "groups": ["g1"] }
+        })),
+        Some(&etag),
+    );
+    assert_eq!(create_driver.status, 201, "{}", create_driver.body);
+    etag = create_driver.json()["etag"].as_str().unwrap().to_string();
+
+    let delete = h.request(
+        "DELETE",
+        "/api/v1/config/device-types/grouped/variables/value",
+        None,
+        Some(&etag),
+    );
+    assert_eq!(delete.status, 409, "{}", delete.body);
+    assert_eq!(delete.json()["code"], "reference_conflict");
+    let reference = delete.json()["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|reference| reference["pointer"] == "/drivers/group-driver/filter/groups")
+        .expect("group reference is reported")
+        .clone();
+    assert_dto(
+        &contract,
+        "error_reference",
+        &reference,
+        "dangling group reference",
+    );
+
+    // Replacing the whole type is another way to drop the group; it must be a
+    // reference conflict, not a generic 422 from model validation.
+    let type_put = h.request(
+        "PUT",
+        "/api/v1/config/device-types/grouped",
+        Some(&json!({
+            "variables": [{
+                "id": "value", "type": "u16", "kind": "measurement", "access": "R",
+                "owner": "source", "default": 1,
+                "source": { "constant": { "value": 1 } }
+            }]
+        })),
+        Some(&etag),
+    );
+    assert_eq!(type_put.status, 409, "{}", type_put.body);
+    assert_eq!(type_put.json()["code"], "reference_conflict");
+    assert!(type_put.json()["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reference| reference["pointer"] == "/drivers/group-driver/filter/groups"));
+
+    // The driver only selects devg through filter.groups, so removing the last
+    // device carrying g1 would leave the filter dangling.
+    let device_delete = h.request("DELETE", "/api/v1/config/devices/devg", None, Some(&etag));
+    assert_eq!(device_delete.status, 409, "{}", device_delete.body);
+    assert_eq!(device_delete.json()["code"], "reference_conflict");
+    assert!(device_delete.json()["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reference| reference["pointer"] == "/drivers/group-driver/filter/groups"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -533,4 +724,179 @@ async fn copy_script_without_a_template_is_invalid_script() {
     );
     assert_eq!(reply.status, 422, "{}", reply.body);
     assert_eq!(reply.json()["code"], "invalid_script");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn json_contract_fixture_matches_live_api() {
+    let contract: Value = serde_json::from_str(include_str!("fixtures/config_api_contract.json"))
+        .expect("contract fixture is valid JSON");
+    // A disabled, uncompiled mapping face keeps the contract test runnable in
+    // the default feature tier while still exercising mapped_by_drivers and
+    // resolved.projected_points.
+    let extra = r#"  s7_contract:
+    protocol: s7
+    enabled: false
+    filter: { types: [bench] }
+    options:
+      mappings:
+        - { point: dev1.setpoint, area: db, db: 1, byte: 2, type: u16 }
+"#;
+    let h = Harness::new("contract", extra).await;
+
+    let mut cache: std::collections::HashMap<String, (u16, Option<String>, Value)> =
+        std::collections::HashMap::new();
+    for check in contract["checks"].as_array().unwrap() {
+        let path = check["path"].as_str().unwrap();
+        if !cache.contains_key(path) {
+            let reply = h.get(path);
+            let header = reply.header("ETag").map(str::to_string);
+            cache.insert(path.to_string(), (reply.status, header, reply.json()));
+        }
+        let (status, header, body) = &cache[path];
+        assert_eq!(*status, 200, "GET {path}: {body}");
+        let header = header
+            .as_deref()
+            .unwrap_or_else(|| panic!("GET {path}: missing ETag header"));
+        assert_eq!(
+            header.trim_matches('"'),
+            body["etag"].as_str().unwrap(),
+            "GET {path}: ETag header does not match the body"
+        );
+        let at = check["at"].as_str().unwrap();
+        let value = if at.is_empty() {
+            body.clone()
+        } else {
+            body.pointer(at)
+                .unwrap_or_else(|| panic!("GET {path}: no value at {at:?} in {body}"))
+                .clone()
+        };
+        assert_dto(
+            &contract,
+            check["dto"].as_str().unwrap(),
+            &value,
+            &format!("GET {path} at {at:?}"),
+        );
+    }
+
+    // Default features do not compile the S7 face; it must still be listed,
+    // with compiled:false, so the console can show it as unavailable.
+    let protocols = &cache["/api/v1/config/protocols"].2;
+    let s7 = protocols["protocols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|protocol| protocol["id"] == "s7")
+        .expect("s7 is always listed");
+    assert_eq!(s7["compiled"], false);
+    assert!(s7["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|face| face["compiled"] == false));
+
+    let patch = h.request(
+        "PATCH",
+        "/api/v1/config/devices/dev1",
+        Some(&json!({ "enabled": true })),
+        Some(&h.etag),
+    );
+    assert_eq!(patch.status, 200, "{}", patch.body);
+    let body = patch.json();
+    assert_dto(&contract, "write_envelope", &body, "PATCH device");
+    assert_dto(
+        &contract,
+        "device_config",
+        &body["device"],
+        "PATCH device/device",
+    );
+    assert_dto(
+        &contract,
+        "apply_report",
+        &body["apply"],
+        "PATCH device/apply",
+    );
+    assert_dto(
+        &contract,
+        "apply_driver",
+        &body["apply"]["drivers"][0],
+        "PATCH device/apply/drivers/0",
+    );
+    let mut etag = body["etag"].as_str().unwrap().to_string();
+
+    let create = h.request(
+        "POST",
+        "/api/v1/config/devices",
+        Some(&json!({
+            "id": "dev2", "type": "bench",
+            "bindings": { "modbus": { "unit_id": 2 } }
+        })),
+        Some(&etag),
+    );
+    assert_eq!(create.status, 201, "{}", create.body);
+    let body = create.json();
+    assert_dto(&contract, "write_envelope", &body, "POST device");
+    assert_dto(
+        &contract,
+        "device_config",
+        &body["device"],
+        "POST device/device",
+    );
+    etag = body["etag"].as_str().unwrap().to_string();
+
+    let delete = h.request("DELETE", "/api/v1/config/devices/dev2", None, Some(&etag));
+    assert_eq!(delete.status, 200, "{}", delete.body);
+    let body = delete.json();
+    assert_dto(&contract, "write_envelope", &body, "DELETE device");
+    let warnings = body["warnings"].as_array().unwrap();
+    for warning in warnings {
+        assert_dto(&contract, "write_warning", warning, "DELETE device/warning");
+    }
+    assert!(warnings
+        .iter()
+        .any(|warning| warning["code"] == "device_unselected"));
+    let etag = body["etag"].as_str().unwrap().to_string();
+
+    let missing = h.get("/api/v1/config/devices/nope");
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    assert_dto(
+        &contract,
+        "error_envelope",
+        &missing.json(),
+        "GET missing device",
+    );
+
+    let invalid = h.request(
+        "POST",
+        "/api/v1/config/device-types",
+        Some(&json!({ "variables": [] })),
+        Some(&etag),
+    );
+    assert_eq!(invalid.status, 422, "{}", invalid.body);
+    let body = invalid.json();
+    assert_dto(&contract, "error_envelope", &body, "POST invalid type");
+    assert_dto(
+        &contract,
+        "error_detail",
+        &body["details"][0],
+        "POST invalid type/details/0",
+    );
+    assert_eq!(body["details"][0]["pointer"], "/id");
+    assert!(body["details"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("required"));
+
+    let no_match = h.request(
+        "POST",
+        "/api/v1/config/device-types",
+        Some(&json!({ "id": "x", "variables": [] })),
+        None,
+    );
+    assert_eq!(no_match.status, 428, "{}", no_match.body);
+    assert_dto(
+        &contract,
+        "error_envelope",
+        &no_match.json(),
+        "POST without If-Match",
+    );
 }

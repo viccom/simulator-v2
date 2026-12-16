@@ -14,10 +14,10 @@ use sim_core::config::*;
 use sim_core::model::Model;
 
 use crate::config_service::{
-    allocate_bindings, device_references, device_type_summary, device_type_view,
-    merge_allocated_bindings, plant_for_response, redact_driver_options, require_if_match,
-    resolved, restore_secrets, save, script_transaction, scripts, type_references,
-    validate_candidate, variable_references, ConfigError,
+    allocate_bindings, dangling_filter_groups, device_references, device_type_summary,
+    device_type_view, merge_allocated_bindings, plant_for_response, redact_driver_options,
+    require_if_match, resolved, restore_secrets, save, script_transaction, scripts,
+    type_references, validate_candidate, variable_references, ConfigError,
 };
 use crate::manager::SaveOutcome;
 use crate::rest::{lock_manager, AppState};
@@ -83,6 +83,21 @@ impl IntoResponse for ConfigError {
 
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T, ConfigError> {
     serde_json::from_value(value).map_err(|error| ConfigError::validation("", error.to_string()))
+}
+
+fn reject_dangling_groups(plant: &PlantFile) -> Result<(), ConfigError> {
+    let references = dangling_filter_groups(plant);
+    if references.is_empty() {
+        return Ok(());
+    }
+    let mut error = ConfigError::conflict(
+        "reference_conflict",
+        "a driver filter.groups entry would no longer resolve",
+    );
+    error
+        .extra
+        .insert("references".into(), Value::Array(references));
+    Err(error)
 }
 
 fn with_etag(etag: &str, value: Value) -> Response {
@@ -200,15 +215,15 @@ fn protocol_capability(protocol: Protocol) -> Value {
                             crate::capability::ValueKind::Any => "json",
                         },
                         "required": spec.required,
-                        "default": spec.default,
+                        "default": option_default(protocol, transport, spec.name),
                         "min": spec.min,
                         "max": spec.max,
                         "enum": spec.values,
                         "secret": spec.secret,
                         "advanced": false,
-                        "description": "",
-                        "example": null,
-                        "item_fields": [],
+                        "description": option_description(spec.name),
+                        "example": option_example(protocol, spec.name),
+                        "item_fields": option_item_fields(protocol, spec.name),
                     })
                 })
                 .collect();
@@ -271,6 +286,151 @@ fn protocol_capability(protocol: Protocol) -> Value {
         "default_transport": default.as_str(),
         "faces": faces,
     })
+}
+
+fn option_default(
+    protocol: Protocol,
+    transport: sim_core::transport::Transport,
+    key: &str,
+) -> Value {
+    match key {
+        "transport" => json!(transport.as_str()),
+        "max_connections" => json!(match protocol {
+            Protocol::Modbus => 50,
+            Protocol::Iec104 => 8,
+            _ => 16,
+        }),
+        "idle_timeout_s" => json!(300),
+        "push_ms" => json!(200),
+        "cpu_state" => json!("run"),
+        "frame" => json!("auto"),
+        "word_order" => json!("low_high"),
+        "node" => json!(1),
+        "data_rate_fps" => json!(25),
+        "t1_ms" => json!(15000),
+        "t2_ms" => json!(10000),
+        "t3_ms" => json!(20000),
+        "k" => json!(12),
+        "w" => json!(8),
+        "link_addr" => json!(1),
+        "station" if protocol == Protocol::Dlt645 => json!("000000000001"),
+        "station" => json!(2),
+        "baud" if protocol == Protocol::Dlt645 => json!(2400),
+        "baud" => json!(9600),
+        "data_bits" => json!(8),
+        "stop_bits" => json!(1),
+        "parity"
+            if matches!(
+                protocol,
+                Protocol::Dlt645 | Protocol::Iec101 | Protocol::S7Ppi
+            ) =>
+        {
+            json!("even")
+        }
+        "parity" => json!("none"),
+        "max_pdu_size" => json!(1024),
+        "device_sap" => json!(1),
+        "authentication" | "security" => json!("none"),
+        "run_idle_header" | "anonymous" => json!(true),
+        "trust_client_certs" => json!(false),
+        _ => Value::Null,
+    }
+}
+
+fn option_description(key: &str) -> &'static str {
+    match key {
+        "transport" => "tcp or rtu (serial line)",
+        "max_connections" => "maximum concurrent client connections",
+        "idle_timeout_s" => "idle connection timeout in seconds",
+        "push_ms" => "change notification / scan interval in milliseconds",
+        "mappings" => "point-to-address mapping table",
+        "tags" => "EtherNet/IP explicit tag table",
+        "assemblies" => "EtherNet/IP Class 1 assembly table",
+        "assembly_points" => "EtherNet/IP assembly member table",
+        "objects" => "DLMS/COSEM object table",
+        "channels" => "PMU channel table",
+        "station" => "station / meter address",
+        "password" => "write/authentication password",
+        "security_policies" => "OPC UA security policies",
+        "users" => "OPC UA user identities",
+        "certificate" | "private_key" => {
+            "certificate/private-key file path (not returned by the API)"
+        }
+        _ => "",
+    }
+}
+
+fn option_example(protocol: Protocol, key: &str) -> Value {
+    match (protocol, key) {
+        (Protocol::S7, "mappings") => json!([
+            { "point": "dev1.temperature", "area": "db", "db": 1, "byte": 0, "type": "f32" }
+        ]),
+        (Protocol::S7Ppi, "mappings") => json!([
+            { "point": "dev1.value", "area": "v", "byte": 0, "type": "u16" }
+        ]),
+        (Protocol::Melsec, "mappings") => json!([
+            { "point": "dev1.flow", "device": "D", "address": 100, "type": "u16" }
+        ]),
+        (Protocol::Fins, "mappings") => json!([
+            { "point": "dev1.flow", "area": "DM", "address": 100, "type": "u16" }
+        ]),
+        (Protocol::Dlt645, "mappings") => json!([
+            { "point": "meter1.energy", "di": "00010000" }
+        ]),
+        (Protocol::Eip, "tags") => json!([
+            { "point": "dev1.temperature", "tag": "Temp", "type": "real" }
+        ]),
+        (Protocol::Eip, "assemblies") => json!([
+            { "name": "Input", "instance": 100, "size": 32 }
+        ]),
+        (Protocol::Eip, "assembly_points") => json!([
+            { "assembly": "Input", "point": "dev1.temperature", "offset": 0, "type": "real" }
+        ]),
+        (Protocol::Dlms, "objects") => json!([
+            { "obis": "1-0:1.8.0*255", "class_id": 3, "point": "meter1.energy" }
+        ]),
+        (Protocol::Pmu, "channels") => json!({
+            "idcode": "SIMPMU1",
+            "stn": "SIM-STN",
+            "phasors": [{ "name": "Ua", "re": "pmu.ua_re", "im": "pmu.ua_im" }],
+            "freq": "pmu.freq",
+            "dfreq": "pmu.rocof"
+        }),
+        _ => Value::Null,
+    }
+}
+
+fn option_item_fields(protocol: Protocol, key: &str) -> Value {
+    match (protocol, key) {
+        (_, "mappings") => json!([
+            { "key": "point", "type": "string", "required": true },
+            { "key": "area", "type": "string", "required": false },
+            { "key": "device", "type": "string", "required": false },
+            { "key": "db", "type": "u64", "required": false },
+            { "key": "address", "type": "u64", "required": false },
+            { "key": "byte", "type": "u64", "required": false },
+            { "key": "bit", "type": "u64", "required": false },
+            { "key": "di", "type": "string", "required": false },
+            { "key": "type", "type": "string", "required": false }
+        ]),
+        (_, "tags") => json!([
+            { "key": "point", "type": "string", "required": true },
+            { "key": "tag", "type": "string", "required": true },
+            { "key": "type", "type": "string", "required": true }
+        ]),
+        (_, "objects") => json!([
+            { "key": "obis", "type": "string", "required": true },
+            { "key": "class_id", "type": "u64", "required": true },
+            { "key": "point", "type": "string", "required": false },
+            { "key": "text", "type": "string", "required": false }
+        ]),
+        (_, "channels") => json!([
+            { "key": "idcode", "type": "string", "required": true },
+            { "key": "stn", "type": "string", "required": true },
+            { "key": "phasors", "type": "array", "required": true }
+        ]),
+        _ => json!([]),
+    }
 }
 
 async fn script_list(State(state): State<Arc<AppState>>) -> Result<Response, ConfigError> {
@@ -394,6 +554,7 @@ async fn device_type_create(
         ));
     }
     plant.device_types.insert(id.clone(), cfg.clone());
+    reject_dangling_groups(&plant)?;
     let outcome = save(&mut manager, plant, Vec::new(), Vec::new())?;
     Ok((
         StatusCode::CREATED,
@@ -424,6 +585,7 @@ async fn device_type_put(
         )));
     }
     plant.device_types.insert(id.clone(), cfg.clone());
+    reject_dangling_groups(&plant)?;
     let outcome = save(&mut manager, plant, Vec::new(), Vec::new())?;
     Ok(Json(applied(
         outcome,
@@ -455,6 +617,7 @@ async fn device_type_delete(
         return Err(error);
     }
     plant.device_types.remove(&id);
+    reject_dangling_groups(&plant)?;
     let outcome = save(&mut manager, plant, Vec::new(), Vec::new())?;
     Ok(Json(applied(outcome, json!({ "deleted": true }))).into_response())
 }
@@ -532,6 +695,7 @@ async fn variable_put(
         .find(|existing| existing.id == variable_id)
         .ok_or_else(|| ConfigError::not_found(format!("unknown variable {variable_id:?}")))?;
     *slot = variable.clone();
+    reject_dangling_groups(&plant)?;
     let outcome = save(&mut manager, plant, Vec::new(), Vec::new())?;
     Ok(Json(applied(outcome, json!({ "variable": variable }))).into_response())
 }
@@ -562,6 +726,7 @@ async fn variable_delete(
         return Err(error);
     }
     cfg.variables.remove(index);
+    reject_dangling_groups(&plant)?;
     let outcome = save(&mut manager, plant, Vec::new(), Vec::new())?;
     Ok(Json(applied(outcome, json!({ "deleted": true }))).into_response())
 }
@@ -601,7 +766,14 @@ async fn device_get(
             device
                 .variables
                 .iter()
-                .map(variable_json)
+                .map(|variable| {
+                    let origin = if device.cfg.overrides.contains_key(&variable.id) {
+                        "override"
+                    } else {
+                        "type"
+                    };
+                    variable_json(variable, origin)
+                })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -794,6 +966,7 @@ async fn device_delete(
         })]
     };
     plant.devices.remove(index);
+    reject_dangling_groups(&plant)?;
     let outcome = save(&mut manager, plant, Vec::new(), warnings)?;
     Ok(Json(applied(outcome, json!({ "deleted": true }))).into_response())
 }
@@ -1044,8 +1217,8 @@ fn device_summary(plant: &PlantFile, device: &DeviceCfg) -> Value {
         "script": device.script,
         "tick_ms": tick_ms,
         "variable_count": variable_count,
-        "selected_by_drivers": selected_by_drivers(plant, &device.id),
-        "mapped_by_drivers": mapped_by_drivers(plant, &device.id),
+        "selected_by_drivers": driver_ids(selected_by_drivers(plant, &device.id)),
+        "mapped_by_drivers": driver_ids(mapped_by_drivers(plant, &device.id)),
     })
 }
 
@@ -1056,9 +1229,14 @@ fn device_config_view(plant: &PlantFile, device: &DeviceCfg) -> Value {
         .get(&device.device_type)
         .map(|device_type| device_type.variables.len())
         .unwrap_or(0));
-    value["selected_by_drivers"] = json!(selected_by_drivers(plant, &device.id));
-    value["mapped_by_drivers"] = json!(mapped_by_drivers(plant, &device.id));
     value
+}
+
+fn driver_ids(drivers: Vec<Value>) -> Vec<String> {
+    drivers
+        .iter()
+        .filter_map(|driver| driver["id"].as_str().map(str::to_string))
+        .collect()
 }
 
 fn selected_by_drivers(plant: &PlantFile, device_id: &str) -> Vec<Value> {
@@ -1153,7 +1331,7 @@ fn driver_view(id: &str, driver: &DriverCfg) -> Value {
     })
 }
 
-fn variable_json(variable: &sim_core::model::VariableDef) -> Value {
+fn variable_json(variable: &sim_core::model::VariableDef, origin: &str) -> Value {
     json!({
         "id": variable.id,
         "type": variable.data_type.as_str(),
@@ -1165,12 +1343,15 @@ fn variable_json(variable: &sim_core::model::VariableDef) -> Value {
         "range": variable.range,
         "precision": variable.precision,
         "interval_ms": variable.interval_ms,
+        "enum": variable.enum_values,
         "default": variable.default,
         "source": variable.source,
         "script_override": variable.script_override,
         "script_writable": variable.script_writable,
         "depends_on": variable.depends_on,
+        "bindings": variable.bindings,
         "description": variable.description,
+        "origin": origin,
     })
 }
 
