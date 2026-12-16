@@ -1934,3 +1934,37 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 把声明范围判断改回运行期范围 → `driver_point_scope` + DLMS 红；DLT645 跳过 scope → e2e 红。
 
 **证据三态**：已验证（上述命令与新测试）；未验证（推断）：无；不可达：无。
+
+
+### T7.2 — C2 纯校验流水线 + C3 驱动纯校验/能力表 + C6 路径与脚本事务（M7，2026-12-17）
+
+**交付**
+
+- C2：`validate_plant_file` 补齐 schema 等价约束（device_types/devices 非空、类型变量非空、
+  precision 0..=18、lua 上下限、log 枚举、rest `host:port`、epoch/interval 范围）；
+  `validate_model` 对所有 `device_types`（含未被实例化）执行 owner/access/source、range、
+  interval、depends_on、默认脚本存在性检查，并对全部 source（含 disabled 设备）调用
+  `CompiledSource::compile`；`sim_lua::validate_model` 追加未使用类型默认脚本的 dry-run。
+- C3：新增 `simulator/capability.rs` 能力表（12 协议 × transport × options 类型/范围/枚举/
+  secret/mapping point paths）；`validate_driver_configs_report` 校验 enabled+disabled 驱动，
+  disabled 未编入协议返回 `protocol_not_compiled` warning；Modbus/OPC UA/IEC104 新增纯
+  `validate_config`，校验期不创建 listener；非法枚举在解析器内也直接拒绝。
+- C6：`validate::resolve_root` 拒绝绝对路径、`..`、symlink 越界；`ScriptTxn` 对
+  `copy_script` 的创建/覆盖做内存备份与自动回滚。
+
+**命令与真实输出**
+
+| 命令 | 结果 |
+|---|---|
+| `just gate` | **EXIT=0**：fmt/clippy/test/schema-check 全绿；默认档 workspace 全 ok |
+| `cargo test -j 2 -p sim-core --test config_validation` | **4 passed**（schema 约束、未使用类型、disabled source、路径/symlink） |
+| `cargo test -j 2 -p simulator --test driver_validation` | **3 passed**（占用端口下纯校验仍通过、disabled 驱动校验/可省略 bind、未编入协议 warning） |
+| `cargo test -j 2 -p simulator --lib capability` | **4 passed**（未知键、严格枚举、serial 键面、类型/范围） |
+| `cargo test -j 2 -p simulator --lib script_txn` | **4 passed**（新建/覆盖回滚、commit、路径穿越拒绝） |
+| `cargo test -j 2 -p simulator --all-features --test examples --test run_smoke --test feature_gates` | 全 ok（12 协议示例/冒烟、feature 门禁） |
+
+**兼容性说明**：`scripts_root`/`types_root` 的绝对路径此前可加载，现按 D94 拒绝；
+`examples/plant.example.yaml` 中 OPC UA 的未实现 `options.url` 已删除（此前被静默忽略，
+现按能力表拒绝）。`simulator check` 对未编入协议的 disabled 驱动输出 warning，不影响退出码。
+
+**证据三态**：已验证（上述命令与输出）；未验证（推断）：无；不可达：无。

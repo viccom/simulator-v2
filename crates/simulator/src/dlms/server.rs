@@ -300,25 +300,39 @@ impl DlmsDriver {
                 .and_then(serde_yaml::Value::as_u64)
                 .unwrap_or(fallback)
         };
-        let auth = cfg_driver
+        let auth = match cfg_driver
             .options
             .get("authentication")
             .and_then(serde_yaml::Value::as_str)
-            .map(|value| match value {
+        {
+            None => DlmsAuth::default(),
+            Some(value) => match value {
                 "low" => DlmsAuth::Low,
                 "high_gmac" => DlmsAuth::HighGmac,
-                _ => DlmsAuth::None,
-            })
-            .unwrap_or_default();
-        let security = cfg_driver
+                "none" => DlmsAuth::None,
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "/drivers/{driver_id}/options/authentication must be none, low or high_gmac (got {other:?})"
+                    ))
+                }
+            },
+        };
+        let security = match cfg_driver
             .options
             .get("security")
             .and_then(serde_yaml::Value::as_str)
-            .map(|value| match value {
+        {
+            None => DlmsSecurity::default(),
+            Some(value) => match value {
                 "encrypted" => DlmsSecurity::Encrypted,
-                _ => DlmsSecurity::None,
-            })
-            .unwrap_or_default();
+                "none" => DlmsSecurity::None,
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "/drivers/{driver_id}/options/security must be none or encrypted (got {other:?})"
+                    ))
+                }
+            },
+        };
         let opt_str = |key: &str| -> Option<String> {
             cfg_driver
                 .options

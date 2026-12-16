@@ -401,6 +401,16 @@ pub fn require_paths(model: &Model) -> Vec<std::path::PathBuf> {
 
 pub fn validate_model(model: &Model) -> Result<()> {
     let roots = require_paths(model);
+    // A device type may be instantiated only later (or not at all yet), but its
+    // default script is still part of the configuration. Dry-run it under the
+    // global Lua limits so an unused type cannot hide a syntax error (D94/C2).
+    for device_type in model.device_types.values() {
+        let Some(script_name) = &device_type.default_script else {
+            continue;
+        };
+        let script = loader::load_script(&model.scripts_root, script_name)?;
+        script.dry_run_with_roots(&model.lua, &roots)?;
+    }
     for device in model.devices.values() {
         let Some(script_name) = &device.script else {
             continue;

@@ -108,6 +108,29 @@ pub struct Iec104Server {
 }
 
 impl Iec104Server {
+    /// Parse the option table, map and supervision timers without binding
+    /// (D92/C3).
+    pub fn validate_config(model: &Model, driver_id: &str) -> anyhow::Result<()> {
+        let cfg = model
+            .drivers
+            .get(driver_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?;
+        if cfg.protocol != Protocol::Iec104 {
+            anyhow::bail!("driver {driver_id:?} is not iec104");
+        }
+        let bind = cfg
+            .bind
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("iec104 driver {driver_id:?} has no bind"))?;
+        sim_core::validate::validate_host_port(bind, &format!("/drivers/{driver_id}/bind"))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        model
+            .iec104_map(driver_id)
+            .ok_or_else(|| anyhow::anyhow!("iec104 projection {driver_id:?} missing"))?;
+        Config::from_model(model, driver_id)?;
+        Ok(())
+    }
+
     pub fn bind(model: &Model, driver_id: &str) -> anyhow::Result<Self> {
         let cfg = model
             .drivers

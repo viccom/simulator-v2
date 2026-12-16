@@ -27,34 +27,33 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn project(scripts_root: &Path) -> String {
-    format!(
-        r#"
+fn project() -> String {
+    r#"
 version: 1
-plant: {{ id: instances-bench }}
-simulation: {{ tick_ms: 10, clock: real, epoch_ms: 0 }}
+plant: { id: instances-bench }
+simulation: { tick_ms: 10, clock: real, epoch_ms: 0 }
 # The file watcher is off on purpose: with it on, the loop would hot-reload an
 # edited script by itself and these reload tests would pass without the endpoint.
-lua: {{ watch: false, fail_threshold: 2 }}
-log: {{ level: error }}
-scripts_root: "{}"
-rest: {{ enabled: true, bind: "127.0.0.1:0" }}
+lua: { watch: false, fail_threshold: 2 }
+log: { level: error }
+scripts_root: scripts
+rest: { enabled: true, bind: "127.0.0.1:0" }
 device_types:
   bench:
     variables:
-      - {{ id: value, type: u16, kind: measurement, access: R, owner: source, default: 7,
-          source: {{ constant: {{ value: 7 }} }},
-          bindings: {{ modbus: {{ kind: input_register, address: 0 }} }} }}
-      - {{ id: setpoint, type: u16, kind: control, access: RW, owner: client, default: 0,
-          bindings: {{ modbus: {{ kind: holding_register, address: 0 }} }} }}
+      - { id: value, type: u16, kind: measurement, access: R, owner: source, default: 7,
+          source: { constant: { value: 7 } },
+          bindings: { modbus: { kind: input_register, address: 0 } } }
+      - { id: setpoint, type: u16, kind: control, access: RW, owner: client, default: 0,
+          bindings: { modbus: { kind: holding_register, address: 0 } } }
   scripted:
     default_script: tick.lua
     variables:
-      - {{ id: level, type: f32, kind: measurement, access: R, owner: script }}
+      - { id: level, type: f32, kind: measurement, access: R, owner: script }
 devices:
-  - {{ id: bench1, type: bench, bindings: {{ modbus: {{ unit_id: 1 }} }} }}
-  - {{ id: bench2, type: bench, bindings: {{ modbus: {{ unit_id: 2 }} }} }}
-  - {{ id: tank, type: scripted, tick_ms: 200 }}
+  - { id: bench1, type: bench, bindings: { modbus: { unit_id: 1 } } }
+  - { id: bench2, type: bench, bindings: { modbus: { unit_id: 2 } } }
+  - { id: tank, type: scripted, tick_ms: 200 }
 drivers:
   mb1:
     protocol: modbus
@@ -69,9 +68,8 @@ drivers:
     bind: "127.0.0.1:0"
     devices: [bench1]
     enabled: false
-"#,
-        scripts_root.display()
-    )
+"#
+    .to_string()
 }
 
 fn write_scripts(dir: &Path) -> PathBuf {
@@ -95,9 +93,9 @@ struct Harness {
 impl Harness {
     async fn new(name: &str) -> Self {
         let dir = temp_dir(name);
-        let scripts = write_scripts(&dir);
+        write_scripts(&dir);
         let path = dir.join("plant.yaml");
-        fs::write(&path, project(&scripts)).unwrap();
+        fs::write(&path, project()).unwrap();
         let model = Arc::new(
             Model::load(&path).unwrap_or_else(|error| panic!("fixture must load: {error}")),
         );

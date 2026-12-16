@@ -1,5 +1,6 @@
 //! Simulator runtime, protocol drivers, and REST service.
 
+pub mod capability;
 #[cfg(feature = "dlms")]
 pub mod dlms;
 #[cfg(feature = "dlt645")]
@@ -36,6 +37,7 @@ pub mod runner;
 pub mod s7;
 #[cfg(feature = "s7-ppi")]
 pub mod s7ppi;
+pub mod script_txn;
 #[cfg(any(
     feature = "iec101",
     feature = "s7-ppi",

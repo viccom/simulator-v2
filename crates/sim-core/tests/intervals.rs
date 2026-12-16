@@ -333,7 +333,12 @@ devices:
         error.contains("interval_ms is only valid for owner: source"),
         "{error}"
     );
-    assert!(error.contains("/devices/dev1/variables/value"), "{error}");
+    // C2 validates the type declaration even when a device instantiates it,
+    // so the first pointer is the type definition that carries the mistake.
+    assert!(
+        error.contains("/device_types/bench/variables/value"),
+        "{error}"
+    );
 
     fs::remove_file(path).ok();
 }

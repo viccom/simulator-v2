@@ -108,25 +108,39 @@ impl MelsecServer {
                 .and_then(serde_yaml::Value::as_u64)
                 .unwrap_or(fallback)
         };
-        let frame = cfg_driver
+        let frame = match cfg_driver
             .options
             .get("frame")
             .and_then(serde_yaml::Value::as_str)
-            .map(|value| match value {
+        {
+            None => MelsecFrame::default(),
+            Some(value) => match value {
                 "3e" => MelsecFrame::ThreeE,
                 "4e" => MelsecFrame::FourE,
-                _ => MelsecFrame::Auto,
-            })
-            .unwrap_or_default();
-        let order = cfg_driver
+                "auto" => MelsecFrame::Auto,
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "/drivers/{driver_id}/options/frame must be auto, 3e or 4e (got {other:?})"
+                    ))
+                }
+            },
+        };
+        let order = match cfg_driver
             .options
             .get("word_order")
             .and_then(serde_yaml::Value::as_str)
-            .map(|value| match value {
+        {
+            None => MelsecWordOrder::default(),
+            Some(value) => match value {
                 "high_low" => MelsecWordOrder::HighLow,
-                _ => MelsecWordOrder::LowHigh,
-            })
-            .unwrap_or_default();
+                "low_high" => MelsecWordOrder::LowHigh,
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "/drivers/{driver_id}/options/word_order must be low_high or high_low (got {other:?})"
+                    ))
+                }
+            },
+        };
         let maps: Vec<MelsecMap> = cfg_driver
             .options
             .get("mappings")

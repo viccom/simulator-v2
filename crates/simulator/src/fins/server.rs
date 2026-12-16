@@ -128,15 +128,22 @@ impl FinsServer {
                 "/drivers/{driver_id}/options/node must be 1..=254 (got {node})"
             ));
         }
-        let order = cfg_driver
+        let order = match cfg_driver
             .options
             .get("word_order")
             .and_then(serde_yaml::Value::as_str)
-            .map(|value| match value {
+        {
+            None => FinsWordOrder::default(),
+            Some(value) => match value {
                 "high_low" => FinsWordOrder::HighLow,
-                _ => FinsWordOrder::LowHigh,
-            })
-            .unwrap_or_default();
+                "low_high" => FinsWordOrder::LowHigh,
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "/drivers/{driver_id}/options/word_order must be low_high or high_low (got {other:?})"
+                    ))
+                }
+            },
+        };
         let maps: Vec<FinsMap> = cfg_driver
             .options
             .get("mappings")

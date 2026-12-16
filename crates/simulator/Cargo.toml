@@ -59,6 +59,13 @@ path = "tests/driver_manager.rs"
 required-features = ["modbus"]
 
 [[test]]
+name = "driver_validation"
+path = "tests/driver_validation.rs"
+# C3 validation is exercised through Modbus and the default feature set;
+# the uncompiled-face warning case is compiled out when `pmu` is present.
+required-features = ["modbus"]
+
+[[test]]
 name = "feature_gates"
 path = "tests/feature_gates.rs"
 

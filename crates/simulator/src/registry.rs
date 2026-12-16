@@ -158,7 +158,7 @@ fn protocol_name(protocol: sim_core::config::Protocol) -> &'static str {
 /// Modbus TCP and Modbus RTU are separate faces (D56): the RTU face needs the
 /// `modbus-rtu` feature on top of `modbus`, so an RTU instance is `Unsupported`
 /// in a default build instead of silently opening no port.
-fn face_compiled(protocol: sim_core::config::Protocol, transport: Transport) -> bool {
+pub(crate) fn face_compiled(protocol: sim_core::config::Protocol, transport: Transport) -> bool {
     use sim_core::config::Protocol;
     // Each arm names the features gating its driver module. Reserved faces
     // (pmu/s7/eip/melsec/fins/dlms, and rtu on a non-Modbus protocol) fall

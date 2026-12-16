@@ -66,6 +66,30 @@ pub struct OpcuaServer {
 static INSTANCE: AtomicU64 = AtomicU64::new(0);
 
 impl OpcuaServer {
+    /// Resolve every option and the selected device set without binding a
+    /// socket (D92/C3).
+    pub fn validate_config(model: &Model, driver_id: &str) -> anyhow::Result<()> {
+        let cfg = model
+            .drivers
+            .get(driver_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?;
+        if cfg.protocol != Protocol::Opcua {
+            anyhow::bail!("driver {driver_id:?} is not opcua");
+        }
+        let bind = cfg
+            .bind
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("opcua driver {driver_id:?} has no bind"))?;
+        sim_core::validate::validate_host_port(bind, &format!("/drivers/{driver_id}/bind"))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        parse_host_port(bind)?;
+        sim_core::validate::driver_device_set(model, driver_id, cfg)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        OpcuaSecurity::from_options(&cfg.options, &format!("/drivers/{driver_id}/options"))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        Ok(())
+    }
+
     /// The pki directory this instance keeps its own certificate in.
     ///
     /// Public because a test that supplies its own certificate pair has to find the

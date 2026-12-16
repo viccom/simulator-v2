@@ -117,8 +117,6 @@ drivers:
     protocol: opcua
     bind: "0.0.0.0:4840"
     devices: ["*"]
-    options:
-      url: "opc.tcp://127.0.0.1:4840"
 
   iec104_main:
     protocol: iec104

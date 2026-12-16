@@ -71,7 +71,12 @@ fn load_and_validate(path: &str) -> anyhow::Result<Model> {
     // `Registry::validate_all` only sees `bind` + feature availability; the
     // per-face constructors are what reject a missing mapping table or a bad
     // COSEM object list, so `check` has to reach them too (no sockets open here).
-    simulator::manager::validate_driver_configs(&model)?;
+    for warning in simulator::manager::validate_driver_configs_report(&model)? {
+        eprintln!(
+            "warning: driver {}: {} ({})",
+            warning.driver, warning.message, warning.code
+        );
+    }
     Ok(model)
 }
 

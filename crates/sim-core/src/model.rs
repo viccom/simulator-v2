@@ -86,8 +86,8 @@ impl Model {
         validate::validate_plant_file(&file)?;
         let raw_file = file.clone();
         let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let scripts_root = base_dir.join(&file.scripts_root);
-        let types_root = base_dir.join(&file.types_root);
+        let scripts_root = validate::resolve_root(base_dir, &file.scripts_root, "/scripts_root")?;
+        let types_root = validate::resolve_root(base_dir, &file.types_root, "/types_root")?;
 
         let mut device_types = BTreeMap::new();
         for (id, cfg) in &file.device_types {

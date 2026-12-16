@@ -95,15 +95,22 @@ impl S7Server {
         };
         let max_connections = number("max_connections", 16);
         let idle_timeout_s = number("idle_timeout_s", 300);
-        let cpu_state = cfg_driver
+        let cpu_state = match cfg_driver
             .options
             .get("cpu_state")
             .and_then(serde_yaml::Value::as_str)
-            .map(|value| match value {
+        {
+            None => S7CpuState::default(),
+            Some(value) => match value {
                 "stop" => S7CpuState::Stop,
-                _ => S7CpuState::Run,
-            })
-            .unwrap_or_default();
+                "run" => S7CpuState::Run,
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "/drivers/{driver_id}/options/cpu_state must be run or stop (got {other:?})"
+                    ))
+                }
+            },
+        };
         let maps: Vec<S7Map> = cfg_driver
             .options
             .get("mappings")

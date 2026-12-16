@@ -21,7 +21,8 @@ drivers: { ... }
 - `version` 只支持 `1`（pre-release）。
 - `simulation.clock`：`real` 按墙钟推进；`virtual` 每个 tick 固定推进 `tick_ms`（确定性测试）。
 - `simulation.seed`：根种子；随机源按 FNV-1a 派生设备/变量流（D18）。
-- `scripts_root`/`types_root`：相对**配置文件所在目录**。
+- `scripts_root`/`types_root`：相对**配置文件所在目录**；不得是绝对路径、不得含 `..`，
+  规范化后必须仍位于 plant 文件目录内，指向目录外的符号链接也会被拒绝（D94/C6）。
 - `rest.enabled: false` 关闭 REST；禁止用 `bind: "off"` 魔法（D26）。
 - `rest.enable_web`：schema 接受，**当前实现仍不读取**（D62）；M7 按 D90 激活为内嵌控制台开关，在那之前设不设都无效果。关闭 REST 用 `rest.enabled: false`。
 
@@ -420,8 +421,21 @@ just schema-check                   # 所有 examples 与 types 模板
 just gate-full                      # 全量门禁
 ```
 
-`check` 与 `run` 走**同一条驱动解析路径**（D84）：除了「enabled driver 必须有 bind、
-该协议面必须编入」之外，`check` 还会对每个启用驱动执行一次各面的 `bind` 构造器，
-因此缺 `mappings`、DLMS 对象表非法、EIP assembly 重叠这类问题会在 `check` 阶段报出，
-而不是等到启动时。构造器只解析配置，**不打开任何 socket**——监听器在 `start` 里创建，
-所以 `check` 仍可在无端口的机器上运行（D31）。
+`check` 与 `run` 走**同一套纯配置解析**（D84/D92）：除了「enabled driver 必须有 bind、
+该协议面必须编入」之外，`check` 现在会校验**所有驱动（含 disabled）**的 transport、
+bind 形态、options、设备选择与映射表。Modbus TCP、OPC UA、IEC104 使用各自新增的
+`validate_config`，不创建监听器；其余协议面的 `bind` 构造器本来就只解析配置。
+因此缺 `mappings`、DLMS 对象表非法、EIP assembly 重叠、S7 上误写 `link_addr`
+这类问题都会在 `check`/配置保存阶段报出，而不是等到启动时。
+
+同一阶段还会：
+
+- 校验未实例化的 `device_types`（变量 owner/access/source、range/precision/interval、
+  `depends_on`、默认脚本存在且可 dry-run）；
+- 编译所有 `owner: source` 的 `CompiledSource`，包括 disabled 设备和未使用类型；
+- 严格校验能力表声明的 options 类型/范围/枚举；不认识的键直接拒绝，不再静默默认
+  （如 `frame`、`word_order`、`cpu_state`、`authentication`、`security`）。
+
+disabled 驱动若使用当前二进制未编入的协议面是合法配置，`check` 输出
+`protocol_not_compiled` warning；把它改为 `enabled: true` 则拒绝。监听器仍只在
+`start` 创建，所以 `check` 可在无端口/无串口的机器上运行（D31）。

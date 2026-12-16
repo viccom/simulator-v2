@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 
 use crate::config::*;
 use crate::error::{Error, Result, ValidationError};
 use crate::iec104_flow::Iec104Flow;
 use crate::model::{Model, VariableDef};
 use crate::opcua_security::OpcuaSecurity;
+use crate::source::CompiledSource;
 use crate::transport::{parse_transport, validate_serial_bind, Transport};
 
 pub fn validate_plant_file(file: &PlantFile) -> Result<()> {
@@ -18,6 +20,16 @@ pub fn validate_plant_file(file: &PlantFile) -> Result<()> {
     if file.types_root.is_empty() {
         return Err(ValidationError::new("/types_root", "must not be empty").into());
     }
+    validate_relative_root(&file.scripts_root, "/scripts_root")?;
+    validate_relative_root(&file.types_root, "/types_root")?;
+    if file.device_types.is_empty() {
+        return Err(
+            ValidationError::new("/device_types", "must declare at least one device type").into(),
+        );
+    }
+    if file.devices.is_empty() {
+        return Err(ValidationError::new("/devices", "must declare at least one device").into());
+    }
     if file.simulation.tick_ms < 10 || file.simulation.tick_ms > 60000 {
         return Err(
             ValidationError::new("/simulation/tick_ms", "must be between 10 and 60000").into(),
@@ -26,11 +38,22 @@ pub fn validate_plant_file(file: &PlantFile) -> Result<()> {
     if !(file.simulation.time_scale.is_finite() && file.simulation.time_scale > 0.0) {
         return Err(ValidationError::new("/simulation/time_scale", "must be > 0").into());
     }
+    if file.simulation.epoch_ms.is_some_and(|epoch| epoch < 0) {
+        return Err(ValidationError::new("/simulation/epoch_ms", "must be >= 0").into());
+    }
     validate_lua(&file.lua, "/lua")?;
     validate_rest(&file.rest)?;
+    validate_log(&file.log)?;
 
     for (id, device_type) in &file.device_types {
         validate_identifier(id, &format!("/device_types/{id}"))?;
+        if device_type.variables.is_empty() {
+            return Err(ValidationError::new(
+                format!("/device_types/{id}/variables"),
+                "must declare at least one variable",
+            )
+            .into());
+        }
         if let Some(script) = &device_type.default_script {
             validate_script_name(script, &format!("/device_types/{id}/default_script"))?;
         }
@@ -51,6 +74,10 @@ pub fn validate_plant_file(file: &PlantFile) -> Result<()> {
                 )
                 .into());
             }
+            validate_variable_cfg_shape(
+                variable,
+                &format!("/device_types/{id}/variables/{}", variable.id),
+            )?;
         }
     }
 
@@ -113,6 +140,21 @@ pub fn validate_model(model: &Model) -> Result<()> {
             &device_type.bindings,
             &format!("/device_types/{id}/bindings/modbus"),
         )?;
+        if let Some(script) = &device_type.default_script {
+            let path = model.scripts_root.join(script);
+            if !path.is_file() {
+                return Err(ValidationError::new(
+                    format!("/device_types/{id}/default_script"),
+                    format!("script not found: {}", path.display()),
+                )
+                .into());
+            }
+        }
+        validate_variable_list(
+            &device_type.variables,
+            &format!("/device_types/{id}/variables"),
+            model.simulation.seed,
+        )?;
     }
     for device in model.devices.values() {
         if device.tick_ms < 10 || device.tick_ms > 60000 {
@@ -123,24 +165,43 @@ pub fn validate_model(model: &Model) -> Result<()> {
             .into());
         }
         validate_lua(&device.lua, &format!("/devices/{}/lua", device.id))?;
-        let mut seen = BTreeSet::new();
-        for variable in &device.variables {
-            if !seen.insert(variable.id.clone()) {
-                return Err(ValidationError::new(
-                    format!("/devices/{}/variables/{}", device.id, variable.id),
-                    "duplicate variable id",
-                )
-                .into());
-            }
-            validate_variable(device, variable)?;
-        }
+        validate_variable_list(
+            &device.variables,
+            &format!("/devices/{}/variables", device.id),
+            model.simulation.seed,
+        )?;
     }
     validate_drivers(model)?;
     Ok(())
 }
 
-fn validate_variable(device: &crate::model::Device, variable: &VariableDef) -> Result<()> {
-    let pointer = format!("/devices/{}/variables/{}", device.id, variable.id);
+fn validate_variable_list(variables: &[VariableDef], prefix: &str, seed: u64) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for variable in variables {
+        let pointer = format!("{prefix}/{}", variable.id);
+        if !seen.insert(variable.id.clone()) {
+            return Err(
+                ValidationError::new(format!("{pointer}/id"), "duplicate variable id").into(),
+            );
+        }
+        validate_variable(variable, variables, &pointer)?;
+        if let Some(source) = &variable.source {
+            CompiledSource::compile(
+                source,
+                variable.data_type,
+                seed,
+                &format!("{pointer}/source"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_variable(
+    variable: &VariableDef,
+    siblings: &[VariableDef],
+    pointer: &str,
+) -> Result<()> {
     match variable.owner {
         Owner::Source => {
             if variable.source.is_none() {
@@ -275,11 +336,7 @@ fn validate_variable(device: &crate::model::Device, variable: &VariableDef) -> R
             )
             .into());
         }
-        if !device
-            .variables
-            .iter()
-            .any(|candidate| candidate.id == *dep)
-        {
+        if !siblings.iter().any(|candidate| candidate.id == *dep) {
             return Err(ValidationError::new(
                 format!("{pointer}/depends_on"),
                 format!("unknown dependency {dep:?}"),
@@ -462,6 +519,17 @@ pub fn driver_device_set(
     select_devices(model, driver_id, driver, false)
 }
 
+/// The configuration-declared device scope of a driver (disabled devices
+/// included). Used by pure validation to check every mapping the file names,
+/// even when the device is currently switched off.
+pub fn driver_declared_device_set(
+    model: &Model,
+    driver_id: &str,
+    driver: &DriverCfg,
+) -> Result<BTreeSet<String>> {
+    select_devices(model, driver_id, driver, true)
+}
+
 /// One `device.variable` reference read out of a driver's mapping table, tagged
 /// with the JSON Pointer that names where it was written. Every face keeps its
 /// table in a different shape (`options/mappings/0/point`,
@@ -554,62 +622,94 @@ pub fn driver_point_scope(
 
 fn validate_rest(rest: &RestCfg) -> Result<()> {
     reject_bind_off(Some(&rest.bind), "/rest/bind")?;
+    validate_host_port(&rest.bind, "/rest/bind")?;
+    Ok(())
+}
+
+fn validate_log(log: &LogCfg) -> Result<()> {
+    if !matches!(
+        log.level.as_str(),
+        "trace" | "debug" | "info" | "warn" | "error"
+    ) {
+        return Err(ValidationError::new(
+            "/log/level",
+            "must be one of trace, debug, info, warn, error",
+        )
+        .into());
+    }
+    if !matches!(log.format.as_str(), "text" | "json") {
+        return Err(ValidationError::new("/log/format", "must be one of text, json").into());
+    }
     Ok(())
 }
 
 fn validate_lua(lua: &LuaCfg, pointer: &str) -> Result<()> {
-    if lua.mem_limit_mb == 0 {
-        return Err(ValidationError::new(format!("{pointer}/mem_limit_mb"), "must be >= 1").into());
+    if !(1..=1024).contains(&lua.mem_limit_mb) {
+        return Err(ValidationError::new(
+            format!("{pointer}/mem_limit_mb"),
+            "must be between 1 and 1024",
+        )
+        .into());
     }
-    if lua.hook_instr_limit < 1000 {
-        return Err(
-            ValidationError::new(format!("{pointer}/hook_instr_limit"), "must be >= 1000").into(),
-        );
+    if !(1000..=100_000_000).contains(&lua.hook_instr_limit) {
+        return Err(ValidationError::new(
+            format!("{pointer}/hook_instr_limit"),
+            "must be between 1000 and 100000000",
+        )
+        .into());
     }
-    if lua.callback_timeout_ms == 0 {
-        return Err(
-            ValidationError::new(format!("{pointer}/callback_timeout_ms"), "must be >= 1").into(),
-        );
+    if !(1..=60000).contains(&lua.callback_timeout_ms) {
+        return Err(ValidationError::new(
+            format!("{pointer}/callback_timeout_ms"),
+            "must be between 1 and 60000",
+        )
+        .into());
     }
-    if lua.fail_threshold == 0 {
-        return Err(
-            ValidationError::new(format!("{pointer}/fail_threshold"), "must be >= 1").into(),
-        );
+    if !(1..=100).contains(&lua.fail_threshold) {
+        return Err(ValidationError::new(
+            format!("{pointer}/fail_threshold"),
+            "must be between 1 and 100",
+        )
+        .into());
     }
     Ok(())
 }
 
 fn validate_lua_override(lua: &LuaOverrideCfg, pointer: &str) -> Result<()> {
     if let Some(value) = lua.mem_limit_mb {
-        if value == 0 {
-            return Err(
-                ValidationError::new(format!("{pointer}/mem_limit_mb"), "must be >= 1").into(),
-            );
+        if !(1..=1024).contains(&value) {
+            return Err(ValidationError::new(
+                format!("{pointer}/mem_limit_mb"),
+                "must be between 1 and 1024",
+            )
+            .into());
         }
     }
     if let Some(value) = lua.hook_instr_limit {
-        if value < 1000 {
+        if !(1000..=100_000_000).contains(&value) {
             return Err(ValidationError::new(
                 format!("{pointer}/hook_instr_limit"),
-                "must be >= 1000",
+                "must be between 1000 and 100000000",
             )
             .into());
         }
     }
     if let Some(value) = lua.callback_timeout_ms {
-        if value == 0 {
+        if !(1..=60000).contains(&value) {
             return Err(ValidationError::new(
                 format!("{pointer}/callback_timeout_ms"),
-                "must be >= 1",
+                "must be between 1 and 60000",
             )
             .into());
         }
     }
     if let Some(value) = lua.fail_threshold {
-        if value == 0 {
-            return Err(
-                ValidationError::new(format!("{pointer}/fail_threshold"), "must be >= 1").into(),
-            );
+        if !(1..=100).contains(&value) {
+            return Err(ValidationError::new(
+                format!("{pointer}/fail_threshold"),
+                "must be between 1 and 100",
+            )
+            .into());
         }
     }
     Ok(())
@@ -639,6 +739,132 @@ fn reject_bind_off(bind: Option<&str>, pointer: &str) -> Result<()> {
             "bind: off is not supported; use enabled: false",
         )
         .into());
+    }
+    Ok(())
+}
+
+/// Shape checks shared by type-declared variables and merged device variables.
+///
+/// `Model::from_file` only calls the full owner/access matrix on device
+/// variables, so without this pass a device type that no device instantiates
+/// could carry `precision: 99` or an empty group and still load. The config API
+/// has to reject such a type when it is written, not when somebody finally uses
+/// it (D94).
+fn validate_variable_cfg_shape(variable: &VariableCfg, pointer: &str) -> Result<()> {
+    if let Some(group) = &variable.group {
+        validate_identifier(group, &format!("{pointer}/group"))?;
+    }
+    if variable.unit.as_deref() == Some("") {
+        return Err(ValidationError::new(format!("{pointer}/unit"), "must not be empty").into());
+    }
+    if variable.precision.is_some_and(|precision| precision > 18) {
+        return Err(ValidationError::new(
+            format!("{pointer}/precision"),
+            "must be between 0 and 18",
+        )
+        .into());
+    }
+    if variable
+        .interval_ms
+        .is_some_and(|interval| !(10..=60000).contains(&interval))
+    {
+        return Err(ValidationError::new(
+            format!("{pointer}/interval_ms"),
+            "must be between 10 and 60000",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// `scripts_root`/`types_root` are relative to the plant file and must not be
+/// able to climb out of it (D94).
+pub fn validate_relative_root(value: &str, pointer: &str) -> Result<()> {
+    let path = Path::new(value);
+    if path.is_absolute() {
+        return Err(ValidationError::new(pointer, "must be a relative path").into());
+    }
+    for component in path.components() {
+        match component {
+            Component::CurDir | Component::Normal(_) => {}
+            Component::ParentDir => {
+                return Err(ValidationError::new(pointer, "must not contain `..`").into());
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(ValidationError::new(pointer, "must be a relative path").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a path root against the plant directory and reject symlink escapes.
+///
+/// Lexical checks alone cannot see a symlink inside the project that points at
+/// `/tmp`; canonicalising the existing part of both paths closes that hole.
+pub fn resolve_root(base_dir: &Path, value: &str, pointer: &str) -> Result<PathBuf> {
+    validate_relative_root(value, pointer)?;
+    let base = canonicalize_allow_missing(base_dir)?;
+    let candidate = base_dir.join(value);
+    let resolved = canonicalize_allow_missing(&candidate)?;
+    if !resolved.starts_with(&base) {
+        return Err(
+            ValidationError::new(pointer, "must resolve inside the plant directory").into(),
+        );
+    }
+    Ok(resolved)
+}
+
+fn canonicalize_allow_missing(path: &Path) -> Result<PathBuf> {
+    let mut missing = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        match std::fs::canonicalize(&current) {
+            Ok(mut resolved) => {
+                for component in missing.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = current.file_name().map(ToOwned::to_owned) else {
+                    return Err(error.into());
+                };
+                missing.push(name);
+                let Some(parent) = current.parent() else {
+                    return Err(error.into());
+                };
+                current = parent.to_path_buf();
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Validate `host:port` without resolving DNS or opening a socket.
+pub fn validate_host_port(value: &str, pointer: &str) -> Result<()> {
+    if value.is_empty() || value.trim() != value {
+        return Err(ValidationError::new(pointer, "must be host:port").into());
+    }
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        let Some((host, port)) = rest.split_once("]:") else {
+            return Err(ValidationError::new(pointer, "must be [ipv6]:port").into());
+        };
+        if host.is_empty() || host.contains(']') {
+            return Err(ValidationError::new(pointer, "must be [ipv6]:port").into());
+        }
+        (host, port)
+    } else {
+        let Some((host, port)) = value.rsplit_once(':') else {
+            return Err(ValidationError::new(pointer, "must be host:port").into());
+        };
+        if host.is_empty() || host.contains(':') {
+            return Err(ValidationError::new(pointer, "must be host:port").into());
+        }
+        (host, port)
+    };
+    if host.chars().any(char::is_whitespace) || port.is_empty() || port.parse::<u16>().is_err() {
+        return Err(ValidationError::new(pointer, "must be host:port").into());
     }
     Ok(())
 }

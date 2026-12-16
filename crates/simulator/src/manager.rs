@@ -596,9 +596,11 @@ fn build_driver(model: &Model, driver_id: &str) -> anyhow::Result<Box<dyn Protoc
     }
 }
 
-/// Resolve every enabled driver's configuration exactly the way `run` will,
-/// **without opening a socket** — the per-face `bind` constructors parse their
-/// option tables and stop there (the listeners are created in `start`).
+/// Resolve every driver's configuration exactly the way `run` will, **without
+/// opening a socket**. The three faces whose historical `bind` opened a
+/// listener now expose a pure `validate_config`; every other face already
+/// defers the socket to `start`. Disabled drivers are validated too, because a
+/// broken config must not wait for `enabled: true` to surface (D92/C3).
 ///
 /// `simulator check` calls this so the command cannot accept a plant that then
 /// fails at startup. Before it existed, `check` only verified "bind present and
@@ -606,13 +608,164 @@ fn build_driver(model: &Model, driver_id: &str) -> anyhow::Result<Box<dyn Protoc
 /// object table, passed check and only failed when `run` built the driver. That
 /// is the defect this closes.
 pub fn validate_driver_configs(model: &Model) -> anyhow::Result<()> {
+    validate_driver_configs_report(model).map(|_| ())
+}
+
+/// A non-fatal configuration finding. A disabled driver whose protocol face
+/// is not compiled into this binary is legal to keep in a plant file; enabling
+/// it is not (D92/C3).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DriverConfigWarning {
+    pub driver: String,
+    pub code: String,
+    pub message: String,
+}
+
+/// Validate every driver, enabled or disabled, and return non-fatal findings.
+///
+/// Disabled drivers are parsed with the same option/transport/mapping rules as
+/// enabled ones. A temporary model enables every device and only this driver
+/// so projection-bearing faces can validate mappings even though a disabled
+/// driver has no map in the live model.
+pub fn validate_driver_configs_report(model: &Model) -> anyhow::Result<Vec<DriverConfigWarning>> {
+    let mut warnings = Vec::new();
     for (driver_id, cfg) in &model.drivers {
-        if !cfg.enabled {
+        let pointer = format!("/drivers/{driver_id}");
+        let (transport, _) = sim_core::transport::parse_transport(
+            &cfg.options,
+            &format!("{pointer}/options"),
+            cfg.protocol,
+        )?;
+        if let Some(bind) = cfg.bind.as_deref() {
+            if transport == sim_core::transport::Transport::Serial {
+                sim_core::transport::validate_serial_bind(bind, &format!("{pointer}/bind"))?;
+            } else {
+                sim_core::validate::validate_host_port(bind, &format!("{pointer}/bind"))?;
+            }
+        } else if cfg.enabled {
+            return Err(sim_core::error::ValidationError::new(
+                format!("{pointer}/bind"),
+                "enabled driver requires bind",
+            )
+            .into());
+        }
+
+        if !crate::registry::face_compiled(cfg.protocol, transport) {
+            if cfg.enabled {
+                return Err(crate::driver::DriverError::Unsupported(
+                    driver_id.clone(),
+                    format!("{:?} over {}", cfg.protocol, transport.as_str()),
+                )
+                .into());
+            }
+            warnings.push(DriverConfigWarning {
+                driver: driver_id.clone(),
+                code: "protocol_not_compiled".to_string(),
+                message: format!(
+                    "disabled driver {:?} uses {} over {}, which this binary does not compile",
+                    driver_id,
+                    crate::capability::protocol_name(cfg.protocol),
+                    transport.as_str()
+                ),
+            });
             continue;
         }
-        build_driver(model, driver_id)?;
+
+        crate::capability::validate_options(
+            cfg.protocol,
+            transport,
+            &cfg.options,
+            &format!("{pointer}/options"),
+        )?;
+        let validation = validation_model(model, driver_id)?;
+        validate_face_config(&validation, driver_id)?;
     }
-    Ok(())
+    Ok(warnings)
+}
+
+fn validation_model(model: &Model, driver_id: &str) -> anyhow::Result<Model> {
+    let mut validation = model.clone();
+    for device in validation.devices.values_mut() {
+        device.enabled = true;
+    }
+    let protocol = validation
+        .drivers
+        .get(driver_id)
+        .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?
+        .protocol;
+    let (transport, _) = sim_core::transport::parse_transport(
+        &validation.drivers[driver_id].options,
+        &format!("/drivers/{driver_id}/options"),
+        protocol,
+    )?;
+    let placeholder = if transport == sim_core::transport::Transport::Serial {
+        "/dev/null"
+    } else {
+        "127.0.0.1:0"
+    };
+    {
+        let driver = validation
+            .drivers
+            .get_mut(driver_id)
+            .expect("checked above");
+        driver.enabled = true;
+        if driver.bind.is_none() {
+            driver.bind = Some(placeholder.to_string());
+        }
+    }
+    let driver = validation
+        .drivers
+        .get(driver_id)
+        .expect("checked above")
+        .clone();
+    let declared = sim_core::validate::driver_declared_device_set(&validation, driver_id, &driver)?;
+    match protocol {
+        sim_core::config::Protocol::Modbus => {
+            let map = sim_core::modbus_map::ModbusMap::build(&validation.devices, Some(&declared))?;
+            validation.modbus.insert(driver_id.to_string(), map);
+        }
+        sim_core::config::Protocol::Iec104 => {
+            let map = sim_core::iec104_map::Iec104Map::build(&validation.devices, Some(&declared))?;
+            validation.iec104.insert(driver_id.to_string(), map);
+        }
+        sim_core::config::Protocol::Iec101 => {
+            let map = sim_core::iec101_map::Iec101Map::build(&validation.devices, Some(&declared))?;
+            validation.iec101.insert(driver_id.to_string(), map);
+        }
+        _ => {}
+    }
+    Ok(validation)
+}
+
+fn validate_face_config(model: &Model, driver_id: &str) -> anyhow::Result<()> {
+    let cfg = model
+        .drivers
+        .get(driver_id)
+        .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?;
+    let (transport, _) = sim_core::transport::parse_transport(
+        &cfg.options,
+        &format!("/drivers/{driver_id}/options"),
+        cfg.protocol,
+    )?;
+    match (cfg.protocol, transport) {
+        #[cfg(feature = "modbus")]
+        (sim_core::config::Protocol::Modbus, sim_core::transport::Transport::Tcp) => {
+            crate::driver_modbus::ModbusServer::validate_config(model, driver_id)
+        }
+        #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
+        (sim_core::config::Protocol::Modbus, sim_core::transport::Transport::Serial) => {
+            crate::driver_rtu::ModbusRtuServer::bind(model, driver_id).map(|_| ())
+        }
+        #[cfg(feature = "opcua")]
+        (sim_core::config::Protocol::Opcua, sim_core::transport::Transport::Tcp) => {
+            crate::driver_opcua::OpcuaServer::validate_config(model, driver_id)
+        }
+        #[cfg(feature = "iec104")]
+        (sim_core::config::Protocol::Iec104, sim_core::transport::Transport::Tcp) => {
+            crate::iec104::Iec104Server::validate_config(model, driver_id)
+        }
+        _ => build_driver(model, driver_id).map(|_| ()),
+    }
 }
 
 pub fn available_features() -> Vec<&'static str> {

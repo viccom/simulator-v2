@@ -48,6 +48,38 @@ pub struct ModbusServer {
 }
 
 impl ModbusServer {
+    /// Parse and validate the configuration without creating a listener.
+    ///
+    /// `simulator check` and the config API call this; only `bind` opens the
+    /// socket (D92/C3).
+    pub fn validate_config(model: &Model, driver_id: &str) -> anyhow::Result<()> {
+        let cfg = model
+            .drivers
+            .get(driver_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?;
+        if cfg.protocol != Protocol::Modbus {
+            anyhow::bail!("driver {driver_id:?} is not modbus");
+        }
+        let (transport, _) = sim_core::transport::parse_transport(
+            &cfg.options,
+            &format!("/drivers/{driver_id}/options"),
+            cfg.protocol,
+        )?;
+        if transport != sim_core::transport::Transport::Tcp {
+            anyhow::bail!("driver {driver_id:?} is not a modbus tcp instance");
+        }
+        let bind = cfg
+            .bind
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("modbus driver {driver_id:?} has no bind"))?;
+        sim_core::validate::validate_host_port(bind, &format!("/drivers/{driver_id}/bind"))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        model
+            .modbus_map(driver_id)
+            .ok_or_else(|| anyhow::anyhow!("modbus projection {driver_id:?} missing"))?;
+        Ok(())
+    }
+
     pub fn bind(model: &Model, driver_id: &str) -> anyhow::Result<Self> {
         let cfg = model
             .drivers

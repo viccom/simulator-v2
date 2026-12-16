@@ -43,7 +43,7 @@ devices:
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("/devices/d1/variables/x/access"),
+        stderr.contains("/device_types/bad/variables/x/access"),
         "{stderr}"
     );
     let _ = fs::remove_file(path);

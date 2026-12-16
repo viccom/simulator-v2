@@ -7,9 +7,9 @@
 
 | 项 | 值 |
 |---|---|
-| 当前 milestone | **M1–M6 全部 done；M7 进行中**：M7 配置 API + 内嵌控制台（T7.0/T7.1 完成，T7.2–T7.7 待做） |
-| 当前 task | **T7.1 C1+C5 done（2026-12-17）**：设备 `enabled` 运行期语义（disabled 不建运行时/Lua VM/投影，写返回 `DeviceDisabled`）；8 个协议面统一 `driver_point_scope`，映射只在声明范围内解析、disabled 映射惰性保留；新增 15 条测试（sim-core 4+6、sim-lua 2、simulator 3）并通过 `just gate`。下一项 T7.2（C2+C3+C6） |
-| 下一个动作 | **T7.2**：纯配置校验流水线、驱动 `validate_config` 与 bind 分离、路径根安全与脚本事务（设计稿 §9.1 C2/C3/C6） |
+| 当前 milestone | **M1–M6 全部 done；M7 进行中**：M7 配置 API + 内嵌控制台（T7.0/T7.1/T7.2 完成，T7.3–T7.7 待做） |
+| 当前 task | **T7.2 C2+C3+C6 done（2026-12-17）**：schema 等价校验、未使用类型/disabled 设备 source 纯编译、Lua dry-run；`capability` 能力表 + 严格 options 类型/范围/枚举；`validate_driver_configs_report` 校验 disabled 驱动且不绑定 socket；`scripts_root`/`types_root` containment + symlink 拒绝；`ScriptTxn` 脚本回滚事务。新增 sim-core 4、simulator 3+4 单元/集成测试，`just gate` 全绿。下一项 T7.3（C4+C7） |
+| 下一个动作 | **T7.3**：`persisted_plant`、文件指纹、`boot_id:model_version` ETag、运行期 overlay、`apply_failed`/`rollback` 可观测性 |
 | 阻塞 | 无 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、T7.1 C1+C5（本提交）。M6-B：`0c54436` M5 协议面可跑示例 + D84（T6.9）；`093d0bc` 帧层/边界补测合集 + D82/D83（T6.14）；`3a286be` REST T6.2 产品面；`6a3bc3d` EIP T6.13 测试债；`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | **按当前 HEAD `d577da4` 复验（2026-12-16，见 §5 M6-B 收口复验）**：`just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`/`examples-e2e`，**79** 个 ok 块 / **540** 条通过（跨 recipe 累计）/ 0 FAILED）；`cargo test -j 2 --workspace` **218 passed / 0 failed**（默认档 32 个 ok 块；T6.14 另有 9 条在 full / modbus-rtu 档，T6.9 的 2 条在 full 档；D85 的 u16 DPI 新增 2 条 → 216→**218**）；full 档 `--lib` **164 passed**；`vendor/snap7-server` 独立 **17 passed**（须在 workspace 外副本跑）；`m6b-e2e` 由 6 套增至 9 套（+`intervals`、`dlms_lifecycle`、`mapping_guardrails`），另加 `examples-e2e`（`examples_faces` 2 例）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 未变动（M6 全程零新增依赖，D42）。⚠ `vendor/` **已在 D85 变更**（`4e4ac76`：COTP CC 补成 18 字节）——早期条目「`vendor/` 全程未变动」只对当时为止的 M6-B 各项成立 |

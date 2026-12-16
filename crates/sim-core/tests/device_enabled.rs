@@ -150,17 +150,7 @@ devices:
   - { id: off1, type: bench, enabled: false }
 "#;
     let dir = temp_project("broken-source", broken);
-    let model = Model::load(&dir).expect("a disabled device must still parse");
-    let error = sim_core::source::CompiledSource::compile(
-        model.devices["off1"].variables[0]
-            .source
-            .as_ref()
-            .expect("source present"),
-        model.devices["off1"].variables[0].data_type,
-        0,
-        "/devices/off1/variables/wave/source",
-    )
-    .expect_err("period_s: 0 is not compilable whatever the enabled flag says");
+    let error = Model::load(&dir).expect_err("the loader must compile a disabled device's source");
     assert!(
         error.to_string().contains("period_s"),
         "the error must name the field: {error}"
