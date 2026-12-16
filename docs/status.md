@@ -9,8 +9,8 @@
 |---|---|
 | 当前 milestone | **M1–M6 全部 done**：收口补漏 + M6-A（T6.3/T6.15/T6.11/T6.11a）+ **M6-B 已收口**（T6.4、T6.12、T6.13、T6.2、T6.14、T6.9） |
 | 当前 task | **T3.1c S7-200 PPI 从站 done（2026-12-16，未提交）**：新增 `s7-ppi` feature 与
-  `protocol: s7ppi` 面（D86/D87），三层测试 38/2/3 全绿 + 与 python-snap7、rs-snap7 两套
-  第三方客户端互认。除此**backlog 已清空**：P1（§9.2）、P2（§9.3）、P3（§9.4 T6.9）全部关闭；
+  `protocol: s7ppi` 面（D86/D87），三层测试 45/2/3 全绿 + 与 python-snap7、rs-snap7 两套
+  第三方客户端互认；跨仓 e2e 矩阵扩展修复「越界写返回读形态条目错误」。除此**backlog 已清空**：P1（§9.2）、P2（§9.3）、P3（§9.4 T6.9）全部关闭；
   后续候选（历史/跨设备/完整 61850/Web/云/多租户/认证）仍未立项，见 `implementation-plan.md` §9.5 |
 | 下一个动作 | 无既定任务。可选项：`/metrics` 资源侧指标（CPU/RSS/fd）、设备 degraded 位上报、
   SSE `?interval_ms=` 周期参数（均已记入 `architecture.md` §7.3 与 `coverage-matrix.md` §14/§16 末注，需另立任务） |
@@ -37,7 +37,7 @@
 | **T3.1c S7-200 PPI 从站** | **done（2026-12-16）** | 新增 `s7-ppi` feature + `protocol: s7ppi` 面：
   SD1/SD2/SC 成帧（模 256 和校验）、PPI 承载的 S7 PDU 子集（Setup/Read/Write）、
   E5→轮询两步应答 + FCB 重复轮询、`ai/aq/sm/v/c/t/i/q/m` 区码、模型投影影像；
-  三层测试 38（单元）/2（pty 手算 master）/3（python-snap7 互通）+ 1（8E1 缺省）全绿；
+  三层测试 45（单元）/2（pty 手算 master）/3（python-snap7 互通）+ 1（8E1 缺省）全绿；
   `s7ppi-e2e` 入 gate-full；修掉「应答 transport size 回显请求」这个真实互通缺陷；
   D86（独立协议面 + 四条线级规则）、D87（第三方测试 SKIP 约定） |
 | **M6 rs-iot 协议互通验证（D85）** | **done（2026-12-16）** | 六个 rs-iot 真 simulator e2e **48/48**、插件级 **4/4**（S7/Modbus/OPC UA/EIP）、Modbus/OPC UA/S7/EIP 的 v2 e2e **41/41**；`just gate` EXIT=0；三处 D85 修复（u16 DPI、控制写 COT=3、S7 18B COTP CC） |

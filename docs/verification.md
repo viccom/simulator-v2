@@ -1831,3 +1831,19 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 让 `s7ppiClient` 经 socat PTY 对接本仓
 - **复验**：`s7ppi` 单元 **44 passed**、`s7ppi_e2e` **2 passed**、`s7ppi_interop` **3 passed**；
   `s7ppi_sim_e2e`（跨仓插件级）**1 passed**；`cargo clippy -p simulator --features s7-ppi --all-targets -- -D warnings` 干净。
 
+#### 跨仓 e2e 矩阵扩展（2026-12-16）：越界写返回读形态条目错误
+
+rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完整矩阵**（56 组区域×类型组合），
+并补未映射读、越界写、从站重启、从站暂停等异常路径。越界写用例首次真跑时发现从站响应形状错误：
+
+- **现象**：rs-iot 向未映射地址写 `VW200`，期待写回执为条目码 `0x0A`，实际被客户端判为协议错误并丢弃会话。
+- **根因**：`crates/simulator/src/s7ppi/session.rs` 的 `Request::Write` 失败分支误调
+  `item_error(...)`——该函数生成 Read 响应参数 `[0x04, 0x01]` + 4 字节读条目头；
+  Write 响应的参数段应为 `[0x05, 0x01]`，data 段只有单字节返回码。
+- **修复**：新增 `write_item_error(reference, code)` 生成写响应形状，`Request::Write` 失败分支改用它。
+- **回归**：单元 `write_out_of_range_answers_a_write_shaped_item_error`；跨仓
+  `s7ppi_sim_item_error_and_write_reject_keep_session`（越界写被拒后同会话正常写 `VW0` 成功）。
+- **复验**：`s7ppi` 单元 **45 passed**、`s7ppi_e2e` **2 passed**、`s7ppi_interop` **3 passed**；
+  rs-iot `s7ppi_client` 单元 **22 passed**、进程内 `s7ppi_e2e` **8 passed**、跨仓 `s7ppi_sim_e2e` **5 passed**；
+  两侧 `cargo clippy ... --all-targets -- -D warnings` 干净；`tools/check_schema.py` 通过。
+

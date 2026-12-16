@@ -317,11 +317,7 @@ impl Session {
                 if ok {
                     pdu::write_response(reference)
                 } else {
-                    item_error(
-                        reference,
-                        spec.transport,
-                        crate::s7ppi::store::RET_ADDRESS_INVALID,
-                    )
+                    write_item_error(reference, crate::s7ppi::store::RET_ADDRESS_INVALID)
                 }
             }
         }
@@ -377,6 +373,16 @@ fn item_width(spec: pdu::Spec) -> Option<(u8, usize)> {
 fn item_error(reference: u16, transport: u8, code: u8) -> Vec<u8> {
     let data = [code, transport, 0x00, 0x00];
     pdu::ack_data(reference, &[pdu::FN_READ, 1], &data)
+}
+
+/// A per-item write failure: `Write Var` parameters plus one return code byte.
+///
+/// The write response data section is one byte per item (`FF` = success), not
+/// the 4-byte read item header — answering a failed write with [`item_error`]
+/// put `04 01` in the parameter section and made every client reject the reply
+/// as a protocol error instead of surfacing the item code.
+fn write_item_error(reference: u16, code: u8) -> Vec<u8> {
+    pdu::ack_data(reference, &[pdu::FN_WRITE, 1], &[code])
 }
 
 /// Error class for a header-level decode failure.
@@ -919,5 +925,20 @@ devices:
         // restored the bit to true; now the model already holds false.
         assert_eq!(store.sync_once(), 0, "writeback 后同步不应回滚");
         assert_eq!(store.read_bit(PpiArea::Sm, 0, 0), Some(false));
+    }
+
+    #[test]
+    fn write_out_of_range_answers_a_write_shaped_item_error() {
+        let mut session = Session::new(SLAVE);
+        let mut store = store_with(&["{point: dev1.word, area: v, byte: 0, type: u16}"]);
+        // V byte 10 is outside the image sized from the mapping at byte 0.
+        let params = vec![5, 1, 0x12, 0x0A, 0x10, 0x04, 0, 1, 0, 1, 0x84, 0, 0, 80];
+        let data = vec![0x00, 0x04, 0x00, 0x10, 0x13, 0x37];
+        let reply = exchange(&mut session, &mut store, &job(73, &params, &data));
+        assert_eq!(
+            &reply[12..],
+            &[FN_WRITE, 1, 0x0A],
+            "写失败必须是写响应形状（参数 05 01 + 单字节返回码）"
+        );
     }
 }
