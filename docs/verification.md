@@ -1476,7 +1476,7 @@ v1 的 `SharedPoints` 措辞。三处已按实测行为改写，行为本身不�
 
 ### 2026-12-16 / rs-iot 协议互通（D85）
 
-**范围**：simulator-v2 当前工作树（HEAD `fe8d2f9` + 本轮 D85 修复）；rs-iot 只读，
+**范围**：simulator-v2 当前工作树（HEAD `4e4ac76` + 本轮 D85 修复）；rs-iot 只读，
 本轮未改其源码。桥接 `/tmp/sim-v2-bridge.py` 仅用于测试，不入库。
 
 桥接做四件事：把 v1 单文件内嵌 `points:` 拆成 `migrate` 需要的两文件；在原 REST 端口
@@ -1526,6 +1526,33 @@ v1 的 `SharedPoints` 措辞。三处已按实测行为改写，行为本身不�
 
 输出：`1 passed; 0 failed`。
 
+**Modbus / OPC UA / EIP 插件级 harness（同一临时 crate）**
+
+临时 crate：`/tmp/rsiot-v2-interop.tPjTPu`（源码在 `/tmp`，未入库；rs-iot 源码未改）。
+三个用例分别启动 v2 的真实协议面，再由 rs-iot 对应插件采集/写入：
+
+- `modbus_v2`：`modbusClient` 读 FC1/2/3/4（coil/discrete/input/holding），写 FC5 线圈
+  与 FC6 holding setpoint；v2 REST 与 rtdata 均回读新值。`1 passed; 0 failed`。
+- `opcua_v2`：`opcuaClient` 轮询读 `Devices/dev1/temp`、`count`，写 `setpoint`、`enabled`；
+  写只读 `temp` 后 v2 值仍为 12.5。`1 passed; 0 failed`。
+- `eip_v2`：`eipClient` 读显式 tag `Temp`/`Word`/`Pump`，写 `Setpoint`/`Pump`；
+  写只读 `Temp` 后 v2 值仍为 40.0。`1 passed; 0 failed`。
+
+命令：
+
+    cd /tmp/rsiot-v2-interop.tPjTPu
+    CARGO_TARGET_DIR=/home/ncpe/iot-git/rs-iot/target \
+      cargo test -j 2 --test modbus_v2 -- --nocapture --test-threads=1
+    CARGO_TARGET_DIR=/home/ncpe/iot-git/rs-iot/target \
+      cargo test -j 2 --test opcua_v2 -- --nocapture --test-threads=1
+    CARGO_TARGET_DIR=/home/ncpe/iot-git/rs-iot/target \
+      cargo test -j 2 --test eip_v2 -- --nocapture --test-threads=1
+
+harness 备注（不是 v2 缺陷）：Modbus 的 coil/discrete 地址必须写成 `coil:0:bool` /
+`discrete:0:bool`，缺 `:bool` 时插件启动期丢点；EIP 用例前必须用
+`cargo build -p simulator --features full` 重建 v2 二进制，因为 `just gate` 会把它
+重建成默认特性（不含 eip）。
+
 **v2 第三方客户端 e2e（rs-iot 这四个协议的现有测试是进程内 mock，不在真 simulator 上）**
 
 | 协议 | 测试 | 结果 |
@@ -1544,8 +1571,8 @@ v1 的 `SharedPoints` 措辞。三处已按实测行为改写，行为本身不�
       --test eip_e2e --test eip_io --test eip_rebuild --test eip_types
 
 合计 **41/41**。Modbus/OPC UA/EIP 使用与 rs-iot 相同的客户端库
-（`tokio-modbus` / `async-opcua` / `rust-ethernet-ip`），但不是 rs-iot 插件级；
-S7 的插件级证据见上一节。
+（`tokio-modbus` / `async-opcua` / `rust-ethernet-ip`）；rs-iot 插件级证据见上两节
+（S7、Modbus、OPC UA、EIP 各 1 条）。
 
 **门禁与 vendor 单测**
 
@@ -1559,8 +1586,9 @@ workspace 内，`just gate` 不会跑它的测试）。18 字节 CC 的断言在
 
 **已验证 / 未覆盖**
 
-- 已验证：上述 48 + 1 + 41 条命令与结果均来自本轮真实执行；`just gate` 与 vendor
-  单测均真实通过。
+- 已验证：上述 48 个 rs-iot 真 simulator e2e、4 个插件级 harness（S7 + Modbus +
+  OPC UA + EIP）、41 个 v2 第三方客户端 e2e 均来自本轮真实执行；`just gate` 与
+  vendor 单测均真实通过。
 - 未覆盖/不可达：FINS TCP-only 顶层 `bind` 缺口仍由桥接绕过；v1 内嵌 `points:`、
   v1 `/api/points`、bool `0/1`、首 tick 由桥接兼容；S7 字符串/WSTRING/raw 不在 v2
   映射面；IEC104/101 时标 TI 30–40、101 SQ、bool DPI 0/1 语义未覆盖；EIP
