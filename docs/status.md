@@ -12,7 +12,7 @@
 | 下一个动作 | 无既定任务。Phase 2 候选：Lua 在线编辑、日志 SSE、degraded 查询、按驱动增量应用、模板库管理（T7.8，未立项） |
 | 阻塞 | 无 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | **M7 收口复审（2026-12-17）**：`just gate-full` **EXIT=0**（gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix）；full 档 `--lib` **231 passed / 0 failed**；minimal `--features rest` 测试通过；`serialport` 仍不在 default 树内；`config_crud_e2e` **15**（覆盖全部新增方法的 GET/POST/PUT/PATCH/DELETE 与 validate）、`web_e2e` 1、M7 校验测试全通过。浏览器验收 12/12（Chromium headless + CDP）。首次 full run 的 `pmu_e2e` mgmt+1 端口竞态已在 T7.7 修为同时预留端口对。 |
+| 门禁 | **M7 收口复审（2026-12-17）**：`just gate-full` **EXIT=0**（gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix）；full 档 `--lib` **231 passed / 0 failed**；minimal `--features rest` 测试通过；`serialport` 仍不在 default 树内；`config_crud_e2e` **18**（全部新增方法的 GET/POST/PUT/PATCH/DELETE、validate，以及 duplicate/overlap/bind/transport/script/lifecycle/mapping 分支）、`web_e2e` 1、M7 校验测试全通过。浏览器验收 12/12（Chromium headless + CDP）。首次 full run 的 `pmu_e2e` mgmt+1 端口竞态已在 T7.7 修为同时预留端口对。 |
 
 ## 2. 里程碑
 

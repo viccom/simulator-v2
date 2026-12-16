@@ -854,6 +854,9 @@ async fn json_contract_fixture_matches_live_api() {
     assert!(warnings
         .iter()
         .any(|warning| warning["code"] == "device_unselected"));
+    assert!(warnings
+        .iter()
+        .any(|warning| warning["code"] == "protocol_not_compiled"));
     let etag = body["etag"].as_str().unwrap().to_string();
 
     let missing = h.get("/api/v1/config/devices/nope");
@@ -1058,4 +1061,213 @@ async fn device_type_put_replaces_a_type_and_revalidates_instances() {
     );
     assert_eq!(reply.status, 422, "{}", reply.body);
     assert_eq!(reply.json()["details"][0]["pointer"], "/id");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_overlap_bind_and_lifecycle_errors_are_typed() {
+    let h = Harness::new("conflicts", "").await;
+    let etag = h.etag.clone();
+
+    let duplicate_type = h.request(
+        "POST",
+        "/api/v1/config/device-types",
+        Some(&json!({ "id": "bench", "variables": [] })),
+        Some(&etag),
+    );
+    assert_eq!(duplicate_type.status, 409, "{}", duplicate_type.body);
+    assert_eq!(duplicate_type.json()["code"], "duplicate_id");
+
+    let duplicate_device = h.request(
+        "POST",
+        "/api/v1/config/devices",
+        Some(&json!({ "id": "dev1", "type": "bench" })),
+        Some(&etag),
+    );
+    assert_eq!(duplicate_device.status, 409, "{}", duplicate_device.body);
+    assert_eq!(duplicate_device.json()["code"], "duplicate_id");
+
+    let duplicate_driver = h.request(
+        "POST",
+        "/api/v1/config/drivers",
+        Some(&json!({ "id": "mb1", "protocol": "modbus" })),
+        Some(&etag),
+    );
+    assert_eq!(duplicate_driver.status, 409, "{}", duplicate_driver.body);
+    assert_eq!(duplicate_driver.json()["code"], "duplicate_id");
+
+    let overlap = h.request(
+        "POST",
+        "/api/v1/config/drivers",
+        Some(&json!({
+            "id": "mb_overlap", "protocol": "modbus",
+            "bind": "127.0.0.1:0", "devices": ["dev1"]
+        })),
+        Some(&etag),
+    );
+    assert_eq!(overlap.status, 409, "{}", overlap.body);
+    assert_eq!(overlap.json()["code"], "overlap_conflict");
+
+    let bad_bind = h.request(
+        "POST",
+        "/api/v1/config/drivers",
+        Some(&json!({
+            "id": "mb_bad_bind", "protocol": "modbus", "enabled": false,
+            "bind": "not-a-host-port", "devices": ["dev1"]
+        })),
+        Some(&etag),
+    );
+    assert_eq!(bad_bind.status, 422, "{}", bad_bind.body);
+    assert_eq!(bad_bind.json()["code"], "invalid_bind");
+
+    let bad_transport = h.request(
+        "POST",
+        "/api/v1/config/drivers",
+        Some(&json!({
+            "id": "mb_bad_transport", "protocol": "modbus", "enabled": false,
+            "options": { "transport": "bogus" }, "devices": ["dev1"]
+        })),
+        Some(&etag),
+    );
+    assert_eq!(bad_transport.status, 422, "{}", bad_transport.body);
+    assert_eq!(bad_transport.json()["code"], "invalid_transport");
+
+    // Runtime lifecycle: a second stop finds the instance already stopped.
+    let stop = h.request("POST", "/api/v1/drivers/mb1/stop", None, None);
+    assert_eq!(stop.status, 200, "{}", stop.body);
+    let stop_again = h.request("POST", "/api/v1/drivers/mb1/stop", None, None);
+    assert_eq!(stop_again.status, 409, "{}", stop_again.body);
+    assert_eq!(stop_again.json()["code"], "driver_state_conflict");
+
+    // Nothing above may bump the configuration generation.
+    assert_eq!(h.manager.lock().unwrap().model_version(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn copy_script_conflicts_and_reports_shared_overwrite() {
+    let h = Harness::new("script-conflict", "").await;
+    fs::write(
+        h.dir.join("scripts/shared.lua"),
+        "function on_tick(ctx, dt)\n  ctx:set('value', 3)\nend\n",
+    )
+    .unwrap();
+    let mut etag = h.etag.clone();
+
+    let other = h.request(
+        "POST",
+        "/api/v1/config/devices",
+        Some(&json!({
+            "id": "dev_other", "type": "bench", "script": "shared.lua",
+            "bindings": { "modbus": { "unit_id": 2 } }
+        })),
+        Some(&etag),
+    );
+    assert_eq!(other.status, 201, "{}", other.body);
+    etag = other.json()["etag"].as_str().unwrap().to_string();
+
+    let existing = h.request(
+        "POST",
+        "/api/v1/config/devices",
+        Some(&json!({ "id": "shared", "type": "bench", "copy_script": true })),
+        Some(&etag),
+    );
+    assert_eq!(existing.status, 409, "{}", existing.body);
+    assert_eq!(existing.json()["code"], "script_exists");
+
+    let overwritten = h.request(
+        "POST",
+        "/api/v1/config/devices",
+        Some(&json!({
+            "id": "shared", "type": "bench",
+            "copy_script": true, "overwrite_script": true
+        })),
+        Some(&etag),
+    );
+    assert_eq!(overwritten.status, 201, "{}", overwritten.body);
+    let body = overwritten.json();
+    let warning = body["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|warning| warning["code"] == "shared_script_overwritten")
+        .expect("shared overwrite warning is reported");
+    assert!(warning["used_by_devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|device| device == "dev_other"));
+    etag = body["etag"].as_str().unwrap().to_string();
+
+    let orphan_overwrite = h.request(
+        "POST",
+        "/api/v1/config/devices",
+        Some(&json!({
+            "id": "shared2", "type": "bench", "overwrite_script": true
+        })),
+        Some(&etag),
+    );
+    assert_eq!(orphan_overwrite.status, 422, "{}", orphan_overwrite.body);
+    assert_eq!(orphan_overwrite.json()["code"], "validation_error");
+    assert_eq!(
+        orphan_overwrite.json()["details"][0]["pointer"],
+        "/overwrite_script"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mapping_to_a_disabled_device_is_reported_in_resolved() {
+    let extra = r#"  s7_contract:
+    protocol: s7
+    enabled: false
+    filter: { types: [bench] }
+    options:
+      mappings:
+        - { point: dev1.setpoint, area: db, db: 1, byte: 2, type: u16 }
+"#;
+    let h = Harness::new("mapping-disabled", extra).await;
+
+    let disable = h.request(
+        "PATCH",
+        "/api/v1/config/devices/dev1",
+        Some(&json!({ "enabled": false })),
+        Some(&h.etag),
+    );
+    assert_eq!(disable.status, 200, "{}", disable.body);
+    let etag = disable.json()["etag"].as_str().unwrap().to_string();
+
+    let resolved = h.get("/api/v1/config/drivers/s7_contract").json();
+    assert!(resolved["resolved"]["projected_points"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(resolved["resolved"]["projected_devices"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let warning = resolved["resolved"]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|warning| warning["code"] == "mapping_device_disabled")
+        .expect("disabled mapping warning is reported");
+    assert!(warning["pointer"]
+        .as_str()
+        .unwrap()
+        .contains("/options/mappings/0"));
+
+    let enable = h.request(
+        "PATCH",
+        "/api/v1/config/devices/dev1",
+        Some(&json!({ "enabled": true })),
+        Some(&etag),
+    );
+    assert_eq!(enable.status, 200, "{}", enable.body);
+    let resolved = h.get("/api/v1/config/drivers/s7_contract").json();
+    assert!(resolved["resolved"]["warnings"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        resolved["resolved"]["projected_points"][0]["point"],
+        "dev1.setpoint"
+    );
 }
