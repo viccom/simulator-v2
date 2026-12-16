@@ -39,6 +39,17 @@ path = "tests/config_api.rs"
 required-features = ["modbus", "rest"]
 
 [[test]]
+name = "config_crud_e2e"
+path = "tests/config_crud_e2e.rs"
+# The contract needs REST, Modbus and Lua (copy_script source/default script).
+required-features = ["modbus", "rest", "lua"]
+
+[[test]]
+name = "web_e2e"
+path = "tests/web_e2e.rs"
+required-features = ["rest"]
+
+[[test]]
 name = "cross_protocol"
 path = "tests/cross_protocol.rs"
 required-features = ["modbus", "opcua", "rest"]

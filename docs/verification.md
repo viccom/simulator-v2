@@ -1997,3 +1997,34 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 
 **证据三态**：已验证（上述命令）；未验证（推断）：回滚失败分支难以在单测中稳定制造，
 代码路径已实现但未做故障注入；不可达：无。
+
+
+### T7.4–T7.6 — C8 配置 CRUD + 内嵌控制台（M7，2026-12-17）
+
+**交付**
+
+- `/api/v1/config/*`：protocols、scripts、plant GET/PUT、validate；device-types 及 variables
+  CRUD；devices CRUD + PATCH enabled + copy_script 事务；drivers CRUD + PATCH enabled；
+  所有写请求 `If-Match`，GET 带 `ETag` 头，错误包带 `code/details/references/current_etag/rollback`。
+- 保存事务：候选从 `persisted_plant` 克隆，脚本与 YAML 同事务（`ScriptTxn`），临时文件回读
+  校验后原子替换；应用失败恢复 plant/脚本并返回 `apply_failed` + `rollback`。
+- 脱敏：plant/驱动响应对 DLMS/DLT645 密钥与 OPC UA users password 返回 `"***"`；
+  写回 `"***"` 从持久化基线恢复，无法唯一匹配返回 422 `secret_placeholder_unresolved`。
+- 引用保护：设备显式 driver/mapping、类型 device/filter.types、变量 override/depends_on/mapping；
+  通配/过滤删除给 `device_unselected` warning。
+- 控制台：`crates/simulator/web/{index.html,app.css,app.js}` 由 `include_str!` 内嵌；
+  hash 路由总览/设备/类型/驱动/实时/配置事件；SSE values/runtime；写值；JSON 资源编辑器；
+  If-Match/409/422 pointer/rollback/secret placeholder 展示；CSP 无外链。
+
+**命令与真实输出**
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -j 2 -p simulator --test config_crud_e2e` | **9 passed**（If-Match 428/409、类型/变量/设备/驱动 CRUD、copy_script、引用保护、secrets、external edit、web enable、unsupported_feature、invalid_script） |
+| `cargo test -j 2 -p simulator --test web_e2e` | **1 passed**（内嵌 HTML/JS/CSS、CSP、无外链，JS 含 If-Match/EventSource） |
+| `node --check crates/simulator/web/app.js` | 通过（`js-ok`） |
+| `cargo test -j 2 -p simulator --test config_api` | **4 passed**（T7.3 回归） |
+| `cargo clippy -j 2 -p simulator --all-targets -- -D warnings` | 通过 |
+
+**证据三态**：已验证（上述命令）；未验证（推断）：未做真实浏览器交互自动化（无浏览器依赖），
+前端通过静态资产契约 + JS 语法检查；不可达：无。

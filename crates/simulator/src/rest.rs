@@ -96,9 +96,9 @@ impl Drop for RestServer {
 }
 
 #[derive(Clone)]
-struct AppState {
-    manager: Arc<Mutex<DriverManager>>,
-    http: Arc<Mutex<HttpCounters>>,
+pub(crate) struct AppState {
+    pub(crate) manager: Arc<Mutex<DriverManager>>,
+    pub(crate) http: Arc<Mutex<HttpCounters>>,
 }
 
 struct ApiError {
@@ -159,6 +159,7 @@ impl IntoResponse for ApiError {
 
 fn router(state: Arc<AppState>) -> Router {
     Router::new()
+        .merge(crate::config_api::router())
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/api/v1/features", get(features))
@@ -415,7 +416,7 @@ fn values_frame(manager: &DriverManager) -> serde_json::Value {
 /// template rather than the request path: `/api/v1/values/dev1/x` must not be
 /// able to mint an unbounded number of label values.
 #[derive(Default)]
-struct HttpCounters {
+pub(crate) struct HttpCounters {
     routes: BTreeMap<RouteKey, RouteCounters>,
 }
 
@@ -876,7 +877,7 @@ fn map_write_error(error: WriteError) -> ApiError {
     }
 }
 
-fn lock_manager(state: &AppState) -> std::sync::MutexGuard<'_, DriverManager> {
+pub(crate) fn lock_manager(state: &AppState) -> std::sync::MutexGuard<'_, DriverManager> {
     state
         .manager
         .lock()

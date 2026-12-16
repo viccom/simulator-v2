@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>simulator-v2 console</title>
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>simulator-v2</strong>
+      <span id="plant-label" class="muted">plant</span>
+    </div>
+    <div class="statusline">
+      <span id="ready-dot" class="dot"></span>
+      <span id="model-version">model -</span>
+      <code id="etag-label" class="etag">-</code>
+      <span id="sse-values" class="chip muted">values: idle</span>
+      <span id="sse-events" class="chip muted">events: idle</span>
+      <button type="button" data-action="refresh" class="button ghost">刷新</button>
+    </div>
+  </header>
+  <nav class="tabs" aria-label="主导航">
+    <a href="#/overview" data-nav="overview">总览</a>
+    <a href="#/devices" data-nav="devices">设备</a>
+    <a href="#/types" data-nav="types">设备类型</a>
+    <a href="#/drivers" data-nav="drivers">协议从站</a>
+    <a href="#/live" data-nav="live">实时数据</a>
+    <a href="#/config" data-nav="config">配置/事件</a>
+  </nav>
+  <div id="features" class="features"></div>
+  <div id="alert" class="alert hidden" role="alert"></div>
+  <main class="layout">
+    <section id="view" class="view" aria-live="polite"></section>
+    <aside id="inspector" class="inspector hidden" aria-label="编辑器"></aside>
+  </main>
+  <footer class="footer">
+    <span>实时 only，无历史/趋势。</span>
+    <span>写操作使用 <code>If-Match</code>；配置保存会全模型重建并可能改变 <code>:0</code> 端口。</span>
+  </footer>
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

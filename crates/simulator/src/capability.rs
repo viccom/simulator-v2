@@ -127,6 +127,24 @@ pub fn protocol_name(protocol: Protocol) -> &'static str {
     }
 }
 
+pub fn feature_name(protocol: Protocol, transport: Transport) -> &'static str {
+    match (protocol, transport) {
+        (Protocol::Modbus, Transport::Serial) => "modbus-rtu",
+        (Protocol::S7Ppi, _) => "s7-ppi",
+        (Protocol::Opcua, _) => "opcua",
+        (Protocol::Modbus, _) => "modbus",
+        (Protocol::Iec104, _) => "iec104",
+        (Protocol::Iec101, _) => "iec101",
+        (Protocol::Pmu, _) => "pmu",
+        (Protocol::S7, _) => "s7",
+        (Protocol::Eip, _) => "eip",
+        (Protocol::Melsec, _) => "melsec",
+        (Protocol::Fins, _) => "fins",
+        (Protocol::Dlms, _) => "dlms",
+        (Protocol::Dlt645, _) => "dlt645",
+    }
+}
+
 pub fn options_for(protocol: Protocol, transport: Transport) -> Vec<OptionSpec> {
     let mut options = base_options();
     match protocol {

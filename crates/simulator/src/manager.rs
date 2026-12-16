@@ -1,6 +1,7 @@
 //! Named driver lifecycle and transactional config reload.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -42,6 +43,50 @@ pub struct ConfigReloadReport {
     pub etag: String,
     pub warnings: Vec<serde_json::Value>,
 }
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ApplyDriver {
+    pub id: String,
+    pub protocol: &'static str,
+    pub enabled: bool,
+    pub state: DriverState,
+    pub bind: Option<String>,
+    pub devices: usize,
+    pub points: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ApplyReport {
+    pub mode: &'static str,
+    pub restart_required: bool,
+    pub restart_reasons: Vec<String>,
+    pub drivers: Vec<ApplyDriver>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingScript {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SaveOutcome {
+    pub model_version: u64,
+    pub etag: String,
+    pub apply: ApplyReport,
+    pub warnings: Vec<serde_json::Value>,
+}
+
+/// The plant changed on disk after the last successful read/save.
+#[derive(Debug, thiserror::Error)]
+#[error("plant file changed externally; reload it before saving")]
+pub struct ExternalChange;
+
+/// The candidate could not be written to disk.
+#[derive(Debug, thiserror::Error)]
+#[error("persist plant: {0}")]
+pub struct PersistenceError(pub String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyMode {
@@ -298,6 +343,146 @@ impl DriverManager {
             etag: self.current_etag(),
             warnings,
         })
+    }
+
+    /// Persist and apply a candidate plant as one transaction.
+    ///
+    /// Scripts are written first (backed up by [`crate::script_txn::ScriptTxn`])
+    /// so candidate validation can see them. The YAML is then written to a
+    /// same-directory temp file and re-loaded before the atomic replace. If the
+    /// drivers fail to start, both the plant bytes and the scripts are restored
+    /// and the failure reports whether that restore actually succeeded (D89/C7).
+    pub fn save_plant(
+        &mut self,
+        candidate_file: PlantFile,
+        scripts: Vec<PendingScript>,
+        mut warnings: Vec<serde_json::Value>,
+    ) -> anyhow::Result<SaveOutcome> {
+        if self.disk_changed() {
+            return Err(self.reject(None, ExternalChange.into()));
+        }
+        let path = self.model.source_path.clone();
+        let base = path.parent().unwrap_or_else(|| Path::new("."));
+        let scripts_root = match sim_core::validate::resolve_root(
+            base,
+            &candidate_file.scripts_root,
+            "/scripts_root",
+        ) {
+            Ok(root) => root,
+            Err(error) => return Err(self.reject(None, error.into())),
+        };
+        let mut txn = crate::script_txn::ScriptTxn::new(scripts_root);
+        for script in &scripts {
+            if let Err(error) = txn.write(&script.name, &script.bytes, script.overwrite) {
+                return Err(self.reject(None, PersistenceError(error.to_string()).into()));
+            }
+        }
+
+        let (mut candidate_model, driver_warnings) =
+            match crate::validation::validate_candidate(candidate_file.clone(), &path) {
+                Ok(validated) => validated,
+                Err(error) => return Err(self.reject(None, error)),
+            };
+        warnings.extend(driver_warnings.into_iter().map(|warning| {
+            serde_json::json!({
+                "code": warning.code,
+                "message": warning.message,
+                "driver_ids": [warning.driver],
+            })
+        }));
+        candidate_model.model_version = self.model.model_version.saturating_add(1);
+        let bytes = match serde_yaml::to_string(&candidate_file) {
+            Ok(text) => text.into_bytes(),
+            Err(error) => return Err(self.reject(None, error.into())),
+        };
+        let temp = path.with_extension(format!("tmp-{}", std::process::id()));
+        if let Err(error) = std::fs::write(&temp, &bytes) {
+            return Err(self.reject(None, PersistenceError(error.to_string()).into()));
+        }
+        if let Err(error) = crate::validation::load_and_validate(&temp) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(self.reject(None, error));
+        }
+
+        let restart_reasons = restart_reasons(&self.persisted_plant, &candidate_file);
+        let old_bytes = self.disk_fingerprint.clone();
+        if let Err(error) = atomic_replace(&temp, &path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(self.reject(None, PersistenceError(error.to_string()).into()));
+        }
+
+        if let Err(error) = self.apply_model(Arc::new(candidate_model)) {
+            let file_restore = std::fs::write(&path, &old_bytes);
+            let script_errors = txn.rollback();
+            let (mut message, mut rollback) = match error.downcast_ref::<ApplyFailure>() {
+                Some(failure) => (failure.message.clone(), failure.rollback),
+                None => (error.to_string(), RollbackState::Restored),
+            };
+            if let Err(restore_error) = file_restore {
+                rollback = RollbackState::Failed;
+                message.push_str(&format!("; plant restore failed: {restore_error}"));
+            }
+            if !script_errors.is_empty() {
+                rollback = RollbackState::Failed;
+                message.push_str(&format!(
+                    "; script restore failed: {}",
+                    script_errors.join(", ")
+                ));
+            }
+            return Err(self.reject(None, ApplyFailure { message, rollback }.into()));
+        }
+
+        txn.commit();
+        let overlays = self.runtime_overlays.clone();
+        for driver in overlays {
+            warnings.push(serde_json::json!({
+                "code": "runtime_overlay_discarded",
+                "message": format!("runtime overlay for driver {driver:?} was discarded by this save"),
+                "driver_ids": [driver],
+            }));
+        }
+        self.runtime_overlays.clear();
+        self.persisted_plant = candidate_file;
+        self.disk_fingerprint = bytes;
+        let restart_required = !restart_reasons.is_empty();
+        let apply = self.apply_report(restart_required, restart_reasons);
+        self.events.publish(RuntimeEvent {
+            event: "config_applied".to_string(),
+            model_version: self.model.model_version,
+            driver: None,
+            message: Some("plant saved".to_string()),
+        });
+        Ok(SaveOutcome {
+            model_version: self.model.model_version,
+            etag: self.current_etag(),
+            apply,
+            warnings,
+        })
+    }
+
+    pub fn apply_report(
+        &self,
+        restart_required: bool,
+        restart_reasons: Vec<String>,
+    ) -> ApplyReport {
+        ApplyReport {
+            mode: "full-model-rebuild",
+            restart_required,
+            restart_reasons,
+            drivers: self
+                .driver_status()
+                .into_iter()
+                .map(|status| ApplyDriver {
+                    id: status.id,
+                    protocol: status.protocol,
+                    enabled: status.enabled,
+                    state: status.state,
+                    bind: status.bind,
+                    devices: status.devices,
+                    points: status.points,
+                })
+                .collect(),
+        }
     }
 
     pub fn apply_driver_cfg(
@@ -598,6 +783,48 @@ fn fresh_boot_id() -> String {
     format!("{:x}{:x}", nanos, std::process::id())
 }
 
+fn restart_reasons(before: &PlantFile, after: &PlantFile) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if before.rest.bind != after.rest.bind {
+        reasons.push("rest.bind".to_string());
+    }
+    if before.rest.enabled != after.rest.enabled {
+        reasons.push("rest.enabled".to_string());
+    }
+    if before.log.level != after.log.level {
+        reasons.push("log.level".to_string());
+    }
+    if before.log.format != after.log.format {
+        reasons.push("log.format".to_string());
+    }
+    reasons
+}
+
+fn atomic_replace(temp: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::rename(temp, target) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            // Windows refuses to rename over an existing file.
+            let backup = target.with_extension(format!("bak-{}", std::process::id()));
+            std::fs::rename(target, &backup)?;
+            match std::fs::rename(temp, target) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(backup);
+                    Ok(())
+                }
+                Err(error) => {
+                    let _ = std::fs::rename(&backup, target);
+                    Err(if error.kind() == std::io::ErrorKind::NotFound {
+                        first
+                    } else {
+                        error
+                    })
+                }
+            }
+        }
+    }
+}
+
 impl Drop for DriverManager {
     fn drop(&mut self) {
         self.stop();
@@ -775,7 +1002,12 @@ pub fn validate_driver_configs_report(model: &Model) -> anyhow::Result<Vec<Drive
             if cfg.enabled {
                 return Err(crate::driver::DriverError::Unsupported(
                     driver_id.clone(),
-                    format!("{:?} over {}", cfg.protocol, transport.as_str()),
+                    format!(
+                        "{} over {} (feature {}) is not compiled in",
+                        crate::capability::protocol_name(cfg.protocol),
+                        transport.as_str(),
+                        crate::capability::feature_name(cfg.protocol, transport),
+                    ),
                 )
                 .into());
             }

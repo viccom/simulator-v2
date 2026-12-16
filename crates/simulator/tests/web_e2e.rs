@@ -1,0 +1,132 @@
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use sim_core::model::Model;
+use simulator::manager::DriverManager;
+use simulator::rest::RestServer;
+
+struct Harness {
+    manager: Arc<Mutex<DriverManager>>,
+    rest: RestServer,
+    addr: String,
+    dir: PathBuf,
+}
+
+fn write_project(name: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("simulator-v2-web-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("plant.yaml");
+    fs::write(
+        &path,
+        r#"
+version: 1
+plant: { id: web-bench }
+simulation: { tick_ms: 10, clock: virtual, epoch_ms: 0 }
+rest: { enabled: true, bind: "127.0.0.1:0", enable_web: true }
+log: { level: error }
+device_types:
+  bench:
+    variables:
+      - { id: value, type: u16, kind: measurement, access: R, owner: source, default: 1,
+          source: { constant: { value: 1 } } }
+devices:
+  - { id: dev1, type: bench }
+drivers: {}
+"#,
+    )
+    .unwrap();
+    (dir, path)
+}
+
+impl Harness {
+    async fn new(name: &str) -> Self {
+        let (dir, path) = write_project(name);
+        let model = Arc::new(Model::load(&path).unwrap());
+        let manager = Arc::new(Mutex::new(DriverManager::start(model.clone()).unwrap()));
+        let mut rest = RestServer::bind(&model).unwrap();
+        let addr = rest.bind_addr().to_string();
+        rest.start(manager.clone()).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Self {
+            manager,
+            rest,
+            addr,
+            dir,
+        }
+    }
+
+    fn get(&self, path: &str) -> (u16, String, String) {
+        let mut stream = TcpStream::connect(&self.addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        stream
+            .write_all(
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                    self.addr
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let status = response
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|status| status.parse().ok())
+            .unwrap_or(0);
+        let (headers, body) = response
+            .split_once("\r\n\r\n")
+            .map(|(headers, body)| (headers.to_string(), body.to_string()))
+            .unwrap_or_default();
+        (status, headers, body)
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.rest.stop();
+        self.manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stop();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_console_is_embedded_without_external_resources() {
+    let h = Harness::new("assets").await;
+    let (status, headers, body) = h.get("/");
+    assert_eq!(status, 200);
+    assert!(body.contains("simulator-v2 console"));
+    assert!(body.contains("href=\"/assets/app.css\""));
+    assert!(body.contains("src=\"/assets/app.js\""));
+    assert!(headers
+        .to_ascii_lowercase()
+        .contains("content-security-policy"));
+    assert!(headers.contains("text/html"));
+
+    let (status, headers, js) = h.get("/assets/app.js");
+    assert_eq!(status, 200, "{js}");
+    assert!(headers.contains("application/javascript"));
+    for needle in ["If-Match", "EventSource", "config/protocols", "plant-apply"] {
+        assert!(js.contains(needle), "app.js must contain {needle}");
+    }
+    assert!(
+        !js.contains("http://") && !js.contains("https://"),
+        "no CDN/external calls"
+    );
+
+    let (status, headers, css) = h.get("/assets/app.css");
+    assert_eq!(status, 200);
+    assert!(headers.contains("text/css"));
+    assert!(css.contains("--accent"));
+}

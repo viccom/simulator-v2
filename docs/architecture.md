@@ -502,7 +502,8 @@ bindings:
 
 ### 7.3 REST/SSE
 
-已实现（`crates/simulator/src/rest.rs`：20 个 `.route` 声明 / 21 条路由）：
+已实现（`crates/simulator/src/rest.rs` 的运行期路由 + `config_api.rs` 的配置路由；
+现有 21 条运行期方法+路径保持不变）：
 
 - `GET /healthz`、`GET /readyz`（D31：ready 要求模型已加载且 enabled driver 全部 Running）。
 - `GET /api/v1/features`：实际编入且可用的驱动集合。
@@ -559,12 +560,14 @@ bindings:
   需要独立查询通道，另立任务。
 - 抓取端点本身无鉴权（与其余 REST 面一致；认证是 §2.2 的明确非目标）。
 
-`rest.enable_web` 目前仍不被任何路由读取（D62），但**已裁决在 M7 激活**（D90）：`rest`
-feature 下内嵌零构建控制台，`enable_web: false` 时页面 404 而 API 照常。在 T7.5 落地前，
-把它设成 true/false 依然没有效果；关闭 REST 用 `rest.enabled: false`。
+`rest.enable_web` 已激活（D90）：`rest` feature 下由 `include_str!` 内嵌
+`web/index.html`、`web/app.css`、`web/app.js`，`GET /` 与 `/assets/*` 同源提供；
+`enable_web: false` 时页面/资产 404 而 API 照常，`PUT /config/plant` 修改后下一次请求即生效。
+页面含 CSP、无外链/CDN/构建步骤，hash 路由覆盖总览/设备/类型/驱动/实时/配置事件。
 
-设备模型 CRUD 也已在 M7 立项（D89 取代 D28）：新增 `/api/v1/config/*` 持久化配置 API。
-在此之前，结构变更仍然只能编辑 YAML 后 `POST /api/v1/config/reload`。
+设备模型 CRUD 已按 D89/D94 落地：`/api/v1/config/*` 提供 plant、device-types、variables、
+devices、drivers 的持久化 CRUD，统一 `If-Match`、纯校验、原子 YAML + 脚本事务、应用回滚报告；
+运行期 `PUT /api/v1/drivers/{id}` 仍是 overlay，不进入持久化基线。
 
 ### 7.4 配置加载
 

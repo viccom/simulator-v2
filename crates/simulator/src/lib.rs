@@ -1,6 +1,8 @@
 //! Simulator runtime, protocol drivers, and REST service.
 
 pub mod capability;
+pub mod config_api;
+pub mod config_service;
 #[cfg(feature = "dlms")]
 pub mod dlms;
 #[cfg(feature = "dlt645")]
@@ -46,6 +48,7 @@ pub mod script_txn;
 ))]
 pub mod serial;
 pub mod simulation;
+pub mod validation;
 
 #[cfg(feature = "dlt645")]
 pub use dlt645::Dlt645Server;

@@ -55,23 +55,8 @@ fn run(args: Vec<String>) -> anyhow::Result<()> {
 }
 
 fn load_and_validate(path: &str) -> anyhow::Result<Model> {
-    let model = Model::load(path)?;
-    #[cfg(feature = "lua")]
-    sim_lua::runtime::validate_model(&model).map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    #[cfg(not(feature = "lua"))]
-    if model.devices.values().any(|device| device.script.is_some()) {
-        anyhow::bail!(
-            "this binary was built without the `lua` feature; device scripts are unavailable"
-        );
-    }
-    simulator::registry::Registry::new(model.drivers.clone())
-        .validate_all()
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    // ... and resolve each enabled driver's option tables exactly as `run` will.
-    // `Registry::validate_all` only sees `bind` + feature availability; the
-    // per-face constructors are what reject a missing mapping table or a bad
-    // COSEM object list, so `check` has to reach them too (no sockets open here).
-    for warning in simulator::manager::validate_driver_configs_report(&model)? {
+    let (model, warnings) = simulator::validation::load_and_validate(std::path::Path::new(path))?;
+    for warning in warnings {
         eprintln!(
             "warning: driver {}: {} ({})",
             warning.driver, warning.message, warning.code
