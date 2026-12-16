@@ -716,10 +716,20 @@ M6-B 按 `docs/coverage-matrix.md` 的优先级推进：先 P1（协议正确性
 | T6.14 | 帧层/边界补测合集 | §11.5 | D82/D83 |
 | T6.9 | M5 各协议面完整可跑示例 | §11.6 | D84 |
 
-**收口状态**：`cargo test -j 2 --workspace` **216 passed / 0 failed**（默认档）；
+**收口状态（M6-B 六项关闭时）**：`cargo test -j 2 --workspace` **216 passed / 0 failed**（默认档）；
 full 档 `--lib` **164 passed**；`just gate-full` **EXIT=0，79 个 ok 块、0 FAILED**
 （`gate` + m3/m4/m5/m6a/m6b/examples-e2e + feature-matrix）；`serialport` 不在 default 树内；
-`Cargo.lock` 与 `vendor/` 全程未变动（本轮零新增依赖，D42）。backlog 清空。
+`Cargo.lock` 未变动（本轮零新增依赖，D42）。backlog 清空。
+
+**收口复验（2026-12-16，D85 互通修复之后，HEAD `d577da4`）**：M6-B 六项关闭之后，rs-iot 互通
+实测又落地了三处修复（`4e4ac76`：u16 DPI、控制写 COT=3、S7 18B COTP CC），门禁数值随之变化，
+按当前工作树重跑：`cargo test -j 2 --workspace` **218 passed / 0 failed**（+2 = D85 的
+`double_point_accepts_bool_and_raw_u16_dpi`，104/101 各一条）；full 档 `--lib` **164 passed**
+（不变）；`just gate-full` **EXIT=0，79 个 ok 块 / 540 条通过（跨 recipe 累计）/ 0 FAILED**；`vendor/snap7-server`
+在 workspace 外副本独立 **17 passed**。⚠ 本段与 §11.3（T6.13）、§11.5（T6.14）及 §5 对应进度条目里
+「`vendor/` 全程未变动」的说法，只对**当时为止**的 M6-B 各项成立——**D85 已改动 `vendor/snap7-server/src/handshake.rs`**
+（7 字节 CC → 标准 18 字节参数化 CC，供 `tokio-s7` 解析）。`Cargo.lock` 全程未变动。
+证据见 `docs/verification.md`「2026-12-16 / M6-B 收口复验」。
 
 ## 11.1 T6.4 — IEC104 非数值类型与 SQ 打包
 

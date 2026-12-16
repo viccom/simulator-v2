@@ -14,7 +14,7 @@
   SSE `?interval_ms=` 周期参数（均已记入 `architecture.md` §7.3 与 `coverage-matrix.md` §14/§16 末注，需另立任务） |
 | 阻塞 | 无 |
 | 最近代码提交 | M6-B：`0c54436` M5 协议面可跑示例 + D84（T6.9）；`093d0bc` 帧层/边界补测合集 + D82/D83（T6.14）；`3a286be` REST T6.2 产品面；`6a3bc3d` EIP T6.13 测试债；`0821b68` S7 `cpu_state` 修复 + T6.12 测试债；`3955ab7` IEC104 非数值映射（bytes→M_BO）+ SQ 打包。M6-A：`346647b` IEC104 链路监督 + 伪确认码；`6ee63fb` OPC UA 安全面 + subscription。 M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | `just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`/`examples-e2e`，**79** 个 ok 块、0 FAILED）；`cargo test -j 2 --workspace` **216 passed / 0 failed**（默认档 32 个 ok 块；T6.14 另有 9 条在 full / modbus-rtu 档，T6.9 的 2 条在 full 档）；full 档 `--lib` **164 passed**；`m6b-e2e` 由 6 套增至 9 套（+`intervals`、`dlms_lifecycle`、`mapping_guardrails`），另加 `examples-e2e`（`examples_faces` 2 例）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 与 `vendor/` 未变动 |
+| 门禁 | **按当前 HEAD `d577da4` 复验（2026-12-16，见 §5 M6-B 收口复验）**：`just gate-full` EXIT=0（含 `m6a-e2e`/`m6b-e2e`/`examples-e2e`，**79** 个 ok 块 / **540** 条通过（跨 recipe 累计）/ 0 FAILED）；`cargo test -j 2 --workspace` **218 passed / 0 failed**（默认档 32 个 ok 块；T6.14 另有 9 条在 full / modbus-rtu 档，T6.9 的 2 条在 full 档；D85 的 u16 DPI 新增 2 条 → 216→**218**）；full 档 `--lib` **164 passed**；`vendor/snap7-server` 独立 **17 passed**（须在 workspace 外副本跑）；`m6b-e2e` 由 6 套增至 9 套（+`intervals`、`dlms_lifecycle`、`mapping_guardrails`），另加 `examples-e2e`（`examples_faces` 2 例）；minimal 档测试仍通过；`serialport` 仍不在 default 树内；`Cargo.lock` 未变动（M6 全程零新增依赖，D42）。⚠ `vendor/` **已在 D85 变更**（`4e4ac76`：COTP CC 补成 18 字节）——早期条目「`vendor/` 全程未变动」只对当时为止的 M6-B 各项成立 |
 
 ## 2. 里程碑
 
@@ -31,7 +31,7 @@
 | **M6-B T6.4 非数值映射 + SQ** | **done** | `bytes(≤4)` → `m_bo_na_1`（超长置 QDS IV）；`string`/`timestamp` 在 check 拒绝（D78）；同 `(CA,TI)` 连续 IOA 打包 `VSQ=0x80\|N`，GI/COT=3 共用；`m6b-e2e` 入 gate-full；193 passed |
 | **M6-B T6.12 S7 测试债** | **done** | 13 条 e2e 补齐 u8/i8、length 语义、multi-item、25 项分批、RTC、T/C 索引、连接数/空闲超时/并发/流水线/畸形帧；修 `cpu_state` 不上报缺陷；D79（T/C 不做模型映射）+ D80（分片属客户端） |
 | **M6-B T6.13 EIP 测试债** | **done** | 11 种 CIP 类型 round-trip（`eip_types`）、run/idle 两态（`eip_io`）、空表 rebuild 清两面（`eip_rebuild`）；`m6b-e2e` 增至 6 套，73 个 ok 块 |
-| **M6-B 收口** | **done（2026-12-16）** | 六项全关（T6.4/T6.12/T6.13/T6.2/T6.14/T6.9）；workspace **216 passed**、gate-full **79 ok 块 / EXIT=0**；新增决策 D78–D84；backlog 清空 |
+| **M6-B 收口** | **done（2026-12-16；同日按 HEAD `d577da4` 复验）** | 六项全关（T6.4/T6.12/T6.13/T6.2/T6.14/T6.9）；新增决策 D78–D84；backlog 清空。**D85 互通修复后复验**：workspace **218 passed**、full `--lib` 164、gate-full **79 ok 块 / 540 通过（跨 recipe 累计）/ EXIT=0**、vendor 独立 **17 passed**（收口当时记的 216 是 D85 加测前的值） |
 | **M6 rs-iot 协议互通验证（D85）** | **done（2026-12-16）** | 六个 rs-iot 真 simulator e2e **48/48**、插件级 **4/4**（S7/Modbus/OPC UA/EIP）、Modbus/OPC UA/S7/EIP 的 v2 e2e **41/41**；`just gate` EXIT=0；三处 D85 修复（u16 DPI、控制写 COT=3、S7 18B COTP CC） |
 | **M6-B T6.9 M5 协议面示例** | **done** | `examples/faces/` 8 份完整可跑示例（RTU/101/PMU/S7/EIP/MELSEC/FINS/DLMS）+ 入口 README；`examples_faces` 2 例（先 `check` 再真正启动，TCP 端口逐個 connect 验证）；`schema-check` 覆盖 8 份新示例；**顺带修掉真实缺陷**：`check` 从不解析 driver options、会接受 `run` 拒收的配置（D84） |
 | **M6-B T6.14 帧层/边界补测** | **done** | 24 条用例跨 8 文件（默认档 201→216）：Modbus 半帧/流水线/qty=0 + coil 类型校验、RTU 8E1 流量、`interval_ms` 虚拟时钟精确节拍、DLMS 对象全周期 + AARQ 前门控、MELSEC/FINS 缩界拒绝、S7/MELSEC/EIP `bind` 期映射守卫；更正覆盖表 5 条误判 + 7 面升「覆盖」；**D82**（migrate 不再产出自相矛盾的 plant）+ **D83**（DLMS 删点读 Null，注释谎言已改） |
@@ -151,6 +151,29 @@
   「真的 connect 上」，并记录原因。
 - 诚实边界：pty 不承载校验位；FINS 的 UDP 端口无法用 connect 证明监听者（由 `state=running`
   与 TCP 侧 connect 覆盖）；示例固定端口只用于照文档跑，测试一律改写为空闲端口。
+
+### 2026-12-16 / M6-B 收口复验（D85 之后）
+
+- **为什么复验**：M6-B 六项在 `0c54436`/`b7d49a4` 收口，但**之后** rs-iot 协议互通实测又落地了
+  三处修复（`4e4ac76`：IEC104/101 允许原始 u16 DPI、控制写后发 COT=3、S7 COTP CC 补成 18 字节）。
+  账本里的门禁数值是修复前测的，必须按当前工作树重跑，否则「done」下的数字不是当前事实。
+- **复验结果（HEAD `d577da4`）**：`cargo test -j 2 --workspace` **218 passed / 0 failed**
+  （216 → 218，新增的 2 条正是 D85 的 `double_point_accepts_bool_and_raw_u16_dpi`，104/101 各一条）；
+  `cargo test -j 2 -p simulator --features full --lib` **164 passed**（不变）；
+  `just gate-full` **EXIT=0**、**79 个 `test result: ok` 块 / 540 条通过 / 0 FAILED**
+  （ok 块数与收口时一致：新增 2 条落在已有块内，未新增测试目标）；
+  `vendor/snap7-server` 独立 **17 passed**（含 18 字节 CC 断言 `handshake_completes_with_valid_client`）。
+- **改掉的账本谎言**：§1/§2 与 §11 的「`Cargo.lock` 与 `vendor/` 全程未变动」——
+  **`vendor/` 已被 D85 改动**（`vendor/snap7-server/src/handshake.rs`，7B CC → 标准 18B 参数化 CC）。
+  逐处核对：该说法出现在 `implementation-plan.md` §11.3（T6.13）、§11.5（T6.14）与
+  本节 §5 的 T6.14 条目——对**当时为止**的工作成立（M6-B 六项本身确实没碰 vendor），
+  故保留历史原文，只在 §11 收口段与本节标注失效边界；
+  `Cargo.lock` 全程未变动（M6 零新增依赖，D42）仍成立，已核实 `git show 4e4ac76 -- Cargo.lock` 为空。
+- **跑法注意**：`vendor/snap7-server` 不在 workspace `members` 内且**未被 `exclude`**，
+  直接 `cargo test --manifest-path vendor/snap7-server/Cargo.toml` 会被 cargo 拒绝
+  （「believes it's in a workspace when it's not」）；须在 workspace 外的副本补 `[workspace]` 再跑
+  （本轮用 `/tmp/snap7-vendor-*`）。这是既有跑法约束，非本轮引入。
+- 未改代码：本轮纯复验 + 账本对齐（文档改动，无源码/测试变更）。
 
 ### 2026-12-15 / M6-B / T6.14
 

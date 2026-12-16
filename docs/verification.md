@@ -1595,3 +1595,72 @@ workspace 内，`just gate` 不会跑它的测试）。18 字节 CC 的断言在
   string/struct tag、OPC UA companion/History/Events/Methods/PubSub、DLMS
   HDLC/P1/ACTION 不在 v2 范围；Modbus RTU 的 t3.5 与真实线路校验位受 pty 限制；
   PMU 为只读协议，PmuSim 第三方主站本机不可达。
+
+### 2026-12-16 / M6-B 收口复验（D85 之后，HEAD `d577da4`）
+
+**为什么有这一节**：M6-B 六项（T6.4/T6.12/T6.13/T6.2/T6.14/T6.9）收口于 `0c54436` + `b7d49a4`，
+但**收口之后**的 rs-iot 协议互通实测又落地了三处修复（`4e4ac76`）。账本里的门禁数值因此是
+修复前测的，M6-B 的「done」需要按当前工作树重跑才能对上事实。本轮**未改代码**（纯复验 + 账本对齐）。
+
+**真实命令与输出**
+
+```
+$ cargo test -j 2 --workspace
+-> 218 passed / 0 failed，32 个 `test result: ok` 块（默认档）
+
+$ cargo test -j 2 -p simulator --features full --lib
+-> 164 passed
+
+$ just gate-full > /tmp/m6b-gate-full.log 2>&1
+-> EXIT=0；79 个 `test result: ok` 块 / 540 条通过 / 0 FAILED
+   （口径核对：79 个 ok 块 = 75 个 `Running` 测试二进制块 + 4 个 doc-test 块；75 个二进制块
+     只对应 **43 个不同测试目标**（`unittests src/lib.rs` 跑 5 次、`run_smoke` 4 次，
+     `rest_e2e`/`opcua_e2e`/`iec104_e2e`/`iec104_third_party`/`migration`/`feature_gates` 各 3 次）——
+     同一目标在不同 feature 档重跑。故 540 是**跨 recipe 累计**，不是唯一测试数；
+     唯一口径见上面的默认档 218 与 full 档 `--lib` 164）
+   （日志里的 `error: package ID specification 'serialport' did not match any packages`
+     是 feature-matrix 的**预期负断言** `! cargo tree -p simulator -i serialport`，不是失败）
+
+$ cp -r vendor/snap7-server /tmp/snap7-vendor-<ts> && printf '\n[workspace]\n' >> Cargo.toml && cargo test -j 2
+-> 17 passed / 0 failed
+```
+
+**数值对齐（216 → 218 的来源）**
+
+D85 在 104/101 两个映射里各加一条单测 `double_point_accepts_bool_and_raw_u16_dpi`
+（`crates/sim-core/src/iec104_map.rs`、`iec101_map.rs`），故默认档 216 → **218**；
+full 档 `--lib` 164 不变（该两条不在 simulator 的 lib 目标）；gate-full 的 ok 块数不变
+（79，两条新测试落在已有块内，未新增测试目标）。逐条核对：`git diff 4e4ac76^ HEAD --stat -- crates/`
+= 3 文件 / +37 / −28，其中新增函数只有这两条测试。
+
+**改掉的账本谎言（`vendor/` 未变动）**
+
+§1「门禁」行、§2「M6-B 收口」行与 `implementation-plan.md` §11 收口段原写
+「`Cargo.lock` 与 `vendor/` 全程未变动」。实测：
+
+```
+$ git show --stat 4e4ac76 -- vendor/
+ vendor/snap7-server/src/handshake.rs | 62 ++++++++++++++++++++++++++++++++++-----
+$ git show --stat 4e4ac76 -- Cargo.lock
+（空 → Cargo.lock 确实全程未变）
+```
+
+即 **`vendor/` 已被 D85 改动**（7 字节 COTP CC → 标准 18 字节参数化 CC，让 rs-iot 的
+`tokio-s7` 能解析），`Cargo.lock` 未变动仍成立。处置：§1/§2/§11 的当前状态行按事实改写并标出
+失效边界；§11.1–§11.6 与 M6-B 各历史条目里的「vendor 未动」经核对**对当时为止的工作成立**
+（M6-B 六项本身确实没碰 vendor），故保留原文不追改，只在 §11 收口段与本节登记例外。
+
+**跑法约束（既有，非本轮引入）**
+
+`vendor/snap7-server` 既不在 workspace `members` 也不在 `exclude` 中，因此
+`cargo test --manifest-path vendor/snap7-server/Cargo.toml` 会被 cargo 直接拒绝
+（`current package believes it's in a workspace when it's not`）。跑它的 17 条单测必须用
+workspace 外的副本并补空 `[workspace]` 表——`docs/verification.md` 前文「vendor 副本」即此意，
+本节把命令写全以免下次再踩。
+
+**已验证 / 未覆盖**
+
+- 已验证：上述 218 / 164 / 540 / 17 四个数均来自本轮真实执行（命令与输出如上）；
+  gate-full 覆盖 `gate` + m3/m4/m5/m6a/m6b/examples-e2e + feature-matrix，minimal 档与
+  serialport 归属断言在其中。
+- 未覆盖：本轮不改代码，故未新增断言；D85 互通本身的证据见上一节（48/48、插件级 4/4、41/41）。
