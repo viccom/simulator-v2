@@ -1,0 +1,139 @@
+# S7-200 PPI slave — the serial face of the Siemens family (T3.1c).
+#
+# Run:
+#   cargo run -p simulator --features s7-ppi -- run examples/faces/s7ppi.yaml
+#
+# The example expects a serial device at /dev/ttyUSB2 (19200 8E1, station 2).
+# Without hardware, create a virtual pair and point the client at the other end:
+#   socat -d -d pty,raw,echo=0,link=/tmp/ttyV4 \
+#                pty,raw,echo=0,link=/tmp/ttyV5 &
+#   # then change the bind below to "/tmp/ttyV4"
+#   python3 -c 'import sys; sys.path.insert(0,"/path/to/python-snap7")
+#               from s7 import PPIClient, PPIArea
+#               with PPIClient("/tmp/ttyV5", station=2, baudrate=19200) as c:
+#                   print(bytes(c.read_area(PPIArea.AI, 0, 2)).hex())'
+#
+# This is S7-200 **PPI over RS-485**, not S7comm over ISO-on-TCP: the S7-200
+# family never spoke the TCP protocol the `s7.yaml` face serves, so analog areas
+# (AI/AQ) and V/SM memory exist only here. See `s7.yaml` for the 300/1200/1500
+# face and docs/config-reference.md §2.3c for the mapping keys.
+#
+# Memory layout (all big-endian, as a real S7-200 answers):
+#   AI  item 0      i16   = plc1.ai_input   sine, signed — proves the sign path
+#   AI  item 1      i16   = plc1.ai_temp    sine
+#   AQ  item 0      u16   = plc1.aq_out     writable setpoint
+#   V   byte 0      u16   = plc1.word       writable
+#   V   byte 4      f32   = plc1.real       writable
+#   SM  byte 0 bit 0 bool = plc1.running    read from special memory
+#   M   byte 0      u16   = plc1.marker
+#   C   item 3      u16   = plc1.counter    counters are item-indexed
+version: 1
+
+plant:
+  id: s7ppi-bench
+  name: S7-200 PPI bench
+  description: One S7-200 served as a PPI slave over an RS-485 line
+
+simulation:
+  tick_ms: 100
+  clock: real
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28089"
+
+device_types:
+  s7200:
+    description: S7-200 CPU with analog inputs, one analog output and V memory
+    variables:
+      - id: ai_input
+        type: i16
+        kind: measurement
+        access: R
+        owner: source
+        unit: "mA"
+        range: [-2000, 2000]
+        source:
+          sine: { amplitude: 800, period_s: 30, offset: 0 }
+
+      - id: ai_temp
+        type: i16
+        kind: measurement
+        access: R
+        owner: source
+        unit: "0.1C"
+        range: [0, 4000]
+        source:
+          sine: { amplitude: 300, period_s: 120, offset: 2200 }
+
+      - id: aq_out
+        type: u16
+        kind: control
+        access: RW
+        owner: client
+        default: 512
+
+      - id: word
+        type: u16
+        kind: control
+        access: RW
+        owner: client
+        default: 7
+
+      - id: real
+        type: f32
+        kind: control
+        access: RW
+        owner: client
+        default: 1.5
+
+      - id: running
+        type: bool
+        kind: status
+        access: RW
+        owner: client
+        default: true
+
+      - id: marker
+        type: u16
+        kind: control
+        access: RW
+        owner: client
+        default: 0
+
+      - id: counter
+        type: u16
+        kind: measurement
+        access: R
+        owner: source
+        default: 42
+        source:
+          constant: { value: 42 }
+
+devices:
+  - id: plc1
+    type: s7200
+
+drivers:
+  ppi_1:
+    protocol: s7ppi
+    bind: "/dev/ttyUSB2"
+    devices: [plc1]
+    options:
+      # The S7-200 programming-port default. A slave answers only frames
+      # addressed to this station.
+      station: 2
+      baud: 19200
+      data_bits: 8
+      stop_bits: 1
+      parity: even
+      push_ms: 50
+      mappings:
+        - { point: plc1.ai_input, area: ai, byte: 0, type: i16 }
+        - { point: plc1.ai_temp, area: ai, byte: 2, type: i16 }
+        - { point: plc1.aq_out, area: aq, byte: 0, type: u16 }
+        - { point: plc1.word, area: v, byte: 0, type: u16 }
+        - { point: plc1.real, area: v, byte: 4, type: f32 }
+        - { point: plc1.running, area: sm, byte: 0, bit: 0, type: bool }
+        - { point: plc1.marker, area: m, byte: 0, type: u16 }
+        - { point: plc1.counter, area: c, byte: 3, type: u16 }

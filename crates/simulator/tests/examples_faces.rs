@@ -7,7 +7,7 @@
 //!    in a user's terminal; the shipped files are the ones under test, not a
 //!    copy.
 //! 2. Each example actually **starts**. Ports are rewritten to free ones and the
-//!    two serial faces get a `socat` pty, then `simulator run` is started and
+//!    three serial faces get a `socat` pty, then `simulator run` is started and
 //!    must reach `Running` on every enabled driver with a real bind and answer
 //!    `/readyz`. Protocol behaviour is deliberately not re-tested — the e2e
 //!    suites own that; what is new here is that the shipped config is not merely
@@ -237,7 +237,7 @@ fn rewrite_binds(plant: &mut Value, file: &str, pty: Option<&PtyPair>) -> Expect
             .get(Value::from("transport"))
             .and_then(Value::as_str)
             .is_some_and(|transport| transport.eq_ignore_ascii_case("rtu"))
-            || file == "iec101.yaml";
+            || matches!(file, "iec101.yaml" | "s7ppi.yaml");
         if is_serial {
             let pty = pty.expect("serial faces need a pty");
             let bind = pty.slave.to_string_lossy().into_owned();
@@ -364,7 +364,7 @@ fn every_face_example_passes_simulator_check() {
     let files = face_files();
     assert_eq!(
         files.len(),
-        8,
+        9,
         "expected one example per M5 face: {files:#?}"
     );
     for path in files {
@@ -390,7 +390,10 @@ fn every_face_example_really_runs() {
         let text = fs::read_to_string(&path).unwrap();
         let mut plant: Value = serde_yaml::from_str(&text).unwrap();
 
-        let pty = if file == "modbus-rtu.yaml" || file == "iec101.yaml" {
+        let pty = if matches!(
+            file.as_str(),
+            "modbus-rtu.yaml" | "iec101.yaml" | "s7ppi.yaml"
+        ) {
             Some(spawn_pty_pair(&dir))
         } else {
             None

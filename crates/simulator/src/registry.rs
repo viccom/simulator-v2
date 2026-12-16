@@ -144,6 +144,7 @@ fn protocol_name(protocol: sim_core::config::Protocol) -> &'static str {
         sim_core::config::Protocol::Iec101 => "iec101",
         sim_core::config::Protocol::Pmu => "pmu",
         sim_core::config::Protocol::S7 => "s7",
+        sim_core::config::Protocol::S7Ppi => "s7ppi",
         sim_core::config::Protocol::Eip => "eip",
         sim_core::config::Protocol::Melsec => "melsec",
         sim_core::config::Protocol::Fins => "fins",
@@ -171,6 +172,7 @@ fn face_compiled(protocol: sim_core::config::Protocol, transport: Transport) -> 
         Protocol::Iec101 => cfg!(feature = "iec101") && transport == Transport::Serial,
         Protocol::Pmu => cfg!(feature = "pmu") && transport == Transport::Tcp,
         Protocol::S7 => cfg!(feature = "s7") && transport == Transport::Tcp,
+        Protocol::S7Ppi => cfg!(feature = "s7-ppi") && transport == Transport::Serial,
         Protocol::Eip => cfg!(feature = "eip") && transport == Transport::Tcp,
         Protocol::Melsec => cfg!(feature = "melsec") && transport == Transport::Tcp,
         Protocol::Fins => cfg!(feature = "fins") && transport == Transport::Tcp,
@@ -229,6 +231,7 @@ mod tests {
             (Protocol::Iec101, cfg!(feature = "iec101")),
             (Protocol::Pmu, cfg!(feature = "pmu")),
             (Protocol::S7, cfg!(feature = "s7")),
+            (Protocol::S7Ppi, cfg!(feature = "s7-ppi")),
             (Protocol::Eip, cfg!(feature = "eip")),
             (Protocol::Melsec, cfg!(feature = "melsec")),
             (Protocol::Fins, cfg!(feature = "fins")),
@@ -243,9 +246,9 @@ mod tests {
         // feature off, validation must fail as Unsupported rather than pretend
         // to work at runtime; with it on, the same config must validate.
         for (protocol, compiled) in m5_faces() {
-            let bind = if protocol == Protocol::Iec101 {
-                // 101 is serial-only (D59); a host:port bind is refused before
-                // the feature question even arises.
+            let bind = if matches!(protocol, Protocol::Iec101 | Protocol::S7Ppi) {
+                // Both are serial-only (D59 and the PPI face); a host:port bind
+                // is refused before the feature question even arises.
                 "/dev/ttyUSB-sim-v2"
             } else {
                 "127.0.0.1:0"

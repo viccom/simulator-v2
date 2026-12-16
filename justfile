@@ -97,4 +97,14 @@ m6b-e2e:
 examples-e2e:
     cargo test -j 2 -p simulator --features full --test examples_faces
 
-gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e examples-e2e feature-matrix
+# T3.1c: the S7-200 PPI serial face. `s7ppi_e2e` drives the slave with hand-built
+# frames over a socat pty; `s7ppi_interop` drives the same slave with python-snap7's
+# own PPIClient and prints SKIP (rather than passing silently) when
+# SIM_PYTHON_SNAP7_DIR is unset — docs/verification.md records which ran.
+# The lib case pins the frame/PDU vectors that need no line at all.
+s7ppi-e2e:
+    cargo test -j 2 -p simulator --features s7-ppi --test s7ppi_e2e
+    cargo test -j 2 -p simulator --features s7-ppi --test s7ppi_interop
+    cargo test -j 2 -p simulator --features full --lib s7ppi
+
+gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e s7ppi-e2e examples-e2e feature-matrix

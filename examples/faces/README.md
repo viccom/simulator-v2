@@ -11,6 +11,7 @@ client at it.
 | `iec101.yaml` | IEC 60870-5-101 slave | serial `/dev/ttyUSB1`, 9600 8E1, link addr 1 | any unbalanced 101 master |
 | `pmu.yaml` | PMU / synchrophasor | TCP 4712 (mgmt) + 4713 (data), 25 fps | any C37.118 client |
 | `s7.yaml` | S7comm server | TCP **1102** (see note) | snap7 / S7 HMI, rack 0 slot 0 |
+| `s7ppi.yaml` | S7-200 PPI slave | serial `/dev/ttyUSB2`, 19200 8E1, station 2 | python-snap7 `PPIClient` / rs-snap7 `PpiClient` |
 | `eip.yaml` | EtherNet/IP adapter | TCP 44818, implicit TCP 44819 / UDP 2222 | any CIP tag client |
 | `melsec.yaml` | MELSEC MC 3E/4E | TCP 5007 | QnU (3E) or iQ-R (4E) client |
 | `fins.yaml` | OMRON FINS | UDP 9600 + TCP 9601, node 1 | FINS client on either stack |
@@ -48,7 +49,7 @@ objects) so you can drive it without reverse-engineering the config.
 
 ## Serial faces need a line
 
-`modbus-rtu.yaml` and `iec101.yaml` bind real device paths. Without hardware,
+`modbus-rtu.yaml`, `iec101.yaml` and `s7ppi.yaml` bind real device paths. Without hardware,
 create a virtual pair and edit the `bind:` to the near end:
 
 ```bash

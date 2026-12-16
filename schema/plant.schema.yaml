@@ -222,7 +222,7 @@ $defs:
           blocks:
             holding_register: { base: 0, size: 100 }
     propertyNames:
-      enum: [modbus, opcua, iec104, iec101, pmu, s7, eip, melsec, fins, dlms]
+      enum: [modbus, opcua, iec104, iec101, pmu, s7, s7ppi, eip, melsec, fins, dlms]
     additionalProperties:
       type: object
       additionalProperties: true
@@ -732,7 +732,7 @@ $defs:
     properties:
       protocol:
         type: string
-        enum: [opcua, modbus, iec104, iec101, pmu, s7, eip, melsec, fins, dlms]
+        enum: [opcua, modbus, iec104, iec101, pmu, s7, s7ppi, eip, melsec, fins, dlms]
       enabled:
         type: boolean
         default: true
@@ -775,6 +775,10 @@ $defs:
           OPC UA 另有 security_policies / anonymous / users / certificate /
           private_key / trust_client_certs（见 docs/config-reference.md §2.3b
           与 decisions.md D73；users 与只有 none 的组合会被 check 拒绝）。
+          S7-200 PPI（protocol: s7ppi，串口专用）另有 station（从站地址 0..=126，
+          缺省 2）与 mappings（必填，point/area/byte/[bit]/type 列表；area 取
+          s|sm|ai|aq|c|t|i|q|m|v，ai/aq/c/t 只容纳 16 位字，越界由 check 拒绝，
+          见 docs/config-reference.md §2.4b）。
           IEC104/IEC101 另有链路监督键 t1_ms/t2_ms/t3_ms/k/w
           （默认 15000/10000/20000/12/8；校验 t2<t1<t3、k>=1、w<=floor(2k/3)，
           见 docs/config-reference.md §2.3 与 decisions.md D69）。

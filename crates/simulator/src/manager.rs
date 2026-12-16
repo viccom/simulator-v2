@@ -560,6 +560,10 @@ fn build_driver(model: &Model, driver_id: &str) -> anyhow::Result<Box<dyn Protoc
         (Protocol::S7, sim_core::transport::Transport::Tcp) => {
             Ok(Box::new(crate::s7::S7Server::bind(model, driver_id)?))
         }
+        #[cfg(feature = "s7-ppi")]
+        (Protocol::S7Ppi, sim_core::transport::Transport::Serial) => {
+            Ok(Box::new(crate::s7ppi::S7PpiServer::bind(model, driver_id)?))
+        }
         #[cfg(feature = "eip")]
         (Protocol::Eip, sim_core::transport::Transport::Tcp) => {
             Ok(Box::new(crate::eip::EipServer::bind(model, driver_id)?))
@@ -613,6 +617,8 @@ pub fn available_features() -> Vec<&'static str> {
         "pmu",
         #[cfg(feature = "s7")]
         "s7",
+        #[cfg(feature = "s7-ppi")]
+        "s7-ppi",
         #[cfg(feature = "eip")]
         "eip",
         #[cfg(feature = "melsec")]

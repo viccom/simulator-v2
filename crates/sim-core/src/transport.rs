@@ -45,6 +45,7 @@ impl Transport {
     pub const fn default_for(protocol: Protocol) -> Self {
         match protocol {
             Protocol::Iec101 => Self::Serial,
+            Protocol::S7Ppi => Self::Serial,
             _ => Self::Tcp,
         }
     }
@@ -59,6 +60,7 @@ impl Transport {
         match protocol {
             Protocol::Modbus => true,
             Protocol::Iec101 => matches!(self, Self::Serial),
+            Protocol::S7Ppi => matches!(self, Self::Serial),
             _ => matches!(self, Self::Tcp),
         }
     }
@@ -127,6 +129,14 @@ impl SerialLink {
 pub const fn default_link(protocol: Protocol) -> SerialLink {
     match protocol {
         Protocol::Iec101 => SerialLink {
+            baud: 9600,
+            data_bits: 8,
+            stop_bits: 1,
+            parity: SerialParity::Even,
+        },
+        // PPI is specified on an 8E1 line; 9600 is the S7-200 programming-port
+        // default (PPI also runs at 19200/38400/115200 — set `baud` to change it).
+        Protocol::S7Ppi => SerialLink {
             baud: 9600,
             data_bits: 8,
             stop_bits: 1,
@@ -286,6 +296,7 @@ fn protocol_key(protocol: Protocol) -> &'static str {
         Protocol::Iec101 => "iec101",
         Protocol::Pmu => "pmu",
         Protocol::S7 => "s7",
+        Protocol::S7Ppi => "s7ppi",
         Protocol::Eip => "eip",
         Protocol::Melsec => "melsec",
         Protocol::Fins => "fins",
@@ -450,6 +461,37 @@ mod tests {
         )
         .expect_err("iec101 has no tcp face");
         assert!(error.to_string().contains("iec101"), "{error}");
+    }
+
+    #[test]
+    fn ppi_defaults_to_the_line_at_8e1() {
+        // PPI is serial-only and specified on an 8E1 line, like FT1.2. The parity
+        // default is a config-resolution fact, so it is asserted here rather than
+        // over a pty: a pty carries no parity bits, so no serial e2e in this repo
+        // could tell 8E1 from 8N1.
+        let (transport, link) =
+            parse_transport(&options(&[]), "/drivers/a/options", Protocol::S7Ppi).unwrap();
+        assert_eq!(transport, Transport::Serial);
+        assert_eq!(link.describe(), "9600 8E1");
+
+        // PPI also runs faster on real hardware; the whitelist must allow it.
+        let (_, link) = parse_transport(
+            &options(&[("baud", "19200")]),
+            "/drivers/a/options",
+            Protocol::S7Ppi,
+        )
+        .unwrap();
+        assert_eq!(link.describe(), "19200 8E1");
+
+        // Naming the TCP face on this protocol is the same class of mistake as on
+        // 101, and is refused for the same reason.
+        let error = parse_transport(
+            &options(&[("transport", "tcp")]),
+            "/drivers/a/options",
+            Protocol::S7Ppi,
+        )
+        .expect_err("s7ppi has no tcp face");
+        assert!(error.to_string().contains("s7ppi"), "{error}");
     }
 
     #[test]

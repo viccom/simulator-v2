@@ -128,6 +128,19 @@ path = "tests/s7_e2e.rs"
 required-features = ["s7"]
 
 [[test]]
+name = "s7ppi_interop"
+path = "tests/s7ppi_interop.rs"
+# Third-party client interop; needs the face plus the running binary it drives.
+required-features = ["s7-ppi"]
+
+[[test]]
+name = "s7ppi_e2e"
+path = "tests/s7ppi_e2e.rs"
+# D53: an unregistered feature-gated test target is silently skipped by the
+# minimal gate. The face needs its own feature plus the serial port it drives.
+required-features = ["s7-ppi"]
+
+[[test]]
 name = "eip_types"
 path = "tests/eip_types.rs"
 required-features = ["eip"]
@@ -196,6 +209,7 @@ iec104 = []
 iec101 = ["dep:serialport"]
 pmu = []
 s7 = ["dep:snap7-server"]
+s7-ppi = ["dep:serialport"]
 eip = ["dep:ethernetip-logix", "dep:ethernetip-connections"]
 melsec = []
 fins = []
@@ -210,6 +224,7 @@ full = [
     "iec101",
     "pmu",
     "s7",
+    "s7-ppi",
     "eip",
     "melsec",
     "fins",

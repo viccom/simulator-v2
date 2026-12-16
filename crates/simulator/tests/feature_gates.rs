@@ -251,6 +251,67 @@ fn iec101_face_is_rejected_when_not_compiled() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// PPI is its own protocol face, not a transport of `s7`: it needs `s7-ppi`, and
+/// `available_features` must report it exactly when the driver is compiled in.
+#[cfg(feature = "s7-ppi")]
+#[test]
+fn s7ppi_face_follows_the_feature() {
+    assert!(
+        simulator::manager::available_features().contains(&"s7-ppi"),
+        "the features list must include the compiled s7-ppi face"
+    );
+    let dir = temp_dir("s7ppi-compiled");
+    // Serial-only, so a device path is the address and no `transport` key is
+    // needed. The mapping is required: a face with no table has nothing to serve.
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  ppi_1:\n    protocol: s7ppi\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options:\n      mappings:\n        - { point: dev1.sp, area: v, byte: 0, type: u16 }",
+    ));
+    assert!(ok, "with `s7-ppi` the serial face must validate: {stderr}");
+    // Naming a TCP face on a serial-only protocol is a config mistake.
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  ppi_2:\n    protocol: s7ppi\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options: { transport: tcp }",
+    ));
+    assert!(!ok, "s7ppi has no tcp face");
+    assert!(
+        stderr.contains("transport"),
+        "the error must name the bad transport: {stderr}"
+    );
+    // The `s7` face stays TCP-only: asking it for a line is the mistake this
+    // split exists to make loud.
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  s7_2:\n    protocol: s7\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options: { transport: rtu }",
+    ));
+    assert!(!ok, "s7 has no serial face");
+    assert!(
+        stderr.contains("transport"),
+        "the error must name the bad transport: {stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(not(feature = "s7-ppi"))]
+#[test]
+fn s7ppi_face_is_rejected_when_not_compiled() {
+    assert!(
+        !simulator::manager::available_features().contains(&"s7-ppi"),
+        "the features list must not advertise a face that is not compiled in"
+    );
+    let dir = temp_dir("s7ppi-absent");
+    let (ok, stderr) = check(&write_drivers(
+        &dir,
+        "  ppi_1:\n    protocol: s7ppi\n    bind: \"/dev/ttyUSB-sim-v2\"\n    devices: [dev1]\n    options:\n      mappings:\n        - { point: dev1.sp, area: v, byte: 0, type: u16 }",
+    ));
+    assert!(!ok, "without `s7-ppi` the face must fail");
+    assert!(
+        stderr.contains("not compiled in") && stderr.contains("s7ppi"),
+        "the error must name the missing face: {stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// The RTU face is gated separately from Modbus TCP (D57): `transport: rtu` is
 /// only valid once `modbus-rtu` is compiled in, and `GET /api/v1/features` must
 /// report the face exactly when the driver exists.

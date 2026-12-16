@@ -21,7 +21,7 @@ pub mod manager;
 #[cfg(feature = "melsec")]
 pub mod melsec;
 pub mod migrate;
-#[cfg(any(feature = "s7", feature = "eip"))]
+#[cfg(any(feature = "s7", feature = "eip", feature = "s7-ppi"))]
 pub mod plc_common;
 #[cfg(feature = "pmu")]
 pub mod pmu;
@@ -32,7 +32,13 @@ pub mod rest;
 pub mod runner;
 #[cfg(feature = "s7")]
 pub mod s7;
-#[cfg(any(feature = "iec101", all(feature = "modbus", feature = "modbus-rtu")))]
+#[cfg(feature = "s7-ppi")]
+pub mod s7ppi;
+#[cfg(any(
+    feature = "iec101",
+    feature = "s7-ppi",
+    all(feature = "modbus", feature = "modbus-rtu")
+))]
 pub mod serial;
 pub mod simulation;
 
@@ -48,4 +54,6 @@ pub use iec101::Iec101Server;
 pub use iec104::Iec104Server;
 #[cfg(feature = "rest")]
 pub use rest::RestServer;
+#[cfg(feature = "s7-ppi")]
+pub use s7ppi::S7PpiServer;
 pub use simulation::{SimulationHandle, SimulationState};

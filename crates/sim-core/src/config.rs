@@ -48,6 +48,11 @@ pub enum Protocol {
     Iec101,
     Pmu,
     S7,
+    /// S7-200 PPI over an RS-485 serial line. A separate protocol key rather
+    /// than `s7` + `transport: rtu`, because PPI is a different species: its
+    /// area codes (AI/AQ/SM/V) and SD1/SD2 framing do not overlap S7comm over
+    /// ISO-on-TCP (rs-iot ADR 2026-12-16).
+    S7Ppi,
     Eip,
     Melsec,
     Fins,
