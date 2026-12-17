@@ -35,9 +35,6 @@ const state = {
   selectedType: null,
   driversConfig: [],
   liveFilter: { text: '', device: '', quality: '', writable: false },
-  liveDeviceQuery: '',
-  // The rail holds every device, so at a few hundred it needs its own filter;
-  // `text` searches points within the selected device and must stay separate.
   livePage: 0,
   sse: { values: 'idle', events: 'idle' },
   alert: null,
@@ -1028,11 +1025,12 @@ function variableDefinition(deviceId, variableId) {
   return state.deviceDefs.find((def) => def.id === deviceId)?.variables?.find((def) => def.id === variableId);
 }
 
-// Point-level predicate only. Which device is shown is decided by
-// `liveGroups()`/`liveSelectedDevice()`, so folding the selection in here twice
-// would empty the table whenever the stored name no longer resolves.
-function matchesLiveFilter(deviceId, variableId, variable) {
+// The device picker lives in the left rail, so the point filter has to be
+// usable *without* the device predicate: the rail shows each device's own match
+// count, and folding the selection back into it would zero out every other row.
+function matchesLiveFilter(deviceId, variableId, variable, options = {}) {
   const { text, quality, writable } = state.liveFilter;
+  if (!options.ignoreDevice && state.liveFilter.device && deviceId !== state.liveFilter.device) return false;
   if (quality) {
     const value = state.values.devices?.[deviceId]?.[variableId];
     if ((value?.quality || 'good') !== quality) return false;
@@ -1044,68 +1042,31 @@ function matchesLiveFilter(deviceId, variableId, variable) {
   return true;
 }
 
-// One device at a time: an aggregated "every point in the plant" table reads
-// well over a handful of points and collapses into noise at a few hundred
-// devices x a hundred variables each, so the rail is the only way to browse.
 const LIVE_PAGE_SIZE = 100;
 const LIVE_TABLE_HEAD = '<tr><th>点位</th><th>值</th><th>质量</th><th>质量原因</th><th>源时标</th><th>服务端时标</th><th>权限</th><th class="right">操作</th></tr>';
 
-// A live row is only shown when the server has a value for it, so the same
-// predicate drives both the table and the rail's match counters.
-function liveVariableMatches(deviceDef, variable) {
+/// A live row is only shown when the server has a value for it, so the same
+/// predicate drives both the table and the device list's match counters.
+function liveVariableMatches(deviceDef, variable, options = {}) {
   const value = state.values.devices?.[deviceDef.id]?.[variable.id];
-  return !!value && matchesLiveFilter(deviceDef.id, variable.id, variable);
+  return !!value && matchesLiveFilter(deviceDef.id, variable.id, variable, options);
 }
 
 function liveMatchCount(deviceDef) {
-  return (deviceDef.variables || []).filter((variable) => liveVariableMatches(deviceDef, variable)).length;
+  return (deviceDef.variables || [])
+    .filter((variable) => liveVariableMatches(deviceDef, variable, { ignoreDevice: true }))
+    .length;
 }
 
 function liveGroups() {
-  const device = liveSelectedDevice();
-  if (!device) return [];
-  const deviceDef = state.deviceDefs.find((item) => item.id === device);
-  if (!deviceDef) return [];
-  const values = state.values.devices?.[deviceDef.id] || {};
-  const variables = (deviceDef.variables || []).filter((variable) => liveVariableMatches(deviceDef, variable));
-  return variables.length ? [{ deviceDef, values, variables }] : [];
-}
-
-// The view is always exactly one device. With no usable selection (first visit,
-// a deleted device, a filter that matches nothing) it falls through to the first
-// device with something to show, so the table never mixes devices under one
-// aggregated heading.
-function liveSelectedDevice() {
-  const wanted = state.liveFilter.device;
-  if (wanted && state.deviceDefs.some((deviceDef) => deviceDef.id === wanted)) return wanted;
-  const first = state.deviceDefs.find((deviceDef) => liveMatchCount(deviceDef) > 0);
-  return first ? first.id : '';
-}
-
-function liveRailMatches(deviceDef) {
-  const needle = state.liveDeviceQuery.trim().toLowerCase();
-  if (!needle) return true;
-  return `${deviceDef.id} ${deviceDef.type || ''} ${deviceDef.name || ''}`.toLowerCase().includes(needle);
-}
-
-// The rail holds every device, so at a few hundred it needs its own filter. It
-// stays separate from `liveFilter.text`, which searches points within the
-// selected device.
-function liveRailFilterHtml() {
-  if (state.deviceDefs.length < 10) return '';
-  return `<div class="rail-filter"><label class="searchbox">${icon('i-search')}<span class="sr-only">搜索设备</span><input type="search" id="live-device-search" placeholder="搜索设备…" value="${esc(state.liveDeviceQuery)}"></label></div>`;
-}
-
-function liveRailHtml() {
-  const devices = state.deviceDefs.filter(liveRailMatches);
-  // The container keeps its id even when empty, so clearing the query can
-  // repopulate it instead of stranding the rail on "no matches".
-  const body = state.deviceDefs.length
-    ? (devices.length
-      ? `<div class="live-device-list" id="live-devices">${liveDeviceItems(devices)}</div>`
-      : `<div class="live-device-list" id="live-devices">${empty('没有匹配的设备')}</div>`)
-    : `<div class="panel-body">${empty('还没有虚拟设备')}</div>`;
-  return `<section class="panel">${panelHead('设备', state.deviceDefs.length, '选择设备查看实时值')}${liveRailFilterHtml()}${body}</section>`;
+  const groups = [];
+  for (const deviceDef of state.deviceDefs) {
+    if (state.liveFilter.device && state.liveFilter.device !== deviceDef.id) continue;
+    const values = state.values.devices?.[deviceDef.id] || {};
+    const variables = (deviceDef.variables || []).filter((variable) => liveVariableMatches(deviceDef, variable));
+    if (variables.length) groups.push({ deviceDef, values, variables });
+  }
+  return groups;
 }
 
 function liveRowHtml(device, values, variable) {
@@ -1136,9 +1097,9 @@ function livePage() {
 }
 
 function livePagerHtml(view) {
-  if (view.pages <= 1) return '<div class="pager" id="live-pager"><span></span><span class="caption">本设备共 ' + view.total + ' 个匹配点位</span></div>';
+  if (view.pages <= 1) return '<div class="pager" id="live-pager"><span></span><span class="caption">共 ' + view.total + ' 匹配点位</span></div>';
   return `<div class="pager" id="live-pager">
-    <span>第 <strong>${view.page + 1} / ${view.pages}</strong> 页 · 每页 ${LIVE_PAGE_SIZE} · 本设备 <strong>${view.total}</strong> 个匹配点位</span>
+    <span>第 <strong>${view.page + 1} / ${view.pages}</strong> 页 · 每页 ${LIVE_PAGE_SIZE} · 共 <strong>${view.total}</strong> 匹配点位</span>
     <div class="pager-btns">
       <button class="btn sm" data-action="live-page" data-page="${view.page - 1}" ${view.page === 0 ? 'disabled' : ''}>${icon('i-arrow-left')}上一页</button>
       <button class="btn sm" data-action="live-page" data-page="${view.page + 1}" ${view.page >= view.pages - 1 ? 'disabled' : ''}>下一页${icon('i-chevron')}</button>
@@ -1146,13 +1107,21 @@ function livePagerHtml(view) {
   </div>`;
 }
 
-function liveDeviceItems(devices) {
-  const selected = liveSelectedDevice();
-  return devices.map((deviceDef) => `<button class="live-device-item ${deviceDef.id === selected ? 'active' : ''}" data-action="live-device" data-id="${esc(deviceDef.id)}" aria-pressed="${deviceDef.id === selected}">
-    <span class="ld-top"><span class="ld-id">${esc(deviceDef.id)}</span>${deviceQualityBadge(deviceDef)}</span>
-    <span class="ld-meta">${esc(deviceDef.type)} · ${(deviceDef.variables || []).length} 变量 · 匹配 ${liveMatchCount(deviceDef)}</span>
-    ${deviceDef.enabled ? '' : '<span class="ld-meta cell-error">设备已禁用</span>'}
-  </button>`).join('');
+function liveDeviceItems() {
+  const all = state.deviceDefs.reduce((sum, deviceDef) => sum + liveMatchCount(deviceDef), 0);
+  const total = `${state.deviceDefs.length} 台设备 · ${all} 匹配点位`;
+  const rows = [
+    `<button class="live-device-item ${state.liveFilter.device === '' ? 'active' : ''}" data-action="live-device" data-id=""><span class="ld-top"><span class="ld-id">全部设备</span></span><span class="ld-meta">${esc(total)}</span></button>`,
+  ];
+  for (const deviceDef of state.deviceDefs) {
+    const matched = liveMatchCount(deviceDef);
+    rows.push(`<button class="live-device-item ${state.liveFilter.device === deviceDef.id ? 'active' : ''}" data-action="live-device" data-id="${esc(deviceDef.id)}">
+      <span class="ld-top"><span class="ld-id">${esc(deviceDef.id)}</span>${deviceQualityBadge(deviceDef)}</span>
+      <span class="ld-meta">${esc(deviceDef.type)} · ${(deviceDef.variables || []).length} 变量 · 匹配 ${matched}</span>
+      ${deviceDef.enabled ? '' : '<span class="ld-meta cell-error">设备已禁用</span>'}
+    </button>`);
+  }
+  return rows.join('');
 }
 
 function renderLiveBody() {
@@ -1198,14 +1167,10 @@ function updateDeviceValueCells(deviceId) {
 }
 
 function livePanelHead() {
-  const selected = liveSelectedDevice();
+  const selected = state.liveFilter.device;
   const selectedDef = selected ? state.deviceDefs.find((deviceDef) => deviceDef.id === selected) : null;
-  const [group] = liveGroups();
-  const matched = group ? group.variables.length : 0;
-  const title = selected
-    ? `<h2 class="mono">${esc(selected)}</h2><span class="tag outline">${esc(selectedDef?.type || '')}</span>${selectedDef ? deviceQualityBadge(selectedDef) : ''}<span class="count">${matched} 匹配点位</span>`
-    : '<h2>暂无设备</h2>';
-  return `<div><div class="panel-title">${title}</div><div class="panel-sub">单设备实时值 · 当前筛选与分页 · 只更新变化单元格${selected ? '' : ' · 请先在左侧选择或启用设备'}</div></div>`;
+  const matched = liveGroups().reduce((sum, group) => sum + group.variables.length, 0);
+  return `<div><div class="panel-title"><h2 class="mono">${esc(selected || '全部设备')}</h2>${selectedDef ? `<span class="tag outline">${esc(selectedDef.type)}</span>${deviceQualityBadge(selectedDef)}` : ''}<span class="count">${matched} 匹配点位</span></div><div class="panel-sub">当前筛选与分页下的实时值 · 只更新变化单元格</div></div>`;
 }
 
 async function renderLive() {
@@ -1224,11 +1189,11 @@ async function renderLive() {
       <span>Good <strong>${quality.good}</strong> · Uncertain <strong>${quality.uncertain}</strong> · Bad <strong class="text-bad">${quality.bad}</strong></span>
     </div>
     <div class="grid side-main">
-      ${liveRailHtml()}
+      <section class="panel">${panelHead('设备', state.deviceDefs.length, '选择设备查看实时值')}${state.deviceDefs.length ? `<div class="live-device-list" id="live-devices">${liveDeviceItems()}</div>` : `<div class="panel-body">${empty('还没有虚拟设备')}</div>`}</section>
       <section class="panel">
         <div class="panel-head" id="live-panel-head">${livePanelHead()}</div>
         <div class="toolbar">
-          <label class="searchbox">${icon('i-search')}<span class="sr-only">搜索点位</span><input type="search" id="live-search" placeholder="搜索变量…" value="${esc(state.liveFilter.text)}"></label>
+          <label class="searchbox">${icon('i-search')}<span class="sr-only">搜索点位</span><input type="search" id="live-search" placeholder="按设备或变量过滤…" value="${esc(state.liveFilter.text)}"></label>
           <div class="btn-group" role="group" aria-label="质量过滤">${[['', '全部'], ['good', 'Good'], ['uncertain', 'Uncertain'], ['bad', 'Bad']].map(([value, label]) => `<button class="${state.liveFilter.quality === value ? 'active' : ''}" data-action="live-quality" data-quality="${value}">${label}</button>`).join('')}</div>
           <label class="check-row"><input type="checkbox" id="live-writable" ${state.liveFilter.writable ? 'checked' : ''}> 仅 client / RW</label>
         </div>
@@ -1241,23 +1206,13 @@ async function renderLive() {
   const refresh = () => {
     state.livePage = 0;
     const list = $('#live-devices');
-    if (list) list.innerHTML = liveDeviceItems(state.deviceDefs.filter(liveRailMatches));
+    if (list) list.innerHTML = liveDeviceItems();
     const head = $('#live-panel-head');
     if (head) head.innerHTML = livePanelHead();
     renderLiveBody();
   };
   $('#live-search').addEventListener('input', (event) => { state.liveFilter.text = event.target.value; refresh(); });
   $('#live-writable').addEventListener('change', (event) => { state.liveFilter.writable = event.target.checked; refresh(); });
-  const railSearch = $('#live-device-search');
-  if (railSearch) {
-    railSearch.addEventListener('input', (event) => {
-      state.liveDeviceQuery = event.target.value;
-      const list = $('#live-devices');
-      if (!list) return;
-      const devices = state.deviceDefs.filter(liveRailMatches);
-      list.innerHTML = devices.length ? liveDeviceItems(devices) : empty('没有匹配的设备');
-    });
-  }
 }
 
 /* ---------- config & events ---------- */

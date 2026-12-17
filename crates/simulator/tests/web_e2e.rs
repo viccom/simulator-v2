@@ -175,7 +175,6 @@ async fn the_console_is_embedded_without_external_resources() {
         "LIVE_PAGE_SIZE",
         "live-device-item",
         "live-pager",
-        "liveSelectedDevice",
     ] {
         assert!(js.contains(needle), "app.js must contain {needle}");
     }
