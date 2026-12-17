@@ -199,6 +199,24 @@ impl OpcuaServer {
         let pki_dir = self.pki_dir();
         std::fs::create_dir_all(&pki_dir)?;
 
+        // A simulator projects the whole plant, so a subscription must be able
+        // to cover it. async-opcua's stock cap is 1000 monitored items per
+        // subscription (x10 subscriptions per session = 10k points), and any
+        // larger create call answers BadTooManyMonitoredItems. 0 means
+        // unlimited; the per-call batch ceiling (1000) stays as is.
+        let mut limits = opcua::server::Limits::default();
+        limits.subscriptions.max_monitored_items_per_sub = 0;
+        // A client that asks for "no limit" (0) would otherwise receive every
+        // changed point in one DataChangeNotification array. async-opcua
+        // clients decode arrays with a default max_array_length of 1000, so
+        // >1000 notifications in one publish response makes them reject the
+        // message (BadDecodingError) and drop the connection. Cap a message at
+        // 1000 notifications; larger clients simply receive several messages.
+        limits.subscriptions.max_notifications_per_publish = 1000;
+        // A 100k-point plant yields 100 messages of 1000 notifications per
+        // publish tick. Stock max_queued_notifications is 20, which would drop
+        // 80% of a tick before the client can drain it.
+        limits.subscriptions.max_queued_notifications = 256;
         let mut builder = ServerBuilder::new()
             .application_name(format!("simulator-v2 {}", self.driver_id))
             .application_uri(application_uri)
@@ -206,6 +224,7 @@ impl OpcuaServer {
             .pki_dir(pki_dir)
             .host(advertise_host.clone())
             .port(actual_port)
+            .limits(limits)
             .with_node_manager(sim_node_manager(state, model, self.selected.clone()));
 
         // An explicit pair wins; otherwise keep generating a self-signed sample

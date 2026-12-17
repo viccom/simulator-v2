@@ -228,6 +228,11 @@ path = "tests/opcua_e2e.rs"
 required-features = ["opcua", "lua"]
 
 [[test]]
+name = "opcua_subscription_limits"
+path = "tests/opcua_subscription_limits.rs"
+required-features = ["opcua"]
+
+[[test]]
 name = "rest_e2e"
 path = "tests/rest_e2e.rs"
 required-features = ["rest"]

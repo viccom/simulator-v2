@@ -2443,3 +2443,49 @@ IEC 104 每 push 周期逐点 `state.value()`、Modbus 每请求全量克隆 + �
 
 **证据三态**：已验证（上表实测数字；临时 scale 探针在 release 下运行后已删除，未入库；基准机 16 核 / 31 GB，单进程）。未验证：100K 点 + Lua 脚本 + 多个协议面同时在线；OPC UA 订阅（monitored items）压测未跑（只测了 read 批读）。不可达：无。
 
+
+## D102 OPC UA 订阅上限与 100K monitored items 压测（2026-12-17）
+
+**触发**：D101 只验证了 OPC UA 批量读（415K–546K reads/s），订阅（monitored items）未压测。先跑 10 订阅 × 1000 项 = 10K 项 10 分钟基线，再向 100K 点推进时发现两层缺口。
+
+**现象 → 根因**
+- 单订阅 1200 项（或 100K 项）创建时返回 `BadTooManyMonitoredItems`。根因：async-opcua 默认 `Limits.subscriptions.max_monitored_items_per_sub = 1000`，乘 `max_subscriptions_per_session = 10` 后单会话只有 10K 点；simulator-v2 从未给 `ServerBuilder` 配 `Limits`。
+- 放开 monitored items 后：`SUB_ITEMS=10000, SUB_MAX_NOTIF=1000` → 9,333 条/s；把 `SUB_MAX_NOTIF` 改为 `1200/2000/3000/4000/0` 全部 0 条/s，但同一 session 的 read 正常、服务端 CPU 仍约 29%。打开探针的客户端 debug 日志得到决定性报错：
+  `Cannot decode message PublishResponse_Encoding_DefaultBinary, err = Error { status: BadDecodingError, context: "Array length 1200 exceeds decoding limit 1000" }` → `Failed to handle incoming message, closing transport`。根因：async-opcua 客户端默认 `DecodingOptions.max_array_length = 1000`；客户端请求 `max_notifications_per_publish = 0`（不限）时，服务端把 >1000 条通知放进同一个 `DataChangeNotification.monitored_items` 数组，默认客户端直接解码失败断链（且无 tracing subscriber 时两端都看不到这条 error）。
+- 服务端 `max_queued_notifications` 默认 20（消息数）。100K 点 @ 1000 条/消息 = 100 条消息/拍，默认队列会丢弃最旧的 80 条。
+
+**实现**（`crates/simulator/src/driver_opcua.rs` 构建 `ServerBuilder` 时）：
+1. `limits.subscriptions.max_monitored_items_per_sub = 0`（不限；单次 create 1000 批上限保留）。
+2. `limits.subscriptions.max_notifications_per_publish = 1000`（匹配默认客户端数组解码上限；请求 0/>1000 被修订为 1000 并拆成多条 publish）。
+3. `limits.subscriptions.max_queued_notifications = 256`（覆盖 100K 点每拍 100 条消息；0 在该库实现中会退化为只留 1 条，因此给显式值）。
+4. `crates/simulator/Cargo.toml` 为 `tests/opcua_subscription_limits.rs` 声明 `required-features = ["opcua"]`，保证 `--no-default-features --features rest` 的 feature-matrix 不被该测试阻断。
+
+**TDD 红→绿**（`crates/simulator/tests/opcua_subscription_limits.rs`：单订阅 1200 项、默认 decode 限客户端、`max_notifications_per_publish = 0`）
+- 修复前：8s 等待后收到 **0/1200**（客户端解码失败断链）。
+- 加 `max_notifications_per_publish=1000` + `max_queued_notifications=256` 后：**1.22s 收到 1200/1200**，passed。
+- 临时把 `SUB_MAX_NOTIF` 改为 0 的跨进程 10K/100K 探针也验证 100K 项全部创建成功并持续收到通知（探针为临时文件，压测后已删除未入库）。
+
+**10 分钟 100K monitored items 压测**（release，1000 设备 × 100 点，simulation tick 100ms，sampling 1000ms，publishing 1000ms；1 session × 1 subscription × 100,000 项；客户端请求 `max_notifications_per_publish = 0` 由服务端修订到 1000）
+- 创建：`100000 monitored items ok, 0 failed, in 1.273963827s (78495 items/s)`
+- 运行 600s：`SUB total notifications in 600s: 56362300 (~93937/s)`，测试 `1 passed ... finished in 601.41s`
+- 每 30s 采样（共 20 次）：
+  | 指标 | 最小 | 最大 | 说明 |
+  |---|---|---|---|
+  | 服务端 CPU | 37.4% | 40.2% | 单核归一化 |
+  | 服务端 RSS | 594 MB | 594 MB | 20 次采样全程不变 |
+  | 服务端 threads / fds | 20 / 16 | 20 / 16 | 无增长 |
+  | 客户端 CPU | 6.8% | 7.7% | 单核归一化 |
+  | 客户端 RSS | 38 MB | 38 MB | 无增长 |
+  | 通知速率 | 86,129/s | 96,663/s | 平均 93,937/s |
+  | MemAvailable | 26,602 MB | 26,741 MB | 整机余量稳定 |
+- 此前 10K 基线（10 订阅 × 1000 项，10 分钟）：9,333/s，共 5,610,000 条；服务端 CPU 11.5%，RSS 387–388MB，threads 7，fds 17。
+
+**验证命令**
+| 命令 | 结果 |
+|---|---|
+| `cargo test -j 2 --release -p simulator --features opcua --test opcua_subscription_limits -- --nocapture` | **1 passed**（1.22s） |
+| `cargo test -j 2 -p simulator --no-default-features --features rest --no-run` | 编译通过（required-features 生效） |
+| `just gate` | **EXIT=0**（workspace 测试 289 passed / 0 failed，含 `opcua_subscription_limits`） |
+| `just gate-full` | **EXIT=0**（108 个测试目标合计 813 passed / 0 failed / 0 ignored，含 `opcua_subscription_limits`） |
+
+**证据三态**：已验证（上表均为 release 实测；压测服务 PID 与临时探针已清理，demo/bench 实例未动）。未验证：高 RTT/公网环境、多会话并发订阅、非 async-opcua 客户端栈（如 open62541）默认数组上限。不可达：无。
