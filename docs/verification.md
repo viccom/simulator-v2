@@ -2230,3 +2230,35 @@ ready: True
 **证据三态**：已验证（上述命令与真实输出、修复前后双向、50 次 soak、三档编译、两个完整门禁）；
 未验证（推断）：release 档下 OPC UA 首次 poll 的耗时（debug 档 5 s 是冷路径绝对值，release 预计显著更短，
 但同一竞态形态不变，故残余结论按 debug 档给出）；不可达：真机多进程并发 reload（单进程内已覆盖生命周期路径）。
+
+---
+
+## D96 单面驱动开关修复（2026-12-17）
+
+**现象 → 复现**：演示实例 `http://192.168.123.1:28080/#/drivers` 的协议从站页开关无响应，数秒后 `apply_failed: bind opcua 192.168.123.1:4840: Address already in use; rollback failed: bind modbus tcp 192.168.123.1:1502: Address already in use`，之后每个面停在 `failed`。
+
+**根因（两条独立缺陷）**
+
+1. `PATCH /api/v1/config/drivers/{id}` 走 `save_plant` → `apply_model`，**整份配置所有面全部 stop 再全部 start**。点 A 面开关会因 B 面端口报错，且一次冷面失败会把整厂拖进 `failed`。
+2. OPC UA 的 accept 任务跑在进程 runtime 上。`stop()` 阻塞等待时，该任务被 wake 后排在**正在阻塞的那个 worker 的本地队列**里，永远得不到 poll。加长超时无效：临时把 `TEARDOWN_TIMEOUT` 调到 60 s，仍等满 60.5 s 才返回；把测试 worker 加到 8 个也不解决。
+3. 叠加效应：async-opcua 首次 poll 构建标准地址空间（debug 档实测 2–11 s，不让出执行器），`stop()` 的 500 ms + 5 s 预算在冷窗口内必超时。
+
+**修复**
+
+1. `manager.rs` 新增 `set_driver_enabled`：单面启停 + 写盘事务；`apply.mode = "driver-toggle"`；失败恢复旧 YAML、不推进 model_version，按 D91 报 `apply_failed` + `rollback: restored`。`registry.rs` 新增 `mark_disabled`/`set_enabled`。
+2. OPC UA / IEC104 的 accept 任务迁到**私有 runtime**（2 worker），与 S7/PMU/MELSEC/FINS/DLMS 同一模式；`stop()` 先 `cancel()` + `abort()`，再 `drop_runtime_and_wait`。`driver_shutdown.rs` 去掉已无调用方的 `GRACEFUL_TIMEOUT`/`teardown_channel` 遗留说明，模块头注释改写为私有 runtime 模型。
+3. OPC UA 另加 `INIT_TIMEOUT = 30s`：`stop()` 先轮询 `ServerHandle::info().port`（库在 `initialize_node_managers` 之后才写入），确认首次 poll 已结束再取消。IEC104 无冷 poll 问题，不需要。
+4. 前端开关提示改为「仅操作该从站，其他从站不受影响」。
+
+**验证（真实输出）**
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -j 2 -p simulator --test toggle_matrix` | **4 passed / 0 failed**（53.64 s）。修复前同命令 **0 passed / 4 failed**，逐字复现现场错误：`round 1 opcua off: {"code":"apply_failed","error":"driver ua1 I/O error: timed out waiting for the opcua accept task to stop","rollback":"restored"}` 与 `opcua stop: {"code":"driver_state_conflict","error":"driver ua1 I/O error: timed out waiting for the opcua accept task to stop"}` |
+| `cargo test -j 2 -p simulator --test reload_cycle --test config_crud_e2e --test instances_api` | **5 + 18 + 8 passed / 0 failed** |
+| `just gate` | **EXIT=0**（fmt / clippy -D warnings / workspace tests / web-test 13 passed / schema-check ok） |
+| 演示实机 `PATCH /api/v1/config/drivers/{id}`（debug 二进制，绑定 `192.168.123.1`） | 冷启动首 toggle `opcua_main off` **0.04 s / 200**，两轮矩阵 3 面 × 2 轮 = **14/14 全 200**（OPC UA 冷 enable 4.2–8.5 s，为库首次地址空间构建，在 `INIT_TIMEOUT` 内；Modbus/IEC104 均 0.02–0.03 s）；`POST /api/v1/drivers/opcua_main/reload` ×3 **全 200**（0.08–0.12 s）；最终 `ready: true`，三面 `running` |
+
+**证据三态**：已验证（上述命令与真实输出、修复前后双向）；未验证（推断）：release 档 OPC UA 首次 poll 的绝对耗时（debug 档 2–11 s，release 预计显著更短，但同一机制不变）；不可达：无——本次改动全部在单进程内完成闭环验证。
+
+---

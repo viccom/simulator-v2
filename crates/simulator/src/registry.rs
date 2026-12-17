@@ -99,6 +99,17 @@ impl Registry {
         }
     }
 
+    /// Record a deliberate `enabled: false`: stopped, with no stale failure.
+    /// Disabling a face that had failed to start must not leave it advertising
+    /// that old error as if the face were broken.
+    pub fn mark_disabled(&mut self, id: &str) {
+        if let Some(handle) = self.drivers.get_mut(id) {
+            handle.cfg.enabled = false;
+            handle.state = DriverState::Stopped;
+            handle.last_error = None;
+        }
+    }
+
     pub fn set_status(&mut self, status: DriverStatus) {
         if let Some(handle) = self.drivers.get_mut(&status.id) {
             handle.state = status.state;
@@ -107,6 +118,15 @@ impl Registry {
             handle.points = status.points;
             handle.model_version = status.model_version;
             handle.last_error = status.last_error;
+        }
+    }
+
+    /// Flip the persisted `enabled` flag for one face. Status reports read the
+    /// handle's own config copy, so a toggle has to update it here as well as in
+    /// the model — otherwise `/api/v1/drivers` keeps showing the old flag.
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        if let Some(handle) = self.drivers.get_mut(id) {
+            handle.cfg.enabled = enabled;
         }
     }
 

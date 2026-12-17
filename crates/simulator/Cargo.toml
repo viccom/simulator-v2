@@ -98,6 +98,13 @@ path = "tests/instances_api.rs"
 required-features = ["modbus", "rest", "lua"]
 
 [[test]]
+name = "toggle_matrix"
+path = "tests/toggle_matrix.rs"
+# D96: the console's driver switch is a single-face lifecycle. The matrix needs
+# all three faces it can toggle plus REST; OPC UA is the cold-poll face.
+required-features = ["modbus", "opcua", "iec104", "rest"]
+
+[[test]]
 name = "iec104_e2e"
 path = "tests/iec104_e2e.rs"
 required-features = ["iec104", "lua"]

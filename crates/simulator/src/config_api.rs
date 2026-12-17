@@ -1171,19 +1171,27 @@ async fn driver_enabled(
     let mut manager = lock_manager(&state);
     require_if_match(&headers, &manager)?;
     let body: EnabledBody = parse(body)?;
-    let mut plant = manager.persisted_plant().clone();
-    let driver = plant
-        .drivers
-        .get_mut(&id)
-        .ok_or_else(|| ConfigError::not_found(format!("unknown driver {id:?}")))?;
-    if body.enabled && driver.bind.is_none() {
+    if !manager.persisted_plant().drivers.contains_key(&id) {
+        return Err(ConfigError::not_found(format!("unknown driver {id:?}")));
+    }
+    if body.enabled
+        && manager
+            .persisted_plant()
+            .drivers
+            .get(&id)
+            .is_some_and(|driver| driver.bind.is_none())
+    {
         return Err(ConfigError::validation(
             "/bind",
             "enabling a driver requires bind",
         ));
     }
-    driver.enabled = body.enabled;
-    let outcome = save(&mut manager, plant, Vec::new(), Vec::new())?;
+    // A toggle is one face's lifecycle, not a plant edit: `save()` would stop
+    // and rebind every enabled face (D91/D95), which is how switching OPC UA
+    // off used to fail on the IEC104 port and leave the whole plant `failed`.
+    let outcome = manager
+        .set_driver_enabled(&id, body.enabled)
+        .map_err(|error| ConfigError::from_anyhow(error, &manager))?;
     let mut view = manager
         .persisted_plant()
         .drivers

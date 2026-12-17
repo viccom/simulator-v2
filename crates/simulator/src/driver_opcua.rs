@@ -10,6 +10,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use opcua::crypto::SecurityPolicy;
 use opcua::server::address_space::{AddressSpace, ObjectBuilder, VariableBuilder};
@@ -39,6 +40,14 @@ use crate::driver::{
 };
 use crate::simulation::SimulationState;
 
+/// How long `stop()` waits for the server's first poll to finish before it
+/// gives up. The standard-address-space build is one synchronous stretch
+/// (seconds in debug, much less in release) and it is **not** cancellable: the
+/// only correct move is to wait until the server publishes its actual port,
+/// then cancel a task that is already parked in the accept loop.
+const INIT_TIMEOUT: Duration = Duration::from_secs(30);
+const INIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 const NAMESPACE_URI: &str = "urn:simulator-v2:model";
 
 pub struct OpcuaServer {
@@ -49,9 +58,11 @@ pub struct OpcuaServer {
     state: Option<Arc<SimulationState>>,
     server_handle: Option<ServerHandle>,
     task: Option<tokio::task::JoinHandle<()>>,
-    /// Fires once the accept task has actually finished, i.e. once the listener
-    /// it owns has been dropped. See `crate::driver_shutdown`.
-    teardown: Option<crate::driver_shutdown::TeardownDone>,
+    /// The accept task runs on a **private** runtime, not the process runtime:
+    /// `stop()` has to block while it waits, and a task woken onto the queue of
+    /// the very worker that is blocking never gets polled (the cold stop used to
+    /// hang here and time out). Dropping this runtime is the teardown signal.
+    runtime: Option<tokio::runtime::Runtime>,
     driver_state: DriverState,
     last_error: Option<String>,
     selected: BTreeSet<String>,
@@ -150,7 +161,7 @@ impl OpcuaServer {
             state: None,
             server_handle: None,
             task: None,
-            teardown: None,
+            runtime: None,
             driver_state: DriverState::Stopped,
             last_error: None,
             selected,
@@ -297,50 +308,78 @@ impl ProtocolDriver for OpcuaServer {
         let (server, handle, listener) = self
             .build_server(ctx.state.clone(), listener)
             .map_err(|error| DriverError::Failed(self.driver_id.clone(), error.to_string()))?;
-        self.state = Some(ctx.state);
-        self.server_handle = Some(handle);
-        self.driver_state = DriverState::Running;
-        self.last_error = None;
-        // The task owns the listener, so `stop` cannot release the port by
-        // itself — it has to wait for this future to finish. The guard fires on
-        // the way out (including when the future is dropped by `abort`).
-        let (guard, done) = crate::driver_shutdown::teardown_channel();
-        self.teardown = Some(done);
-        self.task = Some(tokio::spawn(async move {
-            let _guard = guard;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|error| {
+                DriverError::Io(
+                    self.driver_id.clone(),
+                    format!("build opcua runtime: {error}"),
+                )
+            })?;
+        let task = runtime.spawn(async move {
             if let Err(error) = server.run_with(listener).await {
                 eprintln!("[opcua] server stopped: {error}");
             }
-        }));
+        });
+        self.state = Some(ctx.state);
+        self.server_handle = Some(handle);
+        self.runtime = Some(runtime);
+        self.task = Some(task);
+        self.driver_state = DriverState::Running;
+        self.last_error = None;
         Ok(())
     }
 
     fn stop(&mut self) -> DriverResult<()> {
-        // Cancel first so the library closes its connections, then wait for the
-        // task to drop the listener. `abort()` alone only *schedules* the
-        // cancellation, and a reload rebinds this same port immediately after —
-        // racing it produced `Address already in use` on a live plant (D95).
+        // The first poll builds the standard address space without yielding, so
+        // a cancellation issued during that stretch only schedules a drop that
+        // cannot happen. `run_with` publishes its actual port **after**
+        // `initialize_node_managers` returns, so wait for that — or for the task
+        // to have already ended — before cancelling. The accept task runs on its
+        // own runtime, so this wait does not stop it from making progress.
+        if let Some(handle) = self.server_handle.as_ref() {
+            let deadline = std::time::Instant::now() + INIT_TIMEOUT;
+            while handle
+                .info()
+                .port
+                .load(std::sync::atomic::Ordering::Relaxed)
+                == 0
+            {
+                if self.task.as_ref().is_some_and(|task| task.is_finished()) {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    self.driver_state = DriverState::Failed;
+                    self.last_error = Some("opcua server did not finish initializing".to_string());
+                    return Err(DriverError::Io(
+                        self.driver_id.clone(),
+                        "timed out waiting for the opcua server to initialize".to_string(),
+                    ));
+                }
+                std::thread::sleep(INIT_POLL_INTERVAL);
+            }
+        }
+        // Cancel so the library closes its connections, then drop the private
+        // runtime: that joins the accept task and releases the listener it owns.
+        // `abort()` alone only *schedules* cancellation, and a reload rebinds
+        // this same port immediately after (D95).
         if let Some(handle) = self.server_handle.take() {
             handle.cancel();
         }
-        if let Some(done) = self.teardown.take() {
-            if !done.wait(crate::driver_shutdown::GRACEFUL_TIMEOUT) {
-                if let Some(task) = self.task.take() {
-                    task.abort();
-                }
-                if !done.wait(crate::driver_shutdown::TEARDOWN_TIMEOUT) {
-                    self.driver_state = DriverState::Failed;
-                    self.last_error =
-                        Some("opcua accept task did not release the listener".to_string());
-                    return Err(DriverError::Io(
-                        self.driver_id.clone(),
-                        "timed out waiting for the opcua accept task to stop".to_string(),
-                    ));
-                }
-            }
-        }
         if let Some(task) = self.task.take() {
             task.abort();
+        }
+        if let Some(runtime) = self.runtime.take() {
+            if !crate::driver_shutdown::drop_runtime_and_wait(runtime) {
+                self.driver_state = DriverState::Failed;
+                self.last_error = Some("opcua runtime did not release its sockets".to_string());
+                return Err(DriverError::Io(
+                    self.driver_id.clone(),
+                    "timed out releasing the opcua runtime".to_string(),
+                ));
+            }
         }
         self.driver_state = DriverState::Stopped;
         Ok(())

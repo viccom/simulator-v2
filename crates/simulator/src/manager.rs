@@ -465,8 +465,17 @@ impl DriverManager {
         restart_required: bool,
         restart_reasons: Vec<String>,
     ) -> ApplyReport {
+        self.apply_report_with_mode("full-model-rebuild", restart_required, restart_reasons)
+    }
+
+    fn apply_report_with_mode(
+        &self,
+        mode: &'static str,
+        restart_required: bool,
+        restart_reasons: Vec<String>,
+    ) -> ApplyReport {
         ApplyReport {
-            mode: "full-model-rebuild",
+            mode,
             restart_required,
             restart_reasons,
             drivers: self
@@ -483,6 +492,212 @@ impl DriverManager {
                 })
                 .collect(),
         }
+    }
+
+    /// Toggle one face's `enabled` flag and apply it **to that face alone**.
+    ///
+    /// `save_plant` is the wrong primitive here: it stops and rebinds every
+    /// enabled face, so switching one face off could fail on a port the
+    /// operator never touched, and one cold face took the whole plant down with
+    /// it (`apply_failed … rollback failed`). Only the named face is stopped or
+    /// started; its neighbours keep their sockets, their state and their runtime
+    /// overlays. The YAML, ETag and model version still move together with the
+    /// runtime, so the console never shows a flag the server has not applied
+    /// (D96).
+    pub fn set_driver_enabled(
+        &mut self,
+        driver_id: &str,
+        enabled: bool,
+    ) -> anyhow::Result<SaveOutcome> {
+        if self.disk_changed() {
+            return Err(self.reject(Some(driver_id.to_string()), ExternalChange.into()));
+        }
+        let path = self.model.source_path.clone();
+        let mut candidate_file = self.persisted_plant.clone();
+        let driver = candidate_file
+            .drivers
+            .get_mut(driver_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown driver {driver_id:?}"))?;
+        if enabled && driver.bind.is_none() {
+            return Err(self.reject(
+                Some(driver_id.to_string()),
+                DriverError::Invalid(
+                    driver_id.to_string(),
+                    "enabled driver requires bind".to_string(),
+                )
+                .into(),
+            ));
+        }
+        driver.enabled = enabled;
+
+        let (_, driver_warnings) =
+            crate::validation::validate_candidate(candidate_file.clone(), &path)
+                .map_err(|error| self.reject(Some(driver_id.to_string()), error))?;
+        let warnings: Vec<serde_json::Value> = driver_warnings
+            .into_iter()
+            .map(|warning| {
+                serde_json::json!({
+                    "code": warning.code,
+                    "message": warning.message,
+                    "driver_ids": [warning.driver],
+                })
+            })
+            .collect();
+
+        // The runtime model is cloned from the live one, not rebuilt from the
+        // file: every other face keeps its runtime overlay (D89/C4), and only
+        // this flag changes.
+        let mut runtime_model = (*self.model).clone();
+        runtime_model
+            .drivers
+            .get_mut(driver_id)
+            .expect("driver exists in the runtime model")
+            .enabled = enabled;
+        runtime_model.model_version = self.model.model_version.saturating_add(1);
+        let runtime_model = Arc::new(runtime_model);
+
+        let bytes = serde_yaml::to_string(&candidate_file)
+            .map_err(|error| self.reject(Some(driver_id.to_string()), error.into()))?
+            .into_bytes();
+        let temp = path.with_extension(format!("tmp-{}", std::process::id()));
+        if let Err(error) = std::fs::write(&temp, &bytes) {
+            return Err(self.reject(
+                Some(driver_id.to_string()),
+                PersistenceError(error.to_string()).into(),
+            ));
+        }
+        if let Err(error) = crate::validation::load_and_validate(&temp) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(self.reject(Some(driver_id.to_string()), error));
+        }
+        let old_bytes = self.disk_fingerprint.clone();
+        if let Err(error) = atomic_replace(&temp, &path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(self.reject(
+                Some(driver_id.to_string()),
+                PersistenceError(error.to_string()).into(),
+            ));
+        }
+
+        let applied = if enabled {
+            self.start_one_face(driver_id, &runtime_model)
+        } else {
+            self.stop_one_face(driver_id)
+        };
+        if let Err(error) = applied {
+            // The file is the source of truth, so put the old bytes back before
+            // reporting. The face keeps whatever its failed stop/start left,
+            // and the error says whether the restore held.
+            let restore = std::fs::write(&path, &old_bytes);
+            let mut message = error.to_string();
+            let rollback = if let Err(restore_error) = &restore {
+                message.push_str(&format!("; plant restore failed: {restore_error}"));
+                RollbackState::Failed
+            } else {
+                RollbackState::Restored
+            };
+            return Err(self.reject(
+                Some(driver_id.to_string()),
+                ApplyFailure { message, rollback }.into(),
+            ));
+        }
+
+        self.model = runtime_model;
+        self.persisted_plant = candidate_file;
+        self.disk_fingerprint = bytes;
+        self.events.publish(RuntimeEvent {
+            event: "config_applied".to_string(),
+            model_version: self.model.model_version,
+            driver: Some(driver_id.to_string()),
+            message: Some(
+                if enabled {
+                    "driver enabled"
+                } else {
+                    "driver disabled"
+                }
+                .to_string(),
+            ),
+        });
+        let apply = self.apply_report_with_mode("driver-toggle", false, Vec::new());
+        Ok(SaveOutcome {
+            model_version: self.model.model_version,
+            etag: self.current_etag(),
+            apply,
+            warnings,
+        })
+    }
+
+    /// Stop exactly one face and drop its instance, mirroring what
+    /// `start_driver_set` does for a face that boots disabled.
+    fn stop_one_face(&mut self, driver_id: &str) -> anyhow::Result<DriverStatus> {
+        if let Some(driver) = self.drivers.get_mut(driver_id) {
+            let outcome = driver.stop();
+            let status = driver.status();
+            self.registry.set_status(status);
+            if let Err(error) = outcome {
+                // The stop failed: the face may still own its port, so the
+                // Failed state must survive — do not overwrite it with the
+                // deliberate-disable state below.
+                self.registry.mark_failed(driver_id, error.to_string());
+                return Err(anyhow::anyhow!(error.to_string()));
+            }
+            self.drivers.remove(driver_id);
+        }
+        self.registry.mark_disabled(driver_id);
+        self.events.publish(RuntimeEvent {
+            event: "driver_stopped".to_string(),
+            model_version: self.model.model_version,
+            driver: Some(driver_id.to_string()),
+            message: None,
+        });
+        self.driver(driver_id)
+            .ok_or_else(|| anyhow::anyhow!("driver {driver_id:?} disappeared from the registry"))
+    }
+
+    /// Start exactly one face from `model`. A face that was stopped while still
+    /// enabled (`POST /api/v1/drivers/{id}/stop`) keeps its instance, so it is
+    /// rebuilt in place; a face that booted disabled has none and gets one.
+    fn start_one_face(
+        &mut self,
+        driver_id: &str,
+        model: &Arc<Model>,
+    ) -> anyhow::Result<DriverStatus> {
+        let state = self.simulation.state();
+        let rebuilt = self.drivers.get_mut(driver_id).map(|driver| {
+            let outcome = driver.rebuild(model, state.clone());
+            (outcome, driver.status())
+        });
+        if let Some((outcome, status)) = rebuilt {
+            self.registry.set_status(status.clone());
+            return match outcome {
+                Ok(()) => {
+                    self.registry.set_enabled(driver_id, true);
+                    self.events.publish(RuntimeEvent {
+                        event: "driver_started".to_string(),
+                        model_version: model.model_version,
+                        driver: Some(driver_id.to_string()),
+                        message: status.bind.clone(),
+                    });
+                    Ok(status)
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    self.registry.mark_failed(driver_id, message.clone());
+                    Err(anyhow::anyhow!(message))
+                }
+            };
+        }
+        let driver = start_one_driver(
+            model,
+            driver_id,
+            &self.simulation.state(),
+            &mut self.registry,
+            &self.events,
+        )?;
+        self.registry.set_enabled(driver_id, true);
+        let status = driver.status();
+        self.drivers.insert(driver_id.to_string(), driver);
+        Ok(status)
     }
 
     pub fn apply_driver_cfg(

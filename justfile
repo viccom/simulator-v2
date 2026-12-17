@@ -110,6 +110,7 @@ m7-e2e:
     cargo test -j 2 -p sim-lua --test disabled_device
     cargo test -j 2 -p simulator --test config_crud_e2e
     cargo test -j 2 -p simulator --test web_e2e
+    cargo test -j 2 -p simulator --test toggle_matrix
     cargo test -j 2 -p simulator --test driver_validation
     cargo test -j 2 -p simulator --features "modbus,s7,rest" --test disabled_projection
 

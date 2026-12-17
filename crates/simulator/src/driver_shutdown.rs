@@ -1,32 +1,20 @@
-//! Deterministic teardown for driver accept tasks and private runtimes.
+//! Deterministic teardown for private driver runtimes.
 //!
-//! A reload stops a face and immediately rebinds **the same** port. Two teardown
-//! idioms turn that into a race, and on a live plant they produced an
-//! unrecoverable `reload failed: …; rollback failed: …` — every face left
-//! `failed` until the process restarted:
+//! A reload stops a face and immediately rebinds **the same** port. A
+//! `tokio::runtime::Runtime` drop joins its worker threads, which is illegal
+//! inside an async context, so faces hand the drop to a plain thread — and must
+//! wait for that thread before the next bind, or the port is still taken.
 //!
-//! * `JoinHandle::abort()` only *schedules* cancellation. The listener the task
-//!   owns is dropped on some later poll, so the next bind can find the port still
-//!   taken.
-//! * A `tokio::runtime::Runtime` drop joins its worker threads, which is illegal
-//!   inside an async context, so faces handed the drop to a plain thread — and
-//!   did not wait for that thread. The sockets closed whenever it got scheduled.
-//!
-//! Both need the same thing: a signal that the teardown has actually finished,
-//! waited on with a bound so a stuck teardown reports an error instead of hanging
-//! the plant.
-//!
-//! Waiting is safe here because every runtime involved is multi-threaded
-//! (`runner.rs`, each private runtime, and every `#[tokio::test]` in this crate),
-//! so the task being waited on makes progress on another worker.
+//! The async faces (OPC UA, IEC104, S7, PMU, MELSEC, FINS, DLMS) run their
+//! accept tasks on a **private** runtime rather than the process runtime. That
+//! is also what makes `stop()` correct: it blocks while waiting, and a task
+//! woken onto the queue of the very worker that is blocking would never be
+//! polled (the cold-stop hang this module used to paper over with a short
+//! timeout). On its own runtime the accept task keeps making progress, and
+//! dropping the runtime is the signal that its listener is gone.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
-
-/// How long a face first waits for its accept task to notice a graceful
-/// cancellation. Normal teardown is sub-millisecond; this only bounds how long a
-/// client that ignores the close handshake can delay a reload.
-pub(crate) const GRACEFUL_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// How long a face then waits once it has forced the teardown (abort, or handed a
 /// runtime drop to a thread). Reaching it means the port really may still be
@@ -83,6 +71,8 @@ pub(crate) fn teardown_channel() -> (TeardownGuard, TeardownDone) {
 /// process runtime do not), so it is gated to exactly those features: a default
 /// build would otherwise report it as dead code.
 #[cfg(any(
+    feature = "opcua",
+    feature = "iec104",
     feature = "s7",
     feature = "pmu",
     feature = "melsec",
@@ -154,6 +144,8 @@ mod tests {
     /// `drop_runtime_and_wait` is what frees the ports a task-owned listener
     /// holds, so a bind on the same port must succeed only after it.
     #[cfg(any(
+        feature = "opcua",
+        feature = "iec104",
         feature = "s7",
         feature = "pmu",
         feature = "melsec",

@@ -102,9 +102,11 @@ pub struct Iec104Server {
     flow: sim_core::iec104_flow::Iec104Flow,
     stop: Option<watch::Sender<bool>>,
     task: Option<tokio::task::JoinHandle<()>>,
-    /// Fires once the accept task has finished, i.e. once the listener it owns
-    /// has been dropped. See `crate::driver_shutdown`.
-    teardown: Option<crate::driver_shutdown::TeardownDone>,
+    /// The accept task runs on a **private** runtime, not the process runtime:
+    /// `stop()` has to block while it waits, and a task woken onto the queue of
+    /// the very worker that is blocking never gets polled (the same cold-stop
+    /// hang OPC UA had). Dropping this runtime is the teardown signal.
+    runtime: Option<tokio::runtime::Runtime>,
     driver_state: DriverState,
     last_error: Option<String>,
     model_version: u64,
@@ -173,7 +175,7 @@ impl Iec104Server {
             flow: config.flow,
             stop: None,
             task: None,
-            teardown: None,
+            runtime: None,
             driver_state: DriverState::Stopped,
             last_error: None,
             model_version: model.model_version,
@@ -232,15 +234,22 @@ impl ProtocolDriver for Iec104Server {
             flow: self.flow,
         };
         // Same ownership shape as OPC UA: the task holds the listener, so only
-        // its completion frees the port a reload wants back (D95).
-        let (guard, done) = crate::driver_shutdown::teardown_channel();
-        self.teardown = Some(done);
-        self.task = Some(tokio::spawn(async move {
-            // `run_server` returns and drops its listener before the guard goes
-            // away, so a waiter can tell the port is free.
-            let _guard = guard;
+        // its completion frees the port a reload wants back (D95). It runs on a
+        // private runtime so `stop()` can block without stranding it.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|error| {
+                DriverError::Io(
+                    self.driver_id.clone(),
+                    format!("build iec104 runtime: {error}"),
+                )
+            })?;
+        self.task = Some(runtime.spawn(async move {
             run_server(tokio_listener, map, state, config, stop_rx).await;
         }));
+        self.runtime = Some(runtime);
         Ok(())
     }
 
@@ -248,24 +257,18 @@ impl ProtocolDriver for Iec104Server {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(true);
         }
-        if let Some(done) = self.teardown.take() {
-            if !done.wait(crate::driver_shutdown::GRACEFUL_TIMEOUT) {
-                if let Some(task) = self.task.take() {
-                    task.abort();
-                }
-                if !done.wait(crate::driver_shutdown::TEARDOWN_TIMEOUT) {
-                    self.driver_state = DriverState::Failed;
-                    self.last_error =
-                        Some("iec104 accept task did not release the listener".to_string());
-                    return Err(DriverError::Io(
-                        self.driver_id.clone(),
-                        "timed out waiting for the iec104 accept task to stop".to_string(),
-                    ));
-                }
-            }
-        }
         if let Some(task) = self.task.take() {
             task.abort();
+        }
+        if let Some(runtime) = self.runtime.take() {
+            if !crate::driver_shutdown::drop_runtime_and_wait(runtime) {
+                self.driver_state = DriverState::Failed;
+                self.last_error = Some("iec104 runtime did not release its sockets".to_string());
+                return Err(DriverError::Io(
+                    self.driver_id.clone(),
+                    "timed out releasing the iec104 runtime".to_string(),
+                ));
+            }
         }
         self.driver_state = DriverState::Stopped;
         Ok(())
