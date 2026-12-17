@@ -2144,3 +2144,89 @@ Modbus RTU 面，REST `127.0.0.1:28883`）；脚本文件位于 `/tmp`，未进�
 **证据三态**：已验证（上述命令与真实输出；Chromium CDP 63/63 + 68/68；五档视口无页面级溢出；
 截图已人工查看）；未验证（推断）：真实 Windows/macOS 与移动浏览器上的像素级回归（本轮仅在 Linux
 Chromium headless 五档视口验证）；不可达：无。
+
+### D95 — 同端口 reload 的端口释放竞态与回滚泄漏（M7 后缺陷修复，2026-12-17）
+
+现场报告：演示实例（`192.168.123.1:28080`）上一次驱动配置编辑返回
+
+```
+apply_failed
+reload failed: bind opcua 192.168.123.1:4840: Address already in use (os error 98);
+rollback failed: bind modbus tcp 192.168.123.1:1502: Address already in use (os error 98)
+rollback: failed
+```
+
+之后 `config/status` 里 modbus/opcua 两面 `state: failed`，进程不自愈。
+
+**复现（修复前，真实输出）**
+
+同一序列在演示进程上直接打端点，无需改代码：
+
+```
+reload opcua #1: HTTP 200
+reload opcua #2: HTTP 409 {"code":"driver_state_conflict","error":"driver opcua_main I/O error: Address already in use (os error 98)"}
+reload opcua #3: HTTP 409
+reload modbus  #1..#4: 全 HTTP 200      ← 结构体自持 listener 的面不复现
+```
+
+`ss -ltnp` 显示失败后进程仍持有 `192.168.123.1:1502`（fd=11），线程表里残留 `modbus-modbus_g`——
+即被丢弃的候选集里那个已 `start` 的 accept 线程；`config/status` 报 `failed` 而端口没放。
+
+新增回归 `crates/simulator/tests/reload_cycle.rs`（`cargo test -j 2 -p simulator --test reload_cycle`），
+修复前 **3 例红**并逐字复现现场错误：
+
+```
+config reload #1 failed: reload failed: bind opcua 127.0.0.1:38029: Address already in use (os error 98); rollback failed: bind modbus tcp 127.0.0.1:43761: Address already in use (os error 98)
+opcua reload #1 failed: driver ua1 I/O error: Address already in use (os error 98)
+the rollback must restore a serving plant: [ … state: Failed … ]
+test result: FAILED. 1 passed; 3 failed
+```
+
+**修复**
+
+1. `crates/simulator/src/driver_shutdown.rs`（新增）：guard/done 通道 + `drop_runtime_and_wait`。
+   guard 随任务/线程 drop 才放行等待者，因此「等待返回」等价于「listener 已被 drop」。
+2. OPC UA / IEC104（`driver_opcua.rs:300`、`iec104/server.rs:236`）：accept 任务持有 listener，
+   `stop()` 先请求优雅取消、等 `GRACEFUL_TIMEOUT`，再 `abort()` 兜底并等 `TEARDOWN_TIMEOUT`；
+   等不到就返回 `DriverError::Io` 并把面标 `Failed`，不放行一次可能撞端的 rebind。
+3. S7 / PMU / MELSEC / FINS / DLMS：原先 `std::thread::spawn(move || drop(runtime))` 不等，
+   改 `drop_runtime_and_wait`，等端口真正关闭。这同时是 `status.md` 记录的
+   `pmu_e2e` 偶发 `Address already in use`（`status.md:362`，2026-12-15 实测 1/3）的**同形态**竞态，
+   因此一并收紧。**该用例是否就是这条历史偶发，未实证**：把 `pmu/server.rs` 临时回退成修复前的
+   `thread::spawn(move || drop(runtime))` 后连跑 8 次仍 **8/8 全绿**（`PMU_PRE_FIX_FAILS=0/8`），
+   即这一轮没能复现出那条偶发，不能把它记成本次修复的已验证成果。改动依据是它与
+   OPC UA/IEC104 属同一类**已实证**的缺陷形态（stop 返回时端口不保证释放），不是「修好了这条 flaky」。
+4. `manager.rs::start_driver_set`：循环内失败先 `stop_driver_set` 已启动的面再返回错误，
+   回滚不再被自己的残留 socket 挡住。
+5. `manager.rs::rebuild_driver` / `stop_driver`：`set_status`（失败时另加 `mark_failed`）
+   在返回错误**之前**完成，并发 `config_rejected`。修复前该路径 `?` 提前返回，registry 留着
+   上一次状态，`config/status` 会继续谎报 `running`（实测：驱动 `Failed`、API `running`）。
+
+**验证（修复后，真实输出）**
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -j 2 -p simulator --test reload_cycle` | **5 passed / 0 failed**（26–34 s） |
+| `cargo test -j 2 -p simulator --lib driver_shutdown` | **3 passed**（guard 未 drop 不得放行；被 abort 的任务仍在其状态释放后发信号；等完 runtime 才能重绑同一端口） |
+| 三档编译 `--no-default-features --features rest` / default / `--features full` | 全部 **无 error / 无 warning**（helper 按 s7\|pmu\|melsec\|fins\|dlms 门控，模块按七个异步面门控） |
+| `just gate` | **EXIT=0**（fmt / clippy -D warnings / workspace tests / schema-check） |
+| `just gate-full` | **EXIT=0**：101 个测试目标、**796 passed / 0 failed / 0 ignored**；full 档 `--lib` **234 passed**（+3 为本轮单测）；`reload_cycle` 5 例在其中 |
+
+演示进程上的端到端复测（`target/debug/simulator`，含修复，绑定 `192.168.123.1`）：
+
+```
+=== opcua reload x50: failed=1 max=5.51s avg=0.212s ===
+ready: True
+  iec104_main stopped None
+  modbus_gw1  running None
+  opcua_main  running None
+```
+
+那 1 次失败固定发生在**进程启动后的第一次** reload：async-opcua 在首次 poll 内构建标准地址空间
+（实测 OPC UA 面的 `DriverManager::start` = 5.05 s，Modbus-only = 0.6 ms），这段不协作让出执行器，
+任务因此不可取消，5 s 强制预算到点。紧接着的第 2..50 次全部 200，平均 0.21 s。
+不放大预算：30 s 只是把一次可重试的 409 换成 30 s 的 manager 锁独占（整个 REST 面停摆）。
+
+**证据三态**：已验证（上述命令与真实输出、修复前后双向、50 次 soak、三档编译、两个完整门禁）；
+未验证（推断）：release 档下 OPC UA 首次 poll 的耗时（debug 档 5 s 是冷路径绝对值，release 预计显著更短，
+但同一竞态形态不变，故残余结论按 debug 档给出）；不可达：真机多进程并发 reload（单进程内已覆盖生命周期路径）。

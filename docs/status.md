@@ -8,11 +8,11 @@
 | 项 | 值 |
 |---|---|
 | 当前 milestone | **M1–M7 全部 done**：M7 配置 API + 内嵌控制台（T7.0–T7.7 完成；T7.8 Phase 2 未立项） |
-| 当前 task | **M7 控制台视觉稿落地 done（2026-12-17）**：按已批准视觉稿 `docs/designs/2026-12-17-console-ui-mockup.html` 重构内嵌零构建控制台（总览/设备/类型/驱动/实时/配置事件）；脚本下拉按本类型置顶并标 `★`，未关联脚本给 `data-script-warning`。修复浏览器验收发现的真实缺陷：CSP 内联样式、设备详情 SSE 增量刷新、`dataTable` 表头拆字、映射表 9 列字段截断、串口字段重复、变量高级字段保存丢失、克隆自动地址重分配、`modbus-rtu` 协议名归一化、窄屏溢出。Chromium CDP 验收 **63/63 + 68/68**，CSP 0 违规；五档视口无页面级横向溢出。 |
+| 当前 task | **D95 同端口 reload 竞态修复 done（2026-12-17）**：`stop()` 必须等端口真正释放才返回（OPC UA/IEC104 等 accept 任务 drop listener；S7/PMU/MELSEC/FINS/DLMS 等 runtime drop 线程结束），`start_driver_set` 中途失败先停已启动的面，单面生命周期失败回写 registry（不再谎报 running）。回归 `tests/reload_cycle.rs` 5 例 + `driver_shutdown` 3 例单测；演示进程 50 次 reload soak 通过。详见 `decisions.md` D95 与 `verification.md` 同名记录。<br>↓ 上一条：**M7 控制台视觉稿落地 done（2026-12-17）**：按已批准视觉稿 `docs/designs/2026-12-17-console-ui-mockup.html` 重构内嵌零构建控制台（总览/设备/类型/驱动/实时/配置事件）；脚本下拉按本类型置顶并标 `★`，未关联脚本给 `data-script-warning`。修复浏览器验收发现的真实缺陷：CSP 内联样式、设备详情 SSE 增量刷新、`dataTable` 表头拆字、映射表 9 列字段截断、串口字段重复、变量高级字段保存丢失、克隆自动地址重分配、`modbus-rtu` 协议名归一化、窄屏溢出。Chromium CDP 验收 **63/63 + 68/68**，CSP 0 违规；五档视口无页面级横向溢出。 |
 | 下一个动作 | 无既定任务。Phase 2 候选：Lua 在线编辑、日志 SSE、degraded 查询、按驱动增量应用、模板库管理（T7.8，未立项） |
 | 阻塞 | 无 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | **M7 控制台视觉稿落地（2026-12-17）**：`just gate` **EXIT=0**；`just gate-full` **EXIT=0**（gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix）；full 档 `--lib` **231 passed / 0 failed**；`web_e2e` **1 passed**；`node --check crates/simulator/web/app.js` 通过；Chromium headless + CDP **63/63 + 68/68**，CSP 违规 0、非预期 console error 0；1440/1024/900/860/560 五档视口无页面级横向溢出。 |
+| 门禁 | **D95（2026-12-17）**：三档编译（minimal/default/full）无 error 无 warning；`cargo test -j 2 -p simulator --lib driver_shutdown` **3 passed**；`--test reload_cycle` **5 passed**（修复前 3 例红，逐字复现现场错误）；`just gate` **EXIT=0**；`just gate-full` **EXIT=0**（101 个测试目标 **796 passed / 0 failed / 0 ignored**，full 档 `--lib` **234 passed**）；演示进程 OPC UA `POST /api/v1/drivers/opcua_main/reload` ×50：1 次可重试 409（仅进程启动后首次，冷 poll 不可取消）+ 49 次 200，avg 0.212 s，最终 `ready: true` 全 running。<br>↓ 上一条：**M7 控制台视觉稿落地（2026-12-17）**：`just gate` **EXIT=0**；`just gate-full` **EXIT=0**（gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix）；full 档 `--lib` **231 passed / 0 failed**；`web_e2e` **1 passed**；`node --check crates/simulator/web/app.js` 通过；Chromium headless + CDP **63/63 + 68/68**，CSP 违规 0、非预期 console error 0；1440/1024/900/860/560 五档视口无页面级横向溢出。 |
 
 ## 2. 里程碑
 
@@ -363,7 +363,10 @@
   `pmu/server.rs` 的 `stop()` 把 runtime drop 交给后台线程（join 不等待），`stop()` 返回时
   端口**不保证**已释放，测试里紧接着的 `start()` 可能撞上未关完的 socket。属 M5 遗留竞态，
   非 T6.2 引入（T6.2 未触碰 pmu；同日两次 gate 该用例均绿、单跑 3/3 绿）。修法是让 stop
-  等 join 完成或记录句柄待重用——属 PMU 驱动任务，不在 T6.2 范围。
+  等 join 完成或记录句柄待重用——属 PMU 驱动任务，不在 T6.2 范围。**2026-12-17 D95 已把这条
+  `thread::spawn(move || drop(runtime))` 改成等待释放**（与 OPC UA/IEC104 同一类竞态，那两个面已实证）；
+  但该偶发本身在回退实验中 8/8 未复现，所以这条历史 flaky 是否由此根治**仍未实证**，见
+  `verification.md` D95 记录。
 - `PmuSim` 不在工作区；PMU 互操作 e2e 将按 `SIM_PMUSIM_DIR` SKIP。
 - `simulator` 已有 `check` 与 `run`；`run` 支持 Ctrl-C/SIGTERM 优雅停止，示例使用 `1502/4840/2404/28080`。
 - 热加载仍是 `reload_if_changed` 轮询式检测；`simulator run` 已每 tick 主动调用。

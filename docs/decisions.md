@@ -149,7 +149,17 @@ listener，二次 `start` 直接 `NotRunning`；S7/EIP 在 `start` 内重新 bin
 | D94 | 配置校验与文件安全合并为一条**纯校验流水线**：schema 等价约束（`device_types` minProperties 1、`devices` minItems 1、类型 `variables` minItems 1、`precision` 0..=18、`lua` 上下限、`log.level/format` 枚举、`rest.bind` 语法）；未使用类型与 disabled 设备同样校验 owner/access/source/`default_script`；所有 `owner: source` 走纯 `CompiledSource::compile`；Lua 只 dry-run（不 `on_init`）。路径安全：`scripts_root`/`types_root` 必须相对、无 `..`、规范化后落在 plant 目录内并拒绝 symlink 逃逸；`copy_script`/`overwrite_script` 与 plant 写入纳入同一文件事务，失败恢复或删除，覆盖共享脚本返回 warning | 实测 `simulator check` 接受 `source.sine.period_s: 0`、`precision: 200`、`log.level: bogus`、空类型变量、空 plant、`rest.bind: not-a-host-port`、`scripts_root: /tmp`——前几类要到 `run` 才失败，而配置的契约是「启动前把问题报出来」（这正是 D84 的动机）。`validate_plant_file`（`validate.rs:10`）只查 `scripts_root` 非空、`Model::from_file`（`model.rs:89`）直接 `base_dir.join`，配上 `copy_script` 就是任意路径写文件的口子。校验也不能图省事拿 `Runtime::new`/`LuaRuntime::new` 当校验器：它们会执行 `on_init`（`sim-lua/runtime.rs:71`） |
 
 
-## 7. 新歧义的默认裁决顺序
+## 7. 生命周期与端口释放（D95）
+
+> 现场触发：2026-12-17 演示实例上 `PUT /api/v1/config/drivers/{id}` 报
+> `reload failed: bind opcua …: Address already in use; rollback failed: bind modbus tcp …: Address already in use`，
+> 之后每个面都停在 `failed`，只能重启进程。
+
+| ID | 决策 | 理由与边界 |
+|---|---|---|
+| D95 | **凡 `stop()` 后还要在同一端口上 `start()` 的面，`stop()` 必须同步等到端口真正释放才返回**；`start_driver_set` 中途失败时必须先 `stop` 已经启动的面再返回错误；单面生命周期失败必须把结果写回 registry。实现方式：新增 `driver_shutdown`（guard/done 通道 + `drop_runtime_and_wait`），OPC UA / IEC104 用「accept 任务持有 listener ⇒ guard 随任务 drop」等待，S7 / PMU / MELSEC / FINS / DLMS 用「runtime drop 交给线程 ⇒ 等该线程结束」等待 | **两类异步拆法都会把一次编辑变成不可恢复事故**：① `JoinHandle::abort()` 只*安排*取消，listener 是任务被 drop 时才关的，所以紧接着 rebind 同一端口的 `rebuild` 必然偶发失败——现场实测连点 3 次 OPC UA reload 中 2 次（`#1 409 / #2 200 / #3 409`），而结构体自己持有 listener 的 Modbus 同法 4/4 全绿，证明差异在异步拆法而非 reload 管道；② `start_driver_set` 在循环里 `?` 直接返回，已 `start` 的面的 accept 线程仍持有端口，回滚再绑同一批端口**必然**也失败——这正是错误里成对出现的那两句，`rollback: failed` 之后 `apply_model` 只能把全部面标 `failed`。修复后同一序列 20 次 reload 全绿，`config/reload` 路径不再需要重试。**等待是有界的**（`GRACEFUL_TIMEOUT` 500 ms → `TEARDOWN_TIMEOUT` 5 s），超时不静默成功而是 `DriverError::Io`，因为此时端口*可能*真被占着；等待安全的前提是这些 runtime 全是 `new_multi_thread`（`runner.rs:28` 与各私有 runtime），任务能在别的 worker 上推进。**不改成「结构体持有 listener、任务只收连接」**：`Server::run_with`（async-opcua 0.19 `server.rs:305`）自己拥有 accept 循环，绕开它等于接管库的连接调度与 TLS 握手，代价远大于一个通道。**registry 回写**：`rebuild_driver` 原先用 `?` 提前返回，失败时 registry 里仍是*上一次*的状态，`config/status` 于是继续宣称这个面 `running`（实测：驱动报 `Failed` 而 API 回 `running`）——与 T6.8 从 `DriverManager::stop()` 删掉的是同一类谎报，只是发生在另一条路径；现在 `set_status` + `mark_failed` 在返回错误*之前*完成，并发 `config_rejected`。**已知残余**：async-opcua 的**首次** poll 会构建标准地址空间，debug 档实测约 5 s 且不让出执行器，期间任务不可取消，故进程刚启动就 reload 仍可能拿到一次可重试的 409（实测 50 次里 1 次，紧接着的下一次立即成功）；把预算放大到 30 s 只是把 409 换成 30 s 的 manager 锁独占（整个 REST 面停摆），因此**保留短预算 + 明确错误**，不假装零失败。**串口面不受影响**：Modbus RTU / IEC101 / PPI / DLT645 的 `stop()` 本来就 `join()` 持有端口的线程，EIP 用 `block_on(shutdown).join()`，与 Modbus TCP 同属已经确定性的一侧 |
+
+## 8. 新歧义的默认裁决顺序
 
 1. 保持 D1–D8 不变量。
 2. 选最小、可逆、可测试的实现。
