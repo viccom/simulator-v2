@@ -8,11 +8,11 @@
 | 项 | 值 |
 |---|---|
 | 当前 milestone | **M1–M7 全部 done**：M7 配置 API + 内嵌控制台（T7.0–T7.7 完成；T7.8 Phase 2 未立项） |
-| 当前 task | **M7 收口 done（2026-12-17）**：`/api/v1/config/*` CRUD、If-Match/ETag/脱敏/引用保护/事务保存、内嵌零构建控制台、M7 e2e 入 `gate-full`。收口复审补齐 C8 第 7/8 项：`config_api_contract.json` 逐 DTO 锁字段/类型、错误 `details[].message`、`effective_variables` 的 `enum`/`bindings`、类型整体替换与设备删除的悬空组 409；Chromium CDP 真实浏览器验收 **12/12**（SSE/编辑持久化/驱动启停/写值/设备增删）。 |
+| 当前 task | **M7 控制台视觉稿落地 done（2026-12-17）**：按已批准视觉稿 `docs/designs/2026-12-17-console-ui-mockup.html` 重构内嵌零构建控制台（总览/设备/类型/驱动/实时/配置事件）；脚本下拉按本类型置顶并标 `★`，未关联脚本给 `data-script-warning`。修复浏览器验收发现的真实缺陷：CSP 内联样式、设备详情 SSE 增量刷新、`dataTable` 表头拆字、映射表 9 列字段截断、串口字段重复、变量高级字段保存丢失、克隆自动地址重分配、`modbus-rtu` 协议名归一化、窄屏溢出。Chromium CDP 验收 **63/63 + 68/68**，CSP 0 违规；五档视口无页面级横向溢出。 |
 | 下一个动作 | 无既定任务。Phase 2 候选：Lua 在线编辑、日志 SSE、degraded 查询、按驱动增量应用、模板库管理（T7.8，未立项） |
 | 阻塞 | 无 |
-| 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | **M7 收口复审（2026-12-17）**：`just gate-full` **EXIT=0**（gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix）；full 档 `--lib` **231 passed / 0 failed**；minimal `--features rest` 测试通过；`serialport` 仍不在 default 树内；`config_crud_e2e` **18**（全部新增方法的 GET/POST/PUT/PATCH/DELETE、validate，以及 duplicate/overlap/bind/transport/script/lifecycle/mapping 分支）、`web_e2e` 1、M7 校验测试全通过。浏览器验收 12/12（Chromium headless + CDP）。首次 full run 的 `pmu_e2e` mgmt+1 端口竞态已在 T7.7 修为同时预留端口对。 |
+| 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
+| 门禁 | **M7 控制台视觉稿落地（2026-12-17）**：`just gate` **EXIT=0**；`just gate-full` **EXIT=0**（gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix）；full 档 `--lib` **231 passed / 0 failed**；`web_e2e` **1 passed**；`node --check crates/simulator/web/app.js` 通过；Chromium headless + CDP **63/63 + 68/68**，CSP 违规 0、非预期 console error 0；1440/1024/900/860/560 五档视口无页面级横向溢出。 |
 
 ## 2. 里程碑
 
@@ -312,6 +312,24 @@
   `dlt645` 14 条；`python3 tools/check_schema.py` → 10 face examples；minimal 档与
   `serialport` 归属断言仍通过；`--no-default-features --features dlt645` 单档 `cargo check` 通过。
 - 诚实边界：pty 不承载校验位，串口 8E1 只到配置/成帧层；真机表计差异与 1997 版仍不可达/不做。
+
+### 2026-12-17 / M7 控制台视觉稿落地（`44b944f`）
+
+- 按用户批准的静态视觉稿 `docs/designs/2026-12-17-console-ui-mockup.html` 重写
+  `crates/simulator/web/{index.html,app.css,app.js}`：深色侧栏 + 顶栏 + 响应式控制台；
+  总览、设备、设备类型、协议从站、实时数据、配置与事件全部接真实 REST/SSE；
+  设备增删改/克隆、类型与变量编辑、驱动能力表编辑器、映射表、写值、导入校验与错误回执。
+- 脚本下拉：按当前类型的 `default_script` / `used_by_types` / 同类型设备在用的脚本置顶并标 `★`；
+  设备表单选择未关联脚本时显示 `data-script-warning`（Lua 按变量 id 访问点位，错配可能 degraded）；
+  新建类型不再误报该 warning。
+- 修复浏览器验收中发现的真实缺陷：CSP `style-src 'self'` 下全部内联 style 清除（动态进度条走
+  CSSOM `setBarWidths`）；设备详情 SSE 值增量更新；`dataTable` 字符串表头不再被按字符拆分；
+  `mappings` 编辑器完整渲染 9 个 item_fields，避免保存丢 `byte/bit/di/type`；串口字段不再重复；
+  变量编辑补齐 `precision/enum/depends_on/bindings` 并保留未改字段；克隆清空自动分配地址；
+  运行态 `modbus-rtu` 归一化为 `modbus · RTU`；驱动停止后显示“启动”；900px 顶栏/表格溢出修复。
+- `crates/simulator/tests/web_e2e.rs` 收紧断言：严格 CSP（无 `unsafe-inline`、HTML/JS 无 `style=`）、
+  资源无外链、脚本置顶/warning、映射 `data-mapping-field`、`data-width` 与克隆入口存在。
+- 证据见 `docs/verification.md` 最后一条同名记录；本任务只改前端实现、内嵌资源测试与文档。
 
 ## 6. 已知未覆盖 / 下一步
 

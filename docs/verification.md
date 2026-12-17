@@ -2074,3 +2074,73 @@ rs-iot 的 `tests/s7ppi_sim_e2e.rs` 扩成 **10 区 × 合法类型 × 读写完
 真实浏览器交互由 Chromium headless + CDP 完成 12/12（证据见 T7.4–T7.6 补充节），不再是未验证项。
 
 **证据三态**：已验证（上述命令与 EXIT=0；浏览器 12/12）；未验证：无；不可达：无。
+
+
+### M7 控制台视觉稿落地（2026-12-17，`44b944f`）
+
+**依据**：用户批准的静态视觉稿 `docs/designs/2026-12-17-console-ui-mockup.html`，以及
+`docs/designs/2026-12-16-frontend-console-design.md` §5–§6。零构建嵌入不变，仍由
+`include_str!` 内嵌 `index.html` / `app.css` / `app.js`，无 npm、CDN、外链或内联脚本。
+
+**交付**
+
+- 控制台按视觉稿重写：深色侧栏、吸顶顶栏、响应式栅格、抽屉/模态/Toast、空态与告警/错误条；
+  总览、设备（表格/卡片/详情）、设备类型与变量、协议从站、实时数据、配置与事件全部接真实 REST/SSE。
+- 脚本下拉：按当前类型的 `default_script`、`used_by_types` 与同类型设备在用的脚本置顶并标 `★`；
+  设备表单选择本类型未关联脚本时显示 `data-script-warning` 警告；新建类型不产生误报。
+- 设备编辑/克隆：克隆清空 `modbus.unit_id` 与 `iec104.ca/ioa_base` 交由服务端重新分配；勾选
+  `copy_script` 后禁用脚本下拉并启用 `overwrite_script`，目标路径随设备 id 更新。
+- 变量编辑：数据类型/kind 枚举与 `schema/plant.schema.yaml` 对齐（含 `timestamp`、
+  `setpoint/configuration/diagnostic`，去掉不存在的 `u8`/`parameter`）；补齐 `precision`、
+  `enum`、`depends_on`、`bindings`，更新时保留未改字段。
+- 驱动编辑：由 `/config/protocols` 能力表驱动；映射表按全部 `item_fields` 渲染（`mappings` 9 列，
+  不再截断 `byte/bit/di/type`），数值/字符串按字段类型转换，`point` 带设备点位 datalist；
+  DLMS `objects` / PMU `channels` 保持 JSON 编辑器；修复串口字段与 EIP/FINS 地址字段重复渲染。
+- 运行态修正：`modbus-rtu` 显示归一化为 `modbus · RTU`；设备详情按 SSE 增量更新值/质量；
+  tick 显示有效值，`source` 只列非空源类型，quality 文案统一首字母大写；驱动停止后按钮切为启动。
+- CSP：HTML/JS 中不再有内联 `style=`；进度条宽度由 `setBarWidths()` 通过 CSSOM
+  `element.style.width` 设置；`favicon` 使用 `data:,` 避免 404。
+
+**浏览器验收（Chromium headless + CDP）**
+
+临时夹具 `/tmp/simui6-*`：4 个类型、5 台设备、4 个驱动（Modbus TCP、S7、DL/T645 与一个禁用
+Modbus RTU 面，REST `127.0.0.1:28883`）；脚本文件位于 `/tmp`，未进入仓库。
+
+| 项 | 结果 |
+|---|---|
+| `node /tmp/accept3-devices.mjs` | **63/63 passed**：总览 KPI/驱动表/进度条；设备表格/卡片/过滤/搜索（含空态恢复）；脚本重载；写值校验与成功回读；设备启停；删除 409 引用列表；克隆 + `copy_script` + 自动 `unit_id=3`；变量枚举/高级字段保留/增删；类型新建/删除；脚本置顶与 `data-script-warning` |
+| `node /tmp/accept3-runtime.mjs` | **68/68 passed**：驱动表头/搜索/状态计数；S7 映射表 9 列编辑与保存（`bit=1` 且其余字段不丢）；DL/T645 `station` JSON 默认值与 `di`；RTU 串口字段无重复、face/protocol 切换保留草稿；驱动停止/启动/重载/校验/启停开关；临时从站创建与删除；实时过滤/暂停/写值 55/SSE 单元格更新；配置事件/导入 422/非法 JSON/重载/清空 |
+| CSP / console | 两个脚本均收集 CDP `Log.entryAdded` 与 `Runtime` 异常/console error：**CSP 违规 0**；故意触发 409/422 路径后清空预期错误，最终**非预期 console error 0** |
+| 响应式探针 | 1440/1024/900/860/560 五档宽度 × 总览/设备/驱动/驱动详情/实时：`document.documentElement.scrollWidth <= window.innerWidth` 全 true；宽表仅在 `.table-wrap` 内横向滚动 |
+| 截图人工检查 | `/tmp/accept2-overview-wide.png`、`/tmp/accept2-device-detail.png`、`/tmp/accept2-device-clone-detail.png`、`/tmp/accept3-drivers-list.png`、`/tmp/accept3-driver-detail-s7.png`、`/tmp/accept3-live.png`、`/tmp/accept3-config.png` |
+
+**浏览器验收发现并修复的真实缺陷**
+
+1. **CSP 内联样式**：初版 HTML/JS 含大量 `style="..."`，在 `style-src 'self'` 下被拦截；全部改为
+   CSS 类/属性，动态宽度改走 CSSOM，实测样式生效且零 CSP 违规。
+2. **设备详情不刷新**：SSE 只更新实时页，设备详情值停留在加载时；新增 `updateDeviceValueCells()`，
+   写值 42/55 后详情与实时页同步闪更。
+3. **表头被拆字**：`dataTable` 把字符串表头当 `[label, cls]` 解构，显示成单字（`从`/`协`）；
+   修正为字符串/元组兼容，验收断言 9 列表头完整。
+4. **映射字段静默丢失**：编辑器只渲染前 5 个 `item_fields`，保存会丢 `byte/bit/di/type`；改为全量
+   渲染并按能力表类型回写，S7 保存后 API 校验 9 字段完整保留。
+5. **变量保存丢高级字段**：初版表单未覆盖 `precision/enum/depends_on/bindings`；补齐编辑控件并保留
+   原始未改字段，`mode` 变量保存后六项字段逐项核对通过。
+6. **串口字段重复**：RTU 编辑器手工 baud/parity 与能力表字段重名；移除手工字段，`baud/data_bits/stop_bits/parity` 各仅 1 个。
+7. **克隆地址冲突**：克隆保留源设备 `unit_id` 会与源设备重叠；克隆时清空自动地址，实测新设备获 `unit_id=3`。
+8. **协议名/窄屏显示**：运行态 `modbus-rtu` 被误显示为 TCP；900px 顶栏和表格撑破页面；已归一化协议名、
+   在 `<=1180px` 隐藏次要顶栏芯片并为网格子项加 `min-width: 0`。
+
+**质量门禁（全部真实执行）**
+
+| 命令 | 结果 |
+|---|---|
+| `node --check crates/simulator/web/app.js` | 通过（无输出） |
+| `cargo test -j 2 -p simulator --test web_e2e` | **1 passed**（严格 CSP 无 `unsafe-inline`、HTML/JS 无 `style=`、无外链；JS 含脚本置顶/warning、映射字段、`data-width`、克隆入口） |
+| `cargo build -j 2 -p simulator --features full` | 通过 |
+| `just gate` | **EXIT=0**：fmt / clippy / workspace tests / schema-check 全绿 |
+| `just gate-full` | **EXIT=0**：gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix；full 档 `--lib` **231 passed / 0 failed**；minimal `--features rest` 与 `serialport` 归属断言通过 |
+
+**证据三态**：已验证（上述命令与真实输出；Chromium CDP 63/63 + 68/68；五档视口无页面级溢出；
+截图已人工查看）；未验证（推断）：真实 Windows/macOS 与移动浏览器上的像素级回归（本轮仅在 Linux
+Chromium headless 五档视口验证）；不可达：无。
