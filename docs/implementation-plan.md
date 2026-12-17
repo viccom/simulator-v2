@@ -1167,3 +1167,64 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 
 **前端开工门禁**：T7.5/T7.6 只依赖 T7.4（C8）——设计稿 §9.2 列出 8 条契约冻结判据，
 全部满足后前端可按固定 JSON schema 开发，不需要猜后端形状。
+
+## 13. M8 待办（2026-12-17 依 OPC UA 订阅压测与容量评估立项，**未开工**）
+
+立项背景：D101/D102 的 100K 点容量工作暴露了两类遗留——一是库层错误在本仓库**完全不可见**，
+二是「大协议」的容量结论只覆盖了内核、OPC UA、IEC 104、Modbus 四条线，其余从站**从未做过量级压测**。
+两条都记在 `verification.md` 的「未验证」栏里，按 §7 门禁必须成为有名有姓的任务，不能停在叙述里。
+
+| 任务 | 内容 | 优先级 | 状态 |
+|---|---|---|---|
+| T8.1 | 安装 tracing subscriber，让 `log.level` / `log.format` 真正生效 | **P0** | pending |
+| T8.2 | 其余协议从站的 100K 量级压测与结论落表 | P1 | pending |
+| T8.3 | OPC UA 订阅通知速率的剩余差额归因 | P2 | pending |
+
+### T8.1 日志 sink（P0）
+
+**现象**：D102 的第二个缺陷（客户端 `Array length 1200 exceeds decoding limit 1000` → 关 transport）
+在两端**没有任何输出**：订阅静默停摆、服务端 CPU 照常、同一 session 的 read 照常，只有把
+`tracing_subscriber` 临时挂到探针上才看到那条 error。定位一个「通知恒为 0」花了整轮压测。
+
+**根因（代码事实）**：
+- `crates/simulator/src/runner.rs` 全程 `println!` / `eprintln!`，**没有安装任何 `tracing` subscriber**；
+  全仓 `rg tracing_subscriber|set_global_default|fmt::init` 在 `crates/**/src` 零命中。
+- `tracing-subscriber` 只作为 dev-dependency 传递进来（`cargo tree -p simulator -i tracing-subscriber`
+  → `rust-ethernet-ip`），运行期不装载，所以 async-opcua / 各驱动里 `warn!`/`error!` 的调用
+  全部落在「无 subscriber」上被丢弃。
+- 后果：`log: { level, format }`（`crates/sim-core/src/config.rs:197`）**只有校验没有消费者**——
+  `validate_log`（`crates/sim-core/src/validate.rs:629`）认真检查枚举、`manager.rs:1029` 还把
+  `log.level` 变化列为 reload 理由，但改它不会让任何一行日志变多或变少。这是 AGENTS.md §3
+  「非一次性代码有结构化日志」门禁下的**产品面缺陷**，不是测试债。
+
+**验收判据**
+1. `log.level: error` 时不出现 info 级行；改成 `debug` 能看到 async-opcua 的 debug 行——
+   即「配置真的管用」，用一条断言证明（可在 `tests/run_smoke.rs` 形态上加子进程用例，
+   或抽一个可注入的 `init_logging(&LogCfg)` 做单测）。
+2. `log.format: json` 输出可被 `json.loads` 逐行解析；`text` 保持人类可读。
+3. 库层错误不再静默：构造一次「服务端发出不被客户端接受的响应」，stderr 里能看到 error 行。
+4. 默认级别不得比现在更吵（默认 `info`），且不引入对 mock/测试环境的强制依赖；新增依赖按 D42 交代
+   （`tracing`/`tracing-subscriber` 需从 dev/传递依赖提升为直接依赖，要写明版本固定与 feature 面，
+   并确认 `--no-default-features --features rest` 单档仍可编译）。
+
+**不做**：日志文件轮转、按设备采样、日志 SSE（那是 T7.8 Phase 2 的另一件事）。
+
+### T8.2 其余协议从站的量级压测（P1）
+
+**现状**：100K 点容量结论只覆盖 **内核仿真 / OPC UA（read + subscription）/ IEC 104（GI + 自发）/
+Modbus TCP / Lua 因果模型** 五条线，见 `verification.md` D101、D102。**未压测**：S7、EtherNet/IP、
+MELSEC、FINS、DLMS、PMU、IEC 101、S7-200 PPI、DL/T 645——这九个面有功能 e2e（`gate-full` 813 项），
+但没有「1000 设备 × 100 点能不能跑、CPU/RSS 多少」的数字，D101 的证据三态已把这条列为未验证。
+
+**做法**：复用 D101/D102 的方法学（release、1000 设备 × 100 点、`/tmp/capbench` 形态的夹具与采样脚本，
+每 30s 记 CPU/RSS/threads/fds + 吞吐，跑够 10 分钟判定有无泄漏），逐面给出「就绪时间 / 稳态吞吐 /
+CPU / RSS / 是否泄漏」五元组；串口类（IEC101 / PPI / DLT645 RTU / Modbus RTU）按 pty 上限说明并标注不可外推到真机。
+结论并入 `verification.md` 新章节 + `coverage-matrix.md` 的容量列，**不允许**把「有 e2e」写成「已压测」。
+
+### T8.3 订阅速率差额归因（P2）
+
+D102 的 100K 订阅实测 93,937 notif/s，对 100,000/s 的理论上限（sine 每拍全变）差约 6%。
+差额未定位：可能是服务端消息队列（`max_queued_notifications=256`）偶发丢弃，也可能是客户端
+publish 请求补充速率与 `max_publish_requests_per_subscription` 的节流。用「同时统计服务端出队数
+与客户端入队数」的一次对照实验定性；若确认为队列丢弃，再决定 256 是否需要按点数自适应。
+中性结果即记录为已知边界，不为此改代码。
