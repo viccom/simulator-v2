@@ -2897,34 +2897,51 @@ debug 确实打开依赖 info/debug；默认 `run_smoke` 还捕获到
 就绪更快；扫描/热批低 4–5%，在此机器与单次测量下接近噪声，且**没有独立的前后对照**，
 因此判定为**持平（未回退）**，不宣称提升。
 
-**未完成（诚实记录）：IEC104 100K GI 未复现**
+**已验证：IEC104 100K GI 复跑（复用 `iec104_flow` 主站）**
 
-D107 的 IEC104 手写主站探针**没能产出可比重跑**：
-- 探针在 10K 与 100K 两种夹具下**都没有打印出 `GI104` 结果行**：10K 安静夹具
-  （`tick_ms/push_ms` 各 60s）的一次运行以 `timeout 200` 超时结束（`EXIT=124`），
-  输出停在 `test i104_gi_and_spontaneous_at_100k_points ...` 之后；
-  100K 原夹具（`push_ms: 1000`）下的失败形态是服务端主动断链，日志行
-  `[iec104] 127.0.0.1:<port>: TESTFR unanswered past t1, disconnecting master`
-  （这行是 tracing sink 生效后 D107 才拿得到的诊断，属**已验证**）。
-- 已定位的机制（代码事实，非实测外推）：`crates/simulator/src/iec104/server.rs` 的 t3
-  只被 TESTFR CON 清除，而探针的读循环在读到下一帧前不会处理心跳；GI 流式上送与自发
-  变化共用同一条 k=12 窗口，因此**慢消费者主站会让窗口与心跳互相拖住**。
-- 按 AGENTS.md §4「同一卡点连续 3 轮修复失败即停止改码」，我在第 4 轮停止修补探针。
-  **一次中途陈述需要更正**：我曾说「10K 规模 GI 已完整收到 10000 对象」，
-  那次输出被 `rg` 过滤器吞掉、实际从未打印——该说法作废，IEC104 复跑**没有任何实测数据**。
+按 T8.2 的硬约束执行：复用 `crates/simulator/tests/iec104_flow.rs` 的 `Master`
+（`next_nr()` / `ack()` / 有界 `next_frame(limit)`），新增默认 `#[ignore]` 的容量探针
+`capacity_gi_returns_all_100k_objects`；不再手写主站。夹具
+`/tmp/capbench/i104-100k-quiet-bind.yaml`：1000 设备 × 100 点 = 100,000 点，**每个变量**
+显式 `bindings: { iec104: {} }`（`Iec104Map::build` 只收变量级绑定；没有它映射为 0 点，
+GI 会以未知 CA 拒绝），`tick_ms: 1000`、`push_ms: 60000`（`tick_ms` 不能设 60s，否则
+`sim.stop()` 要等一个完整 tick）。
 
-**因此「IEC104 100K GI 69.96ms / 1.43M obj/s 在 D105 后不回退」这一条完全是「未验证」**，
-它只有 D101 的旧数据 + `gate-full` 的 `iec104_flow`/`iec104_e2e`/`iec104_third_party` 功能回归。
-补法见 implementation-plan 的 T8.2：复用仓内 `crates/simulator/tests/iec104_flow.rs` 里
-已被测试证明可用的主站（`next_nr()`/`ack()` + 有界 `next_frame(limit)` 轮询），
-**不要再手写主站**。所有临时探针文件已从工作树移除，`crates/simulator/Cargo.toml` 已还原。
+| 指标 | D101 基线 | D107 复跑 |
+|---|---|---|
+| GI 对象数 | 100,000 | **100,000（暖机 + 5 次测量，每次都精确相等）** |
+| I 帧数 | 3002 | **2086**（本夹具全部数值点默认 TI=13、48 对象/帧；D101 的 3002 帧是另一份打包/夹具口径） |
+| GI 耗时 | 69.96 ms | **best 27.987 ms / median 29.549 ms** |
+| GI 吞吐 | 1,429,336 obj/s | **best 3,573,096 / median 3,384,207 obj/s** |
+
+暖机第一次 GI 60.032 ms，包含 STARTDT 后的全量 COT=3 初始快照推送与 GI 竞争同一窗口；
+测量段每次先排空尾帧，只计纯 GI。**结论：IEC104 100K GI 在 D105/D106 后不回退，
+本夹具下高于 D101 记录；两份夹具的帧数不同（2086 vs 3002），故只报实测，不做“提升 x 倍”的结论。**
+
+**过程中定位的两个主站/夹具陷阱（已验证）**
+1. `Master::send_i` 原先把 `send.rsn` 固定为 0。第一条 GI 后服务端的 `ack_ssn` 被 S 帧
+   推到高位；第二条 GI 的 I 帧携带 N(R)=0，服务端按协议“I 帧 N(R) 面值接收”把水位倒回，
+   `in_flight()` 瞬间变成 4170，k=12 窗口永久占满 → 服务端 15s 后按 t1 断链。
+   修复：`send_i` 在 `stamp_and_finish` 前把 `send.rsn = next_nr()`（当前 N(R)）。
+   复现证据：修复前第二次 GI 0 帧 + `[iec104] k-window unacknowledged past t1 (15000 ms, k=12)`；
+   修复后 6 次 GI 全部 100,000 对象。
+2. 夹具必须有变量级 `bindings.iec104`；`i104-100k-quiet.yaml` 的 1000 条设备级
+   `bindings` 只提供 CA/IOA base，`Iec104Map::build` 只收变量级绑定，故该夹具
+   `iec104_points=0`，GI 被未知 CA 拒绝。修正后的 `...-bind.yaml` 为 100,000 点
+   （`simulator check` 输出 `iec104_points=100000`）。
 
 **门禁与状态**
 
-- `just gate`：**EXIT=0**（49 个测试目标合计 **309 passed / 0 failed**，
-  含 `device_index_consistency` 4、`ctx_reuse` 3、`logging_e2e` 3）。
+- `cargo test -j 2 -p simulator --test iec104_flow`：**10 passed / 0 failed / 1 ignored**
+  （ignored 即容量探针）。
+- 容量探针 release 命令：`SIM_IEC104_CAP_FIXTURE=/tmp/capbench/i104-100k-quiet-bind.yaml
+  cargo test -j 2 --release -p simulator --test iec104_flow -- --ignored --nocapture
+  capacity_gi_returns_all_100k_objects` → **1 passed**，输出见上表。
+- `just gate`：**EXIT=0**（49 个测试目标 = 46 个 Running + 3 个 Doc-tests，**309 passed / 0 failed / 1 ignored**，
+  含 `device_index_consistency` 4、`ctx_reuse` 3、`logging_e2e` 3、`iec104_flow` 10）。
 - 演示实例（PID 42374 / 42417）与外部实例（2246466）未动；本轮起的压测进程均已清理。
 
-**边界**：本轮没有做「Lua + 100K 点 + 多协议面同时在线」的复合场景；
+**边界**：本轮没有做 IEC104 100K 自发上送（COT=3）复测；D101 的 491,356 obj/s 仍是旧数据，
+归 T8.2 剩余项。也没有做「Lua + 100K 点 + 多协议面同时在线」的复合场景；
 OPC UA 订阅速率与 IEC104 自发上送量在 Lua 提速后是否上升（Lua 更快 → 每轮变化更多）
 仍未测，归 T8.2/T8.3。
