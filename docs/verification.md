@@ -2441,7 +2441,9 @@ IEC 104 每 push 周期逐点 `state.value()`、Modbus 每请求全量克隆 + �
 | `just gate` | **EXIT=0** |
 | `just gate-full` | **EXIT=0**（107 个测试目标合计 812 passed / 0 failed；含 full 特性 e2e 与 feature-matrix） |
 
-**证据三态**：已验证（上表实测数字；临时 scale 探针在 release 下运行后已删除，未入库；基准机 16 核 / 31 GB，单进程）。未验证：100K 点 + Lua 脚本 + 多个协议面同时在线；OPC UA 订阅（monitored items）压测未跑（只测了 read 批读）。不可达：无。
+**证据三态**：已验证（上表实测数字；临时 scale 探针在 release 下运行后已删除，未入库；基准机 16 核 / 31 GB，单进程）。已验证（追加，2026-12-17 晚）：**Lua 因果 1000 设备 × 100 变量 = 100K 点**，release、simulation tick 100ms、每设备 Lua `on_tick` 写 98 个 script 变量（因果链）+ 1 个 client RW + 1 个 sine source：60s 实测 tick 4.949/10（**494,885 点·更新/s**，单 sim 线程 99.6%），RSS 932.9MB 恒定，threads 18 / fds 10，0 脚本失败，无泄漏。同配置 tick 500ms 满速 1.999/2（199,916 点·更新/s，CPU 37.4%）——**Lua 因果的单线程容量边界 ≈49.5 万点·更新/s**，100K 点要跑满 10Hz 需要把它提到工程目标里的下一项（Lua VM 并行/分片）。注意：默认 `lua.hook_instr_limit=1,000,000` 会让 100 变量脚本每 tick 超限并停摆（D102 后的实测发现，见 implementation-plan T8.2 记录）；本次压测用 `hook_instr_limit: 10_000_000`。
+
+未验证：其余协议从站（S7/EIP/MELSEC/FINS/DLMS/PMU/IEC101/PPI/DLT645）的 100K 量级（见 implementation-plan §13 T8.2）；100K 点 + 多个协议面同时在线。不可达：无。
 
 
 ## D102 OPC UA 订阅上限与 100K monitored items 压测（2026-12-17）

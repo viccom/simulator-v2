@@ -1211,10 +1211,14 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 
 ### T8.2 其余协议从站的量级压测（P1）
 
-**现状**：100K 点容量结论只覆盖 **内核仿真 / OPC UA（read + subscription）/ IEC 104（GI + 自发）/
-Modbus TCP / Lua 因果模型** 五条线，见 `verification.md` D101、D102。**未压测**：S7、EtherNet/IP、
-MELSEC、FINS、DLMS、PMU、IEC 101、S7-200 PPI、DL/T 645——这九个面有功能 e2e（`gate-full` 813 项），
-但没有「1000 设备 × 100 点能不能跑、CPU/RSS 多少」的数字，D101 的证据三态已把这条列为未验证。
+**现状（2026-12-17 晚更新）**：Lua 因果 1000×100 已实测（见 `verification.md` D101 追加段）：
+100ms tick 下 4.949/10（494,885 点·更新/s），单 sim 线程 99.6%、RSS 932.9MB 恒定、0 脚本失败；
+500ms tick 满速 1.999/2。**结论：Lua 因果单线程容量边界 ≈49.5 万点·更新/s，100K 点跑满 10Hz 需要并行化（未立项）**；
+同时实测发现默认 `lua.hook_instr_limit=1,000,000` 撑不住 100 变量脚本（每 tick 超限 → 设备停摆，1000 条 failure 刷屏），
+压测用了 `10_000_000`——默认值是否要按「每变量配额」自适应，随 T8.2 一并裁决。
+
+其余未压测：S7、EtherNet/IP、MELSEC、FINS、DLMS、PMU、IEC 101、S7-200 PPI、DL/T 645——
+这九个面有功能 e2e（`gate-full` 813 项），但没有「1000 设备 × 100 点能不能跑、CPU/RSS 多少」的数字。
 
 **做法**：复用 D101/D102 的方法学（release、1000 设备 × 100 点、`/tmp/capbench` 形态的夹具与采样脚本，
 每 30s 记 CPU/RSS/threads/fds + 吞吐，跑够 10 分钟判定有无泄漏），逐面给出「就绪时间 / 稳态吞吐 /
