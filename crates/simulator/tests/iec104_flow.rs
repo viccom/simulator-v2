@@ -219,6 +219,11 @@ impl Master {
         frame.extend_from_slice(&1u16.to_le_bytes());
         frame.extend_from_slice(body);
         frame[1] = (frame.len() - 2) as u8;
+        // Piggyback the current N(R). `stamp_and_finish` stamps `send.rsn`, and
+        // the server takes an I-frame's N(R) at face value; leaving it at 0
+        // across a second interrogation would rewind the server's ack
+        // watermark and make the already-acknowledged GI look in flight.
+        self.send.rsn = self.next_nr();
         let frame = link::stamp_and_finish(&mut self.send, frame);
         self.stream.write_all(&frame).unwrap();
     }
@@ -343,6 +348,162 @@ async fn acknowledging_reopens_the_window_and_the_stream_completes() {
     assert!(
         i_frames >= 6,
         "expected at least 6 I-frames, got {i_frames}"
+    );
+}
+
+/// One station interrogation driven to ACTTERM. Returns the object count, the
+/// number of I-frames, the elapsed time, and whether ACT_CON / ACT_TERM were
+/// seen. Every I-frame is acknowledged immediately: with the default k = 12,
+/// batching acknowledgements would deadlock the window before ACTTERM.
+fn run_gi(master: &mut Master) -> (usize, usize, Duration, bool, bool) {
+    let started = Instant::now();
+    master.gi();
+    let mut frames = 0usize;
+    let mut objects = 0usize;
+    let mut actcon = false;
+    let mut term = false;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        match master.next_frame(Duration::from_secs(5)) {
+            Apdu::Frame(frame) => {
+                if let Ok(link::FrameType::U(kind)) = link::parse_apci(&frame) {
+                    if kind == link::UKind::TestFrAct {
+                        master
+                            .stream
+                            .write_all(&link::build_u(link::UKind::TestFrCon))
+                            .unwrap();
+                    }
+                    continue;
+                }
+                if !Master::is_i_frame(&frame) {
+                    continue;
+                }
+                master.ack();
+                frames += 1;
+                let peeled = asdu::peel(&frame)
+                    .unwrap_or_else(|error| panic!("I-frame {frames} must peel: {error}"));
+                // The request is TI 100, but the data frames are the projected
+                // monitor types (9/13, …) carrying COT=20. Count by cause, not TI.
+                match peeled.cot {
+                    asdu::COT_ACTCON => actcon = true,
+                    asdu::COT_INTERROGATED => {
+                        objects += usize::from(peeled.vsq & 0x7F);
+                    }
+                    asdu::COT_ACTTERM => {
+                        term = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Apdu::Closed => panic!("link closed mid-GI after {frames} frames / {objects} objects"),
+            Apdu::Quiet => {}
+        }
+    }
+    (objects, frames, started.elapsed(), actcon, term)
+}
+
+/// Keep reading until the link has been quiet for `quiet_for`, acknowledging
+/// every I-frame. A STARTDT can be followed by a full COT=3 snapshot push; its
+/// tail may land after ACTTERM, and leaving it unacknowledged would fill the
+/// next interrogation's k-window before its first data frame.
+fn drain_pending(master: &mut Master, quiet_for: Duration) {
+    let mut last_frame = Instant::now();
+    loop {
+        match master.next_frame(Duration::from_millis(100)) {
+            Apdu::Frame(frame) => {
+                last_frame = Instant::now();
+                if let Ok(link::FrameType::U(link::UKind::TestFrAct)) = link::parse_apci(&frame) {
+                    master
+                        .stream
+                        .write_all(&link::build_u(link::UKind::TestFrCon))
+                        .unwrap();
+                }
+                if Master::is_i_frame(&frame) {
+                    master.ack();
+                }
+            }
+            Apdu::Closed => return,
+            Apdu::Quiet => {
+                if last_frame.elapsed() >= quiet_for {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Capacity probe: a 1000-device × 100-point fixture must answer a station
+/// interrogation with every one of its 100,000 objects. Ignored by default
+/// because it needs the external 100K fixture and a release build to be
+/// meaningful. Run with:
+///
+/// ```text
+/// SIM_IEC104_CAP_FIXTURE=/tmp/capbench/i104-100k-quiet-bind.yaml \
+/// cargo test -j 2 --release -p simulator --test iec104_flow -- \
+///     --ignored --nocapture capacity_gi_returns_all_100k_objects
+/// ```
+///
+/// The fixture must give every variable a `bindings.iec104` entry (otherwise
+/// the projection is empty and the GI is rejected as an unknown CA) and keeps
+/// `push_ms` at 60 s, so the measurement sees only the interrogation stream.
+/// The first GI is a warm-up; the reported best/median are the next five.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs SIM_IEC104_CAP_FIXTURE pointing at a 100k-point plant.yaml"]
+async fn capacity_gi_returns_all_100k_objects() {
+    let path = std::env::var("SIM_IEC104_CAP_FIXTURE")
+        .expect("set SIM_IEC104_CAP_FIXTURE to the 100k-point plant.yaml");
+    let model = Arc::new(
+        Model::load(PathBuf::from(&path).as_path())
+            .unwrap_or_else(|error| panic!("fixture {path} must load: {error}")),
+    );
+    let mut sim = SimulationHandle::new(model.clone()).unwrap();
+    let mut server =
+        Iec104Server::bind(&model, "i104").expect("the capacity fixture must define driver `i104`");
+    let addr = server.bind_addr().to_string();
+    server.start(DriverCtx { state: sim.state() }).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut master = Master::connect(&addr);
+    let (warm_objects, _, warm_elapsed, warm_actcon, warm_term) = run_gi(&mut master);
+    assert!(warm_actcon, "warm-up GI must be accepted (ACT_CON)");
+    assert!(warm_term, "warm-up GI must terminate (ACT_TERM)");
+    assert_eq!(
+        warm_objects, 100_000,
+        "warm-up GI must return every object exactly once"
+    );
+    drain_pending(&mut master, Duration::from_millis(300));
+
+    let mut runs = Vec::new();
+    for _ in 0..5 {
+        runs.push(run_gi(&mut master));
+        drain_pending(&mut master, Duration::from_millis(300));
+    }
+    for (objects, frames, _, actcon, term) in &runs {
+        assert!(actcon, "GI must be accepted (ACT_CON)");
+        assert!(term, "GI must terminate (ACT_TERM)");
+        assert_eq!(
+            *objects, 100_000,
+            "GI must return every object exactly once (got {objects} in {frames} frames)"
+        );
+    }
+    runs.sort_by_key(|(_, _, elapsed, _, _)| *elapsed);
+    let (_, best_frames, best, _, _) = runs[0];
+    let (_, median_frames, median, _, _) = runs[2];
+
+    // Tear down the master before the server: a live peer would keep the
+    // driver's accept loop and writer waiting on the socket.
+    drop(master);
+    let _ = server.stop();
+    sim.stop();
+
+    eprintln!(
+        "IEC104 GI: objects=100000 warm={:.3} ms; best={:.3} ms / {best_frames} frames ({:.0} obj/s); median={:.3} ms / {median_frames} frames ({:.0} obj/s)",
+        warm_elapsed.as_secs_f64() * 1e3,
+        best.as_secs_f64() * 1e3,
+        100_000.0 / best.as_secs_f64(),
+        median.as_secs_f64() * 1e3,
+        100_000.0 / median.as_secs_f64()
     );
 }
 
