@@ -52,11 +52,6 @@ const PSEUDO_UNKNOWN_TYPE: u8 = 44;
 const PSEUDO_UNKNOWN_COT: u8 = 45;
 const PSEUDO_UNKNOWN_CA: u8 = 46;
 
-/// Poll period while the writer waits for window room (v1 uses the same
-/// 5 ms granularity): short enough to react promptly to an ack, long enough
-/// not to spin a core while a master is silent.
-const WINDOW_POLL_MS: u64 = 5;
-
 #[derive(Debug, Clone)]
 struct Config {
     max_connections: usize,
@@ -391,6 +386,7 @@ async fn serve_connection(
         seq: Mutex::new(link::SeqState::default()),
         started: AtomicBool::new(false),
         closed: watch::channel(false).0,
+        window_open: tokio::sync::Notify::new(),
     });
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<OutItem>();
     let writer_task = tokio::spawn(run_writer(
@@ -426,11 +422,17 @@ struct ConnShared {
     /// up on the window; with an atomic the socket would stay half-open until
     /// the peer noticed, which is exactly the wedge t1 exists to prevent.
     closed: watch::Sender<bool>,
+    /// Wakes a writer parked on a full k-window as soon as the peer
+    /// acknowledges something (or the link changes state). Without it the
+    /// writer polled every 5 ms, capping a session at k frames per poll
+    /// (~2400 frames/s) regardless of peer latency.
+    window_open: tokio::sync::Notify,
 }
 
 impl ConnShared {
     fn close(&self) {
         let _ = self.closed.send(true);
+        self.window_open.notify_one();
     }
 
     fn is_closed(&self) -> bool {
@@ -608,6 +610,7 @@ enum Window {
 /// worth a warning, and only the last one was true a moment ago.
 async fn wait_window(conn: &Arc<ConnShared>, k: u16, t1: Duration, monitor: bool) -> Window {
     let deadline = Instant::now() + t1;
+    let mut closed_rx = conn.closed.subscribe();
     loop {
         if conn.is_closed() || (monitor && !conn.started.load(Ordering::SeqCst)) {
             return Window::Closed;
@@ -615,10 +618,15 @@ async fn wait_window(conn: &Arc<ConnShared>, k: u16, t1: Duration, monitor: bool
         if conn.seq.lock().await.in_flight() < k {
             return Window::Open;
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Window::TimedOut;
         }
-        tokio::time::sleep(Duration::from_millis(WINDOW_POLL_MS)).await;
+        tokio::select! {
+            _ = conn.window_open.notified() => {}
+            _ = closed_rx.changed() => {}
+            _ = tokio::time::sleep(remaining) => {}
+        }
     }
 }
 
@@ -778,6 +786,7 @@ async fn process_apdu(
                 conn.close();
                 return false;
             }
+            conn.window_open.notify_one();
             true
         }
         Ok(link::FrameType::I { .. }) => {
@@ -807,6 +816,7 @@ async fn process_apdu(
                 conn.close();
                 return false;
             }
+            conn.window_open.notify_one();
             if outcome.ack_now {
                 let ack = conn.seq.lock().await.take_s_ack();
                 if tx.send(OutItem::Raw(ack.to_vec())).is_err() {
@@ -836,10 +846,12 @@ async fn apply_u_frame(conn: &Arc<ConnShared>, kind: link::UKind) -> Option<link
             // would mis-age the new epoch's window.
             *conn.seq.lock().await = link::SeqState::default();
             conn.started.store(true, Ordering::SeqCst);
+            conn.window_open.notify_one();
             Some(link::UKind::StartDtCon)
         }
         link::UKind::StopDtAct => {
             conn.started.store(false, Ordering::SeqCst);
+            conn.window_open.notify_one();
             Some(link::UKind::StopDtCon)
         }
         link::UKind::TestFrAct => Some(link::UKind::TestFrCon),
@@ -930,13 +942,16 @@ async fn dispatch_asdu(
             if verdict != asdu::GiVerdict::Accept {
                 return true;
             }
+            let snapshot = state.snapshot();
             let mut items: Vec<(&Iec104Point, Vec<u8>)> = map
                 .points
                 .iter()
                 .filter(|point| point.ca == peeled.ca)
                 .filter_map(|point| {
-                    let value = state.value(&point.device, &point.variable)?;
-                    Some((point, project_element(point.ti, point.data_type, &value)))
+                    let value = snapshot
+                        .device(&point.device)
+                        .and_then(|device| device.get(&point.variable))?;
+                    Some((point, project_element(point.ti, point.data_type, value)))
                 })
                 .collect();
             if !send_monitored_set(&mut items, asdu::COT_INTERROGATED, tx) {
@@ -1057,12 +1072,16 @@ fn plan_changes(
     last_sent: &mut BTreeMap<(u16, u32), Vec<u8>>,
     tx: &UnboundedSender<OutItem>,
 ) {
+    let snapshot = state.snapshot();
     let mut changed: Vec<(&Iec104Point, Vec<u8>)> = Vec::new();
     for point in &map.points {
-        let Some(value) = state.value(&point.device, &point.variable) else {
+        let Some(value) = snapshot
+            .device(&point.device)
+            .and_then(|device| device.get(&point.variable))
+        else {
             continue;
         };
-        let element = project_element(point.ti, point.data_type, &value);
+        let element = project_element(point.ti, point.data_type, value);
         if last_sent.get(&(point.ca, point.ioa)) == Some(&element) {
             continue;
         }

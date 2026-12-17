@@ -72,7 +72,7 @@ impl MelsecImage {
     }
 
     pub fn sync_once(&self) -> usize {
-        let snap = Arc::new(self.state.snapshot());
+        let snap = self.state.snapshot();
         let mut writes = 0usize;
         let mut first = false;
         {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::clock::ClockState;
@@ -16,6 +16,8 @@ pub struct DeviceRuntime {
     pub device: Device,
     pub values: Vec<DataValue>,
     pub sources: Vec<Option<SourceRuntime>>,
+    pub variable_ids: Arc<Vec<String>>,
+    pub variable_index: Arc<HashMap<String, usize>>,
     pub last_tick_s: Option<f64>,
     pub degraded: bool,
 }
@@ -69,12 +71,20 @@ impl Runtime {
                 };
                 sources.push(source);
             }
+            let variable_ids: Vec<String> = device.variables.iter().map(|v| v.id.clone()).collect();
+            let variable_index: HashMap<String, usize> = variable_ids
+                .iter()
+                .enumerate()
+                .map(|(index, id)| (id.clone(), index))
+                .collect();
             devices.insert(
                 device.id.clone(),
                 DeviceRuntime {
                     device: device.clone(),
                     values,
                     sources,
+                    variable_ids: Arc::new(variable_ids),
+                    variable_index: Arc::new(variable_index),
                     last_tick_s: None,
                     degraded: false,
                 },
@@ -240,12 +250,8 @@ impl Runtime {
                     device.device.id.clone(),
                     DeviceSnapshot {
                         device_id: device.device.id.clone(),
-                        variable_ids: device
-                            .device
-                            .variables
-                            .iter()
-                            .map(|v| v.id.clone())
-                            .collect(),
+                        variable_ids: device.variable_ids.clone(),
+                        index: device.variable_index.clone(),
                         values: device.values.clone(),
                     },
                 )
@@ -261,12 +267,8 @@ impl Runtime {
     pub fn snapshot_device(&self, device_id: &str) -> Option<DeviceSnapshot> {
         self.devices.get(device_id).map(|device| DeviceSnapshot {
             device_id: device.device.id.clone(),
-            variable_ids: device
-                .device
-                .variables
-                .iter()
-                .map(|v| v.id.clone())
-                .collect(),
+            variable_ids: device.variable_ids.clone(),
+            index: device.variable_index.clone(),
             values: device.values.clone(),
         })
     }

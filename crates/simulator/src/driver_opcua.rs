@@ -506,7 +506,11 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
             &ObjectId::ObjectsFolder.into(),
         );
 
-        let mut nodes = Vec::new();
+        // One shared snapshot feeds every initial node value. Calling
+        // `state.value()` per variable used to clone the whole plant N times
+        // and made address-space build O(N^2).
+        let snapshot = self.state.snapshot();
+        let mut nodes: Vec<(NodeId, String, usize)> = Vec::new();
         for device_id in &self.selected {
             let Some(device) = self.model.devices.get(device_id) else {
                 continue;
@@ -521,11 +525,12 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
             .insert(address_space);
 
             let mut variables = Vec::new();
-            for variable in &device.variables {
+            for (var_index, variable) in device.variables.iter().enumerate() {
                 let node_id = NodeId::new(ns, format!("Devices/{device_id}/{}", variable.id));
-                let current = self
-                    .state
-                    .value(device_id, &variable.id)
+                let current = snapshot
+                    .device(device_id)
+                    .and_then(|device| device.get(&variable.id))
+                    .cloned()
                     .unwrap_or_else(|| {
                         DataValue::good(variable.default.clone().unwrap_or(Value::Null), 0)
                     });
@@ -543,7 +548,7 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
                     builder = builder.writable();
                 }
                 variables.push(builder.build());
-                nodes.push((node_id, device_id.clone(), variable.clone()));
+                nodes.push((node_id, device_id.clone(), var_index));
             }
             address_space.add_variables(variables, &device_node);
         }
@@ -551,8 +556,14 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
         let implementation =
             SimpleNodeManagerBuilder::new(ns_meta, "simulator-v2").build(context, address_space);
 
-        for (node_id, device_id, variable) in nodes {
-            add_properties(address_space, ns, &node_id, &device_id, &variable);
+        for (node_id, device_id, var_index) in nodes {
+            let Some(device) = self.model.devices.get(&device_id) else {
+                continue;
+            };
+            let Some(variable) = device.variables.get(var_index) else {
+                continue;
+            };
+            add_properties(address_space, ns, &node_id, &device_id, variable);
             let state = self.state.clone();
             let data_type = variable.data_type;
             let read_device = device_id.clone();
@@ -565,7 +576,7 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
             });
             let state = self.state.clone();
             let write_device = device_id;
-            let write_variable = variable.id;
+            let write_variable = variable.id.clone();
             let data_type = variable.data_type;
             implementation.add_write_callback(node_id, move |value, _range| {
                 let Some(variant) = value.value else {

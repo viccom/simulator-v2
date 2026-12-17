@@ -116,10 +116,16 @@ pub struct ModbusPoint {
     pub offset: f64,
 }
 
+/// Every Modbus data type is at most one 32-bit word (two registers).
+const MAX_POINT_WIDTH: u32 = 2;
+
 #[derive(Debug, Clone, Default)]
 pub struct ModbusMap {
     pub points: Vec<ModbusPoint>,
     index: HashMap<(u8, PointKind, u16), usize>,
+    /// Per-(unit, kind) point indices sorted by address, so a register read
+    /// only visits the points inside its window instead of every point.
+    by_unit_kind: HashMap<(u8, PointKind), Vec<usize>>,
 }
 
 enum Pending {
@@ -306,6 +312,17 @@ impl ModbusMap {
             }
             map.points.push(point);
         }
+        let mut by_unit_kind: HashMap<(u8, PointKind), Vec<usize>> = HashMap::new();
+        for (index, point) in map.points.iter().enumerate() {
+            by_unit_kind
+                .entry((point.unit_id, point.kind))
+                .or_default()
+                .push(index);
+        }
+        for indices in by_unit_kind.values_mut() {
+            indices.sort_by_key(|&index| map.points[index].address);
+        }
+        map.by_unit_kind = by_unit_kind;
         Ok(map)
     }
 
@@ -313,6 +330,29 @@ impl ModbusMap {
         self.index
             .get(&(unit_id, kind, address))
             .and_then(|index| self.points.get(*index))
+    }
+
+    /// Points of `(unit_id, kind)` whose register window intersects
+    /// `[start, end)`. Callers walk only these instead of scanning the map.
+    pub fn overlapping(
+        &self,
+        unit_id: u8,
+        kind: PointKind,
+        start: u32,
+        end: u32,
+    ) -> impl Iterator<Item = &ModbusPoint> {
+        let indices = self
+            .by_unit_kind
+            .get(&(unit_id, kind))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let points = &self.points;
+        let first = indices
+            .partition_point(|&index| u32::from(points[index].address) + MAX_POINT_WIDTH <= start);
+        indices[first..]
+            .iter()
+            .map(move |&index| &points[index])
+            .take_while(move |point| u32::from(point.address) < end)
     }
 
     pub fn for_device<'a>(&'a self, device: &'a str) -> impl Iterator<Item = &'a ModbusPoint> + 'a {

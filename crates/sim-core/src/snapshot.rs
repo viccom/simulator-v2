@@ -1,20 +1,24 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use crate::data::DataValue;
 
 #[derive(Debug, Clone)]
 pub struct DeviceSnapshot {
     pub device_id: String,
-    pub variable_ids: Vec<String>,
+    /// Variable ids in `values` order, shared across snapshots of one model
+    /// version so a tick does not reallocate the table.
+    pub variable_ids: Arc<Vec<String>>,
+    /// `variable id -> values index`, built once per model version.
+    pub(crate) index: Arc<HashMap<String, usize>>,
     pub values: Vec<DataValue>,
 }
 
 impl DeviceSnapshot {
     pub fn get(&self, variable: &str) -> Option<&DataValue> {
-        self.variable_ids
-            .iter()
-            .position(|id| id == variable)
-            .and_then(|index| self.values.get(index))
+        self.index
+            .get(variable)
+            .and_then(|index| self.values.get(*index))
     }
 }
 

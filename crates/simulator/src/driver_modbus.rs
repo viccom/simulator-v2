@@ -456,11 +456,7 @@ fn read_registers(
     };
     let snapshot = state.snapshot();
     let mut registers: Vec<Option<u16>> = vec![None; usize::from(quantity)];
-    for point in map
-        .points
-        .iter()
-        .filter(|point| point.unit_id == unit_id && point.kind == kind)
-    {
+    for point in map.overlapping(unit_id, kind, start, end) {
         let point_start = u32::from(point.address);
         let point_end = point_start + u32::from(point_width(point));
         let overlap_start = point_start.max(start);

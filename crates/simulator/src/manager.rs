@@ -225,7 +225,7 @@ impl DriverManager {
         self.simulation.state()
     }
 
-    pub fn snapshot(&self) -> Snapshot {
+    pub fn snapshot(&self) -> Arc<Snapshot> {
         self.simulation.state().snapshot()
     }
 

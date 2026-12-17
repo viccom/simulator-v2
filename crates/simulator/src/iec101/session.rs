@@ -245,18 +245,22 @@ impl Session {
             self.last_sent.clear();
         }
         let mut queued = 0;
+        let snapshot = state.snapshot();
         for point in &map.points {
-            let Some(value) = state.value(&point.device, &point.variable) else {
+            let Some(value) = snapshot
+                .device(&point.device)
+                .and_then(|device| device.get(&point.variable))
+            else {
                 continue;
             };
-            let current = (value_as_f64(&value), qds(&value));
+            let current = (value_as_f64(value), qds(value));
             let key = (point.ca, point.ioa);
             if self.last_sent.get(&key) == Some(&current) {
                 continue;
             }
             self.last_sent.insert(key, current);
             self.push_capped(
-                monitored_asdu(point, &value, asdu104::COT_SPONTANEOUS),
+                monitored_asdu(point, value, asdu104::COT_SPONTANEOUS),
                 QueueKind::Event,
             );
             queued += 1;
@@ -446,14 +450,18 @@ impl Session {
                     // A GI addresses one common address, so only that CA's
                     // points stream back under it.
                     let requested = peeled.ca as u8;
+                    let snapshot = state.snapshot();
                     for point in gi_order(map).iter().filter(|point| point.ca == requested) {
-                        let Some(value) = state.value(&point.device, &point.variable) else {
+                        let Some(value) = snapshot
+                            .device(&point.device)
+                            .and_then(|device| device.get(&point.variable))
+                        else {
                             continue;
                         };
                         self.last_sent
-                            .insert((point.ca, point.ioa), (value_as_f64(&value), qds(&value)));
+                            .insert((point.ca, point.ioa), (value_as_f64(value), qds(value)));
                         self.push_capped(
-                            monitored_asdu(point, &value, asdu104::COT_INTERROGATED),
+                            monitored_asdu(point, value, asdu104::COT_INTERROGATED),
                             QueueKind::Event,
                         );
                     }

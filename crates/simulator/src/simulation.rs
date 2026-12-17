@@ -48,7 +48,9 @@ pub struct LoadedScript {
 
 pub struct SimulationState {
     pub model: Arc<Model>,
-    snapshot: Arc<RwLock<Snapshot>>,
+    /// Published snapshots are shared: a read grabs the `Arc` (O(1)) and never
+    /// copies the plant. The tick loop swaps in a fresh `Arc` per tick.
+    snapshot: Arc<RwLock<Arc<Snapshot>>>,
     request_tx: Sender<SimulationRequest>,
     /// D37/D63: quality reporting for the protocol faces that have no quality
     /// field on the wire. Shared by every reader so one fault warns once.
@@ -66,7 +68,7 @@ pub struct SimulationState {
 }
 
 impl SimulationState {
-    pub fn snapshot(&self) -> Snapshot {
+    pub fn snapshot(&self) -> Arc<Snapshot> {
         self.snapshot
             .read()
             .unwrap_or_else(|error| error.into_inner())
@@ -243,7 +245,7 @@ impl SimulationState {
         *self
             .snapshot
             .write()
-            .unwrap_or_else(|error| error.into_inner()) = snapshot;
+            .unwrap_or_else(|error| error.into_inner()) = Arc::new(snapshot);
     }
 }
 
@@ -271,12 +273,14 @@ impl SimulationHandle {
     /// M4 config reloads.
     pub fn new_with_snapshot(
         model: Arc<Model>,
-        previous: Option<Snapshot>,
+        previous: Option<Arc<Snapshot>>,
     ) -> anyhow::Result<Self> {
-        let initial = previous.clone().unwrap_or_else(|| Snapshot {
-            sim_time_s: 0.0,
-            epoch_ms: model.simulation.epoch_ms.unwrap_or(0),
-            devices: Default::default(),
+        let initial = previous.clone().unwrap_or_else(|| {
+            Arc::new(Snapshot {
+                sim_time_s: 0.0,
+                epoch_ms: model.simulation.epoch_ms.unwrap_or(0),
+                devices: Default::default(),
+            })
         });
         let (request_tx, request_rx) = mpsc::channel();
         let (start_tx, start_rx) = mpsc::channel();
@@ -429,10 +433,10 @@ impl Engine {
 fn simulation_loop(
     state: Arc<SimulationState>,
     request_rx: Receiver<SimulationRequest>,
-    previous: Option<Snapshot>,
+    previous: Option<Arc<Snapshot>>,
     start_tx: Sender<Result<(), String>>,
 ) {
-    let mut engine = match Engine::new(state.model.clone(), previous.as_ref()) {
+    let mut engine = match Engine::new(state.model.clone(), previous.as_deref()) {
         Ok(engine) => engine,
         Err(error) => {
             let _ = start_tx.send(Err(error));

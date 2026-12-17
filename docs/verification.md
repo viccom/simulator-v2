@@ -2390,3 +2390,56 @@ ready: True
 
 **证据三态**：已验证（上表全部命令与真实输出，含 151 设备规模实例、空态反证、三条守卫的反向验证）。未验证：驱动数很多时整宽表变长后两栏被推入首屏以下（属正常页面滚动，本轮只看对齐与空白）。不可达：无。
 
+---
+
+## D101 快照共享与协议面读路径修复（2026-12-17）
+
+**触发**：容量评估显示 100K 点（1000 设备 × 100 点）下 OPC UA 地址空间构建 O(N²)（10K=10.2s、20K=34.5s、40K=129.8s、100K>183s）、
+IEC 104 每 push 周期逐点 `state.value()`、Modbus 每请求全量克隆 + 全表扫描。根因是 `SimulationState::value()` 调 `snapshot()` 深拷贝整张 `Snapshot`。
+
+**实现**
+1. `sim-core/src/snapshot.rs`：`DeviceSnapshot.variable_ids` 改 `Arc<Vec<String>>`，加 `pub(crate) index: Arc<HashMap<String, usize>>`，`get()` 改为 HashMap 查表（O(1)）。
+2. `sim-core/src/runtime.rs`：`DeviceRuntime` 在 `Runtime::new()` 按模型版本缓存 `variable_ids` + 索引两个 Arc；`snapshot()`/`snapshot_device()` 只克隆 Arc（不再每 tick 重建 100K 变量名 String）。
+3. `simulator/src/simulation.rs`：`SimulationState.snapshot` 改 `RwLock<Arc<Snapshot>>`；`snapshot()` 返回 `Arc<Snapshot>`（O(1)），`publish()` 包 `Arc::new`；`new_with_snapshot` 接收 `Option<Arc<Snapshot>>`；`manager.rs`、`rest.rs` 随之适配。
+4. `driver_opcua.rs`：`SimNodeManager::build` 开头取一次快照供所有初始值；`nodes` 存 `var_index` 不再 clone `VariableDef`。
+5. `iec104/server.rs`：GI 与 `plan_changes` 循环外取一次快照；`ConnShared.window_open`（`Notify`）——S 帧/I 帧 ack、STARTDT/STOPDT、close 唤醒 writer，`wait_window` 用 `select!(notify, closed, deadline)` 取代 5ms 轮询，保留 t1 超时语义。
+6. `iec101/session.rs`：变化推送与 GI 循环外取一次快照。
+7. `driver_modbus.rs` + `sim-core/src/modbus_map.rs`：新增 `ModbusMap::overlapping(unit, kind, start, end)`（按 `(unit, kind)` 地址排序 + 二分），`read_registers` 不再 `points.iter().filter(...)` 全表扫。
+8. `eip/fins/melsec/image.rs`：`Arc::new(self.state.snapshot())` → `self.state.snapshot()`（修复 `Arc::ptr_eq` 恒 false 导致每轮重建）。
+
+**TDD 红→绿**
+- 先写 `crates/sim-core/tests/snapshot_share.rs`（共享变量表 + get 首/中/末/未知）→ 编译失败 `expected &Arc<_,_>, found &Vec<String>`；实现后 2 passed。
+- 先写 `crates/sim-core/tests/modbus_range.rs` → `no method named overlapping`；实现后 1 passed。
+- `crates/simulator/tests/snapshot_shared.rs`（两次 `snapshot()` `Arc::ptr_eq`；tick 后换新分配；`value()` 可读）→ 2 passed。
+
+**基准（release，实测）**
+
+| 项 | 修复前 | 修复后 |
+|---|---|---|
+| 内核 100K @ 1000ms | ratio 1.00, 2.5% CPU | ratio 1.00, 2.0% |
+| 内核 100K @ 100ms | ratio 1.00, 17.9% | ratio 1.00, 9.1% |
+| 内核 100K @ 20ms | ratio 1.00, 87.8% | ratio 1.00, 37.6% |
+| 内核 100K @ 10ms | ratio 0.545, 99.8% | **ratio 0.999, 70.6%** |
+| 单点读 100K（HTTP 含开销） | 9.51 ms | **0.38 ms**（10K: 1.01→0.27ms） |
+| OPC UA 就绪 10K / 40K / 100K | 10.2s / 129.8s / >183s | **0.3s / 0.83s / 1.38s** |
+| OPC UA 100K 全扫（1000/批） | —（起不来） | **100,000 节点 / 240ms = 415,858 reads/s** |
+| OPC UA 热批（1000 节点 ×50） | — | **545,903 reads/s**（1.83ms/批） |
+| IEC104 GI 100K（3002 I 帧） | O(N²)≈950s（推算） | **69.96ms → 1,429,336 obj/s** |
+| IEC104 自发变化（100K，push=200ms） | — | **491,356 obj/s**（100 万对象 / 2.04s，跟上 500K/s 供给） |
+| Modbus 100K 单请求 125 寄存器 | 8.4 ms / 114 req/s | **0.041 ms / 23,675 req/s** |
+| Modbus 10K 单请求 | 0.818 ms | 0.042 ms |
+
+**验证命令**
+| 命令 | 结果 |
+|---|---|
+| `cargo test -j 2 -p sim-core` | 全部 passed（含 snapshot_share 2、modbus_range 1） |
+| `cargo test -j 2 -p simulator --lib` | 64 passed |
+| `cargo test -j 2 -p simulator --test modbus_e2e --test iec104_e2e` | 3 + 8 passed |
+| `cargo test -j 2 -p simulator --test opcua_e2e` | 3 passed |
+| `cargo test -j 2 -p simulator --test iec104_flow` | 10 passed |
+| `cargo test -j 2 -p simulator --features full --test eip_io --test eip_rebuild --test eip_types` | 2/1/1 passed |
+| `just gate` | **EXIT=0** |
+| `just gate-full` | **EXIT=0**（107 个测试目标合计 812 passed / 0 failed；含 full 特性 e2e 与 feature-matrix） |
+
+**证据三态**：已验证（上表实测数字；临时 scale 探针在 release 下运行后已删除，未入库；基准机 16 核 / 31 GB，单进程）。未验证：100K 点 + Lua 脚本 + 多个协议面同时在线；OPC UA 订阅（monitored items）压测未跑（只测了 read 批读）。不可达：无。
+
