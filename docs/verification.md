@@ -2833,3 +2833,98 @@ debug 确实打开依赖 info/debug；默认 `run_smoke` 还捕获到
 `log.level`/`log.format` 改动仍是 restart-required；stdout 启动行不受 JSON 格式影响。
 现有各协议模块的 `[component] ...` `eprintln!` 诊断行不在 tracing sink 内，仍按原格式输出；
 本轮没有做全量迁移，以免改变默认输出量并破坏既有运维/测试契约（后续如需统一，应单独立项）。
+
+## D107 Lua 改动对协议面的影响评估 + 守卫与三条协议复跑（2026-12-17）
+
+**触发**：用户问 D105 的 Lua VM 改动是否影响协议从站的性能与稳定性。先按代码事实评估，
+再补守卫测试并复跑 D101 的三条面（Modbus / OPC UA / IEC104）。
+
+**代码事实：协议面未被触碰**
+
+`git show --stat dc27b81` 只含 `sim-core/src/{runtime,snapshot,write}.rs` 与
+`sim-lua/src/{ctx,device,runtime}.rs`（加测试/文档）；`driver_*`、`s7`、`eip`、`iec104`、
+`iec101`、`melsec`、`fins`、`dlms`、`pmu`、`s7ppi`、`dlt645`、`rest` **零改动**。
+所有从站经 `SimulationState::snapshot()`（读已发布 `Arc<Snapshot>`）或 `state.value()` 取值；
+被改成 O(1) 索引的 `Runtime::value()` / `Runtime::type_of()` **没有任何协议面调用点**
+（全仓调用点仅 `crates/sim-core/tests/*`）。每轮全厂 `engine.snapshot()` 发布路径不在 diff 内。
+
+**已验证：新增两条守卫（含变异测试）**
+
+1. `crates/sim-core/tests/device_index_consistency.rs`（**4 项**）——D105 让 `apply_script_writes`
+   信任 `ScriptWrite::index`（release 只有 `debug_assert`），其正确性前提是
+   `Device::variables` / `DeviceRuntime::values` / `variable_ids` / `variable_index` **四者同序**。
+   点表刻意用非字典序 `zeta/alpha/beta/gamma/omega`（字典序夹具会让 `sort()` 变异成为无操作），
+   并覆盖设备级 override 与不同 `tick_ms`：
+   - `every_device_keeps_ids_values_and_defs_in_the_same_order`
+   - `a_device_override_does_not_reorder_the_index`
+   - `the_published_snapshot_shares_ids_and_resolves_names_to_the_same_slot`（名称查找与下标
+     查找必须落在同一槽位，用 `std::ptr::eq` 在**同一快照内**断言）
+   - `runtime_lookups_and_the_script_write_path_agree_on_every_slot`
+   - **变异 1**（`variable_ids.sort()`）→ 3/4 变红；**变异 2**（`variable_index` 用排序后的 id 构建）
+     → 4/4 变红，报 `variable_index must resolve zeta to 0`。
+2. `crates/sim-lua/tests/ctx_reuse.rs` 追加 `a_stashed_ctx_handle_addresses_the_current_tick`
+   （该文件 **3 项**）——锁住 D105 唯一引入的可观察语义差：`CtxData` 从「每回调新建」变成
+   「每设备一份、每拍原地刷新」后，把 `ctx` 句柄**跨回调存起来再用**的行为不同。
+   实测确定并固定为：跨拍句柄读到的是**当前拍的冻结快照**（`stale_read == 1`，
+   即上一拍已提交的值；同一拍内的 `ctx:set` 仍要等回调返回才生效），且写入进入当前批次
+   （`via_stash == 7`）。旧实现会把句柄钉在它被捕获的那一拍（读到 `0`、写入丢失）。
+   这不是推荐的脚本写法，但既然是复用引入的边界，就把它钉住而不是留给偶然。
+   - **变异 2A**（`prepare_ctx_data` 不再刷新 snapshot）→ 该项变红；
+   - **变异 2B**（`call_table` 不复制 `set` 槽）→ 3/3 变红。
+
+**已验证：Modbus 100K 复跑（D105+D106 后的 release 二进制）**
+
+夹具 `/tmp/capbench/mb-100k.yaml`（1000 设备 / 5 面 / 100,000 点），探针 `/tmp/capbench/mbmaster.py`（同 D101 方法）：
+
+| 指标 | D101 基线 | D107 复跑 |
+|---|---|---|
+| 单请求 125 寄存器 中位延迟 | 0.041 ms | **0.042 ms**（p95 0.064 ms） |
+| 逐面吞吐（4×2000 请求） | 23,675 req/s | **22,061 / 26,276 / 23,059 / 23,293 req/s**（均值 ≈23,672） |
+
+**结论：与基线一致，无回退。**
+
+**已验证：OPC UA 100K 复跑**
+
+夹具 `/tmp/capbench/ua-100k.yaml`（1000 设备 / 100,000 点，`tick_ms: 1000`），
+探针 `uaprobe_tmp`（临时，跑完已删）：
+
+| 指标 | D101 基线 | D107 复跑 |
+|---|---|---|
+| 100K 地址空间就绪 | 1.38 s | **1.05 s**（RSS 585 MB / 线程 20） |
+| 全表扫描（1000/批） | 415,858 reads/s | **399,948 reads/s** |
+| 热批（1000 节点 ×50） | 545,903 reads/s（1.83 ms/批） | **521,859 reads/s**（1.92 ms/批） |
+
+就绪更快；扫描/热批低 4–5%，在此机器与单次测量下接近噪声，且**没有独立的前后对照**，
+因此判定为**持平（未回退）**，不宣称提升。
+
+**未完成（诚实记录）：IEC104 100K GI 未复现**
+
+D107 的 IEC104 手写主站探针**没能产出可比重跑**：
+- 探针在 10K 与 100K 两种夹具下**都没有打印出 `GI104` 结果行**：10K 安静夹具
+  （`tick_ms/push_ms` 各 60s）的一次运行以 `timeout 200` 超时结束（`EXIT=124`），
+  输出停在 `test i104_gi_and_spontaneous_at_100k_points ...` 之后；
+  100K 原夹具（`push_ms: 1000`）下的失败形态是服务端主动断链，日志行
+  `[iec104] 127.0.0.1:<port>: TESTFR unanswered past t1, disconnecting master`
+  （这行是 tracing sink 生效后 D107 才拿得到的诊断，属**已验证**）。
+- 已定位的机制（代码事实，非实测外推）：`crates/simulator/src/iec104/server.rs` 的 t3
+  只被 TESTFR CON 清除，而探针的读循环在读到下一帧前不会处理心跳；GI 流式上送与自发
+  变化共用同一条 k=12 窗口，因此**慢消费者主站会让窗口与心跳互相拖住**。
+- 按 AGENTS.md §4「同一卡点连续 3 轮修复失败即停止改码」，我在第 4 轮停止修补探针。
+  **一次中途陈述需要更正**：我曾说「10K 规模 GI 已完整收到 10000 对象」，
+  那次输出被 `rg` 过滤器吞掉、实际从未打印——该说法作废，IEC104 复跑**没有任何实测数据**。
+
+**因此「IEC104 100K GI 69.96ms / 1.43M obj/s 在 D105 后不回退」这一条完全是「未验证」**，
+它只有 D101 的旧数据 + `gate-full` 的 `iec104_flow`/`iec104_e2e`/`iec104_third_party` 功能回归。
+补法见 implementation-plan 的 T8.2：复用仓内 `crates/simulator/tests/iec104_flow.rs` 里
+已被测试证明可用的主站（`next_nr()`/`ack()` + 有界 `next_frame(limit)` 轮询），
+**不要再手写主站**。所有临时探针文件已从工作树移除，`crates/simulator/Cargo.toml` 已还原。
+
+**门禁与状态**
+
+- `just gate`：**EXIT=0**（49 个测试目标合计 **309 passed / 0 failed**，
+  含 `device_index_consistency` 4、`ctx_reuse` 3、`logging_e2e` 3）。
+- 演示实例（PID 42374 / 42417）与外部实例（2246466）未动；本轮起的压测进程均已清理。
+
+**边界**：本轮没有做「Lua + 100K 点 + 多协议面同时在线」的复合场景；
+OPC UA 订阅速率与 IEC104 自发上送量在 Lua 提速后是否上升（Lua 更快 → 每轮变化更多）
+仍未测，归 T8.2/T8.3。

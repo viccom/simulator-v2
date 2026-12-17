@@ -1180,6 +1180,7 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 | T8.2 | 其余协议从站的 100K 量级压测与结论落表 | P1 | pending |
 | T8.3 | OPC UA 订阅通知速率的剩余差额归因 | P2 | pending |
 | T8.4 | 压低 Lua 每设备每轮 ≈68 µs 的调用固定开销（**D104 剖析 + D105 实施完成**） | **P1** | done |
+| T8.5 | Lua 因果的**设备分片多 worker**（未来扩展；默认仍单线程，未排期） | P3 | pending |
 
 ### T8.1 日志 sink（P0，D106 已完成）
 
@@ -1239,6 +1240,17 @@ RSS 284→293 MB 平台、0 脚本失败（优化前 D103 为 20.1% CPU / 863 MB
 
 **仍未压测**：S7、EtherNet/IP、MELSEC、FINS、DLMS、PMU、IEC 101、S7-200 PPI、DL/T 645——
 这九个面有功能 e2e（`gate-full` 813 项），但没有「1000 设备 × 100 点、1 轮/秒」下的 CPU/RSS/吞吐数字。
+
+**追加（D107）：IEC104 的 100K 数字需要在当前二进制上重测。**
+D101 记录的「GI 69.96ms → 1.43M obj/s」「自发 491,356 obj/s」是 D105 之前测的，
+D107 尝试复跑**没有取得数据**（手写主站在 k=12 窗口与 t3 TESTFR 的交互下拖住，
+10K 与 100K 两种夹具都没有打印结果行）。所以这三条线现在的状态是：
+Modbus 与 OPC UA **已在 D105+D106 后复跑并持平**，IEC104 **未验证**。
+
+**做法硬约束**：复用仓内 `crates/simulator/tests/iec104_flow.rs` 里已被测试证明可用的主站
+（`next_nr()` / `ack()` / 有界 `next_frame(limit)` 轮询），**不要再手写一个主站**——
+D107 的教训是手写主站的 ack 与心跳处理会让探针自己变成瓶颈，测出来的是探针而非产品。
+GI 测完必须**先关闭主站 socket 再 `stop()`**，否则服务端会卡在排空这条连接上。
 
 **做法**：复用 D101/D102 的方法学（release、1000 设备 × 100 点、`/tmp/capbench` 形态的夹具与采样脚本，
 每 30s 记 CPU/RSS/threads/fds + 吞吐，跑够 10 分钟判定有无泄漏），逐面给出「就绪时间 / 稳态吞吐 /
@@ -1332,3 +1344,70 @@ publish 请求补充速率与 `max_publish_requests_per_subscription` 的节流�
    并把结论写进 `docs/config-reference.md`。
 
 **边界**：不改「每设备一份 Lua」的产品模型；不引入跨设备共享 VM（D20/D52）。
+
+### T8.5 Lua 因果多 worker 分片（P3，未来扩展；2026-12-17 依容量评审立项，**未排期**）
+
+**定位**：D105 之后单线程已经够用——1000 设备 × 100 点的目标档（1 轮/秒 = 10 万点·变化/秒）
+只用约 **10.4% 单核**，10 倍压力档（10 轮/秒 ≈ 99 万点·变化/秒）约 **73% 单核**（预生成变量名档）。
+本条不是待修缺陷，而是把「将来把每设备 VM 并行化」的**设计与红线**先写死，
+避免下一次直接把 `run_due` 换成线程池而破坏确定性、写语义与设备隔离。
+
+**为什么不能直接并行（代码事实）**
+
+- `crates/sim-lua/src/runtime.rs` 的 `LuaRuntime` 由**单个仿真线程独占**：一台设备的 tick 是
+  `update_sources_for_device` → `prepare_ctx_data` → `call_on_tick` → `take_writes` →
+  `apply_script_writes` 五步，全部共享同一份 `&mut core`。
+- `mlua::Lua` 是 `!Send + !Sync`，VM 不能跨线程搬运 ⇒ 并行的**唯一合法形态是设备分片**
+  （每个 worker 线程持有自己那批 `LuaDevice`），不是「一个 VM 多线程跑」，更不是跨设备共享 VM。
+- `crates/simulator/src/simulation.rs` 每轮 `state.publish(engine.snapshot())`，快照是**全厂一份**
+  `Arc<Snapshot>`，所有协议面读同一个 Arc。分片后必须仍是「一轮一次发布、读到完整一轮」，
+  不能让协议面读到半轮状态。
+- 外部写走 `SimulationRequest::Write` → 仿真线程 `write_with_ack` → `apply_external_write`
+  → `publish` → ack，语义是「ack 返回时值已可见」。分片后这条链**不能退化成异步最终一致**。
+
+**设计思路（三步，每步都能单独回退）**
+
+1. **T8.5a 结构预备（不引入线程）**：把 `LuaRuntime` 的设备集合切成 N 个 shard
+   （`N = 1` 时行为与现在**逐字一致**）；`Snapshot.devices` 的值改为 `Arc<DeviceSnapshot>`，
+   publish 变成浅合并——只替换本轮有变化的设备项。目标：把每轮合并成本从
+   「与全厂点数成正比」降到「与**变化设备数**成正比」。这一步必须先单独实测；
+   回归若超过测量噪声，**不进入 5b**。
+2. **T8.5b worker 池 + tick 屏障**：新增 `simulation.workers`（默认 `1`；`> 1` 才建线程，
+   改动列入 `restart_reasons`）。分片按**设备 ID 稳定分配**（同一模型版本下映射唯一、可复现）；
+   全局时钟仍由 coordinator 推进，`now_s` / `dt` 以参数下发，**worker 不得推进时钟**；
+   每轮 coordinator 等所有 shard 到齐后再 merge + publish。`degraded` / failure 计数留在 shard 内，
+   `mark_degraded` 由回传队列交 coordinator 应用（避免多线程争抢同一个 `DeviceRuntime`）。
+3. **T8.5c 写路由与生命周期**：写请求按 `device → shard` 路由，由**属主 worker** 处理后再 ack；
+   设备 reload、脚本热加载、`apply_model` 都会改设备集合 ⇒ 需要**重新分片**（模型版本变化即重建映射），
+   并用测试固定「一个 shard 在 reload 期间停摆不影响其它 shard」。
+
+**硬约束（红线）**
+
+- **默认必须仍是单线程**：AGENTS.md §1 的「仿真默认单线程、确定性排序、两阶段 tick；并行不是默认」。
+  `workers > 1` 只能是显式 opt-in，文档要写明它会改变 CPU/RSS 的预算形态。
+- 每设备一份 VM、一份 `ctx.state`；**跨设备共享 VM 永久排除**（D20 / D52）。
+- 同一 seed + 同一模型下，`workers = 1 / 2 / 4` 的**逐点值必须完全一致**（可断言，不是「大致相同」）。
+- 每轮仍只 publish 一次全厂快照；协议面读到的是完整一轮。
+- `hook_instr_limit` / `mem_limit_mb` / `fail_threshold` 语义不变；RSS 需按 worker 数重估——
+  D105 实测 1000 个 VM 平台在 **293 MB**，分片只改调度，**不减少 VM 总量**。
+
+**验收判据**
+
+1. 同法（`simulant-tick` 线程级 `schedstat`）复测 D105 的五档，给出 `workers = 1 / 2 / 4` 的
+   CPU/轮、轮/秒、RSS 对照表；**扩展比按实测写**，不写「理论 4 倍」。
+2. 确定性：三种 worker 数 × 同一 seed × ≥50 轮，逐点比对全等（沿用 `tests/deterministic_tank.rs` 形态）。
+3. 写语义：`workers > 1` 时 REST / 协议写的「ack 即可见」与单线程一致（含超时与回滚路径）。
+4. 端到端不得回退：同一夹具下 OPC UA 订阅、IEC104 GI、Modbus 轮询吞吐不低于单线程基线——
+   用来证明瓶颈没有被搬到 merge 上。
+5. `just gate` / `just gate-full` 全绿；新配置项进 `docs/config-reference.md`。
+
+**预期收益与停止条件**
+
+- 收益受 Amdahl 约束：D105 的档 0 显示每轮固定成本里约 **6.3 ms** 是内核源更新 + publish，
+  协议面还各自吃 CPU。Lua 侧从 73% 摊到 4 线程后，**瓶颈会先落在快照 merge 与协议面**，
+  因此在测出 merge 成本之前不宣称倍数。
+- 若 T8.5a 的浅合并做不到中性（回归超过噪声），**T8.5b / 5c 直接搁置**，继续走单线程路线
+  （压写入边际、脚本侧预生成变量名）。
+
+**不做**：跨设备因果与 Plant 级脚本（属另一项产品模型决策）、worker 数运行期热调整、
+把协议驱动改成多进程。
