@@ -16,6 +16,18 @@ pub mod driver_modbus;
 pub mod driver_opcua;
 #[cfg(all(feature = "modbus", feature = "modbus-rtu"))]
 pub mod driver_rtu;
+/// Faces whose stop path must wait for a socket to be released (D95). Only the
+/// async faces use it, so a `rest`-only build does not compile it.
+#[cfg(any(
+    feature = "opcua",
+    feature = "iec104",
+    feature = "s7",
+    feature = "pmu",
+    feature = "melsec",
+    feature = "fins",
+    feature = "dlms"
+))]
+pub(crate) mod driver_shutdown;
 #[cfg(feature = "eip")]
 pub mod eip;
 #[cfg(feature = "fins")]

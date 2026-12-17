@@ -70,6 +70,13 @@ path = "tests/driver_manager.rs"
 required-features = ["modbus"]
 
 [[test]]
+name = "reload_cycle"
+path = "tests/reload_cycle.rs"
+# The reload loop covers a synchronous (modbus) and an async (opcua) face, so it
+# needs both features; `apply_driver_cfg`/`reload_config` are not REST-gated.
+required-features = ["modbus", "opcua"]
+
+[[test]]
 name = "driver_validation"
 path = "tests/driver_validation.rs"
 # C3 validation is exercised through Modbus and the default feature set;

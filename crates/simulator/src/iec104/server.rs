@@ -102,6 +102,9 @@ pub struct Iec104Server {
     flow: sim_core::iec104_flow::Iec104Flow,
     stop: Option<watch::Sender<bool>>,
     task: Option<tokio::task::JoinHandle<()>>,
+    /// Fires once the accept task has finished, i.e. once the listener it owns
+    /// has been dropped. See `crate::driver_shutdown`.
+    teardown: Option<crate::driver_shutdown::TeardownDone>,
     driver_state: DriverState,
     last_error: Option<String>,
     model_version: u64,
@@ -170,6 +173,7 @@ impl Iec104Server {
             flow: config.flow,
             stop: None,
             task: None,
+            teardown: None,
             driver_state: DriverState::Stopped,
             last_error: None,
             model_version: model.model_version,
@@ -227,19 +231,38 @@ impl ProtocolDriver for Iec104Server {
             push_ms: self.push_ms,
             flow: self.flow,
         };
-        self.task = Some(tokio::spawn(run_server(
-            tokio_listener,
-            map,
-            state,
-            config,
-            stop_rx,
-        )));
+        // Same ownership shape as OPC UA: the task holds the listener, so only
+        // its completion frees the port a reload wants back (D95).
+        let (guard, done) = crate::driver_shutdown::teardown_channel();
+        self.teardown = Some(done);
+        self.task = Some(tokio::spawn(async move {
+            // `run_server` returns and drops its listener before the guard goes
+            // away, so a waiter can tell the port is free.
+            let _guard = guard;
+            run_server(tokio_listener, map, state, config, stop_rx).await;
+        }));
         Ok(())
     }
 
     fn stop(&mut self) -> DriverResult<()> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(true);
+        }
+        if let Some(done) = self.teardown.take() {
+            if !done.wait(crate::driver_shutdown::GRACEFUL_TIMEOUT) {
+                if let Some(task) = self.task.take() {
+                    task.abort();
+                }
+                if !done.wait(crate::driver_shutdown::TEARDOWN_TIMEOUT) {
+                    self.driver_state = DriverState::Failed;
+                    self.last_error =
+                        Some("iec104 accept task did not release the listener".to_string());
+                    return Err(DriverError::Io(
+                        self.driver_id.clone(),
+                        "timed out waiting for the iec104 accept task to stop".to_string(),
+                    ));
+                }
+            }
         }
         if let Some(task) = self.task.take() {
             task.abort();

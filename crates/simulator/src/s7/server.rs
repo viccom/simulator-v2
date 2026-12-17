@@ -263,11 +263,20 @@ impl ProtocolDriver for S7Server {
         if let Some(handle) = self.handle.take() {
             handle.abort();
         }
-        // Dropping the runtime joins the tasks and closes the socket, but a
-        // drop must not happen inside an async context (the test harness runs
-        // on a tokio worker) — hand it to a plain thread.
         if let Some(runtime) = self.runtime.take() {
-            std::thread::spawn(move || drop(runtime));
+            // Dropping the runtime is what joins its tasks and closes the
+            // sockets they own, and a reload rebinds the same ports right
+            // after, so the drop has to be waited on (D95). It still happens
+            // off-thread: `Runtime::drop` joins worker threads, which is
+            // illegal to trigger from inside an async context.
+            if !crate::driver_shutdown::drop_runtime_and_wait(runtime) {
+                self.driver_state = DriverState::Failed;
+                self.last_error = Some("driver runtime did not release its sockets".to_string());
+                return Err(DriverError::Io(
+                    self.driver_id.clone(),
+                    "timed out releasing the driver runtime".to_string(),
+                ));
+            }
         }
         self.driver_state = DriverState::Stopped;
         Ok(())

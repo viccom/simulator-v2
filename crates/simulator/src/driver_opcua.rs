@@ -49,6 +49,9 @@ pub struct OpcuaServer {
     state: Option<Arc<SimulationState>>,
     server_handle: Option<ServerHandle>,
     task: Option<tokio::task::JoinHandle<()>>,
+    /// Fires once the accept task has actually finished, i.e. once the listener
+    /// it owns has been dropped. See `crate::driver_shutdown`.
+    teardown: Option<crate::driver_shutdown::TeardownDone>,
     driver_state: DriverState,
     last_error: Option<String>,
     selected: BTreeSet<String>,
@@ -147,6 +150,7 @@ impl OpcuaServer {
             state: None,
             server_handle: None,
             task: None,
+            teardown: None,
             driver_state: DriverState::Stopped,
             last_error: None,
             selected,
@@ -297,7 +301,13 @@ impl ProtocolDriver for OpcuaServer {
         self.server_handle = Some(handle);
         self.driver_state = DriverState::Running;
         self.last_error = None;
+        // The task owns the listener, so `stop` cannot release the port by
+        // itself — it has to wait for this future to finish. The guard fires on
+        // the way out (including when the future is dropped by `abort`).
+        let (guard, done) = crate::driver_shutdown::teardown_channel();
+        self.teardown = Some(done);
         self.task = Some(tokio::spawn(async move {
+            let _guard = guard;
             if let Err(error) = server.run_with(listener).await {
                 eprintln!("[opcua] server stopped: {error}");
             }
@@ -306,8 +316,28 @@ impl ProtocolDriver for OpcuaServer {
     }
 
     fn stop(&mut self) -> DriverResult<()> {
+        // Cancel first so the library closes its connections, then wait for the
+        // task to drop the listener. `abort()` alone only *schedules* the
+        // cancellation, and a reload rebinds this same port immediately after —
+        // racing it produced `Address already in use` on a live plant (D95).
         if let Some(handle) = self.server_handle.take() {
             handle.cancel();
+        }
+        if let Some(done) = self.teardown.take() {
+            if !done.wait(crate::driver_shutdown::GRACEFUL_TIMEOUT) {
+                if let Some(task) = self.task.take() {
+                    task.abort();
+                }
+                if !done.wait(crate::driver_shutdown::TEARDOWN_TIMEOUT) {
+                    self.driver_state = DriverState::Failed;
+                    self.last_error =
+                        Some("opcua accept task did not release the listener".to_string());
+                    return Err(DriverError::Io(
+                        self.driver_id.clone(),
+                        "timed out waiting for the opcua accept task to stop".to_string(),
+                    ));
+                }
+            }
         }
         if let Some(task) = self.task.take() {
             task.abort();

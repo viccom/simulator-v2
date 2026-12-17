@@ -545,11 +545,12 @@ impl DriverManager {
             });
         }
         let driver = self.driver_or_error(driver_id)?;
-        driver
-            .stop()
-            .map_err(|error| DriverLifecycleError::Driver(error.to_string()))?;
+        let outcome = driver.stop();
         let status = driver.status();
         self.registry.set_status(status.clone());
+        // A failed stop is reported, not swallowed: the driver says whether the
+        // port it owned came free, and `is_ready` follows the registry (D95).
+        outcome.map_err(|error| DriverLifecycleError::Driver(error.to_string()))?;
         self.events.publish(RuntimeEvent {
             event: "driver_stopped".to_string(),
             model_version: self.model.model_version,
@@ -600,18 +601,37 @@ impl DriverManager {
         let state = self.simulation.state();
         let model = self.model.clone();
         let driver = self.driver_or_error(driver_id)?;
-        driver
-            .rebuild(&model, state)
-            .map_err(|error| DriverLifecycleError::Driver(error.to_string()))?;
+        let outcome = driver.rebuild(&model, state);
         let status = driver.status();
-        self.registry.set_status(status.clone());
+        let error = match outcome {
+            Ok(()) => {
+                self.registry.set_status(status.clone());
+                self.events.publish(RuntimeEvent {
+                    event: event.to_string(),
+                    model_version: self.model.model_version,
+                    driver: Some(driver_id.to_string()),
+                    message: status.bind.clone(),
+                });
+                return Ok(status);
+            }
+            Err(error) => error,
+        };
+        // A refused rebuild is recorded as a refusal. Returning early used to keep
+        // whatever the face reported *before* the attempt — `running` when the
+        // rebuild died mid-bind, or `stopped` with no error, because a driver that
+        // fails inside `rebuild` has no reason to have touched its own state.
+        // `config/status` therefore advertised a healthy face that had just refused
+        // to come back: the same false report T6.8 removed from `stop()`, on the
+        // other lifecycle path (D95).
+        self.registry.set_status(status);
+        self.registry.mark_failed(driver_id, error.to_string());
         self.events.publish(RuntimeEvent {
-            event: event.to_string(),
+            event: "config_rejected".to_string(),
             model_version: self.model.model_version,
             driver: Some(driver_id.to_string()),
-            message: status.bind.clone(),
+            message: Some(error.to_string()),
         });
-        Ok(status)
+        Err(DriverLifecycleError::Driver(error.to_string()))
     }
 
     /// Status of a driver that has a live instance, or why it has none.
@@ -845,26 +865,60 @@ fn start_driver_set(
         if !cfg.enabled {
             continue;
         }
-        let mut driver = build_driver(model, driver_id)?;
-        driver
-            .validate(model)
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        driver
-            .start(DriverCtx {
-                state: state.clone(),
-            })
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        let status = driver.status();
-        registry.set_status(status.clone());
-        events.publish(RuntimeEvent {
-            event: "driver_started".to_string(),
-            model_version: model.model_version,
-            driver: Some(driver_id.clone()),
-            message: status.bind.clone(),
-        });
-        drivers.insert(driver_id.clone(), driver);
+        match start_one_driver(model, driver_id, &state, &mut registry, events) {
+            Ok(driver) => {
+                drivers.insert(driver_id.clone(), driver);
+            }
+            // Every face started before this one owns a live socket. Dropping the
+            // map would *not* release the ones whose accept loop took the listener
+            // out of the struct (modbus), so the ports stay bound and the caller's
+            // rollback fails on them too — the reported
+            // `reload failed: …; rollback failed: …` pair (D95).
+            Err(error) => {
+                stop_driver_set(&mut drivers);
+                return Err(error);
+            }
+        }
     }
     Ok((drivers, registry))
+}
+
+/// Bind, validate and start exactly one enabled face, registering its status.
+fn start_one_driver(
+    model: &Arc<Model>,
+    driver_id: &str,
+    state: &Arc<SimulationState>,
+    registry: &mut Registry,
+    events: &EventHub,
+) -> anyhow::Result<Box<dyn ProtocolDriver>> {
+    let mut driver = build_driver(model, driver_id)?;
+    driver
+        .validate(model)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    driver
+        .start(DriverCtx {
+            state: state.clone(),
+        })
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let status = driver.status();
+    registry.set_status(status.clone());
+    events.publish(RuntimeEvent {
+        event: "driver_started".to_string(),
+        model_version: model.model_version,
+        driver: Some(driver_id.to_string()),
+        message: status.bind.clone(),
+    });
+    Ok(driver)
+}
+
+/// Stop a partially-or-fully started set so its sockets close, then release the
+/// boxes. `stop()` is best-effort here: the first failure is already being
+/// reported, and the remaining faces still have to give their ports back.
+fn stop_driver_set(drivers: &mut BTreeMap<String, Box<dyn ProtocolDriver>>) {
+    for driver in drivers.values_mut() {
+        let _ = driver.stop();
+    }
+    drivers.clear();
 }
 
 fn build_driver(model: &Model, driver_id: &str) -> anyhow::Result<Box<dyn ProtocolDriver>> {
