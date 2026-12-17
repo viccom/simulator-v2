@@ -6,6 +6,7 @@ use sim_core::config::{LuaCfg, Owner};
 use sim_core::data::DataValue;
 use sim_core::quality::Quality;
 use sim_core::seed::Rng;
+use sim_core::snapshot::DeviceSnapshot;
 use sim_core::value::{DataType, Scalar, Value};
 use sim_lua::ctx::{self, CtxData, CtxVar};
 use sim_lua::engine;
@@ -14,8 +15,9 @@ fn cfg() -> LuaCfg {
     LuaCfg::default()
 }
 
-fn var(owner: Owner, script_override: bool, script_writable: bool) -> CtxVar {
+fn var(index: usize, owner: Owner, script_override: bool, script_writable: bool) -> CtxVar {
     CtxVar {
+        index,
         data_type: DataType::F32,
         owner,
         script_override,
@@ -24,31 +26,38 @@ fn var(owner: Owner, script_override: bool, script_writable: bool) -> CtxVar {
 }
 
 fn data() -> Rc<RefCell<CtxData>> {
-    let mut snapshot = BTreeMap::new();
-    snapshot.insert("a".to_string(), DataValue::good(Value::Float(1.0), 10));
-    snapshot.insert("b".to_string(), DataValue::good(Value::UInt(2), 10));
-    snapshot.insert("c".to_string(), DataValue::good(Value::Float(3.0), 10));
+    let snapshot = DeviceSnapshot::new(
+        "dev",
+        vec!["a".to_string(), "b".to_string(), "c".to_string()],
+        vec![
+            DataValue::good(Value::Float(1.0), 10),
+            DataValue::good(Value::UInt(2), 10),
+            DataValue::good(Value::Float(3.0), 10),
+        ],
+    );
     let mut vars = BTreeMap::new();
-    vars.insert("a".to_string(), var(Owner::Script, false, false));
+    vars.insert("a".to_string(), var(0, Owner::Script, false, false));
     vars.insert(
         "b".to_string(),
         CtxVar {
+            index: 1,
             data_type: DataType::U16,
             owner: Owner::Source,
             script_override: true,
             script_writable: false,
         },
     );
-    vars.insert("c".to_string(), var(Owner::Client, false, true));
+    vars.insert("c".to_string(), var(2, Owner::Client, false, true));
     let mut params = BTreeMap::new();
     params.insert("gain".to_string(), Scalar::Float(2.0));
+    let writes = (0..vars.len()).map(|_| None).collect();
     Rc::new(RefCell::new(CtxData {
         device_id: "dev".to_string(),
         snapshot,
         vars,
         params,
         now_s: 1.5,
-        writes: BTreeMap::new(),
+        writes,
         in_on_write: false,
     }))
 }

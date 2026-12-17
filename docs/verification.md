@@ -2494,6 +2494,10 @@ IEC 104 每 push 周期逐点 `state.value()`、Modbus 每请求全量克隆 + �
 
 ## D103 100K 变化/秒目标口径复核 + Lua 每设备固定开销定位（2026-12-17）
 
+> **【D105 更新】** 本节的 20.1% CPU / 863 MB / 68 µs 是 T8.4 优化前的历史实测；
+> D105 实施后同一目标档为约 **10.4% CPU / 293 MB**、固定开销 **14.4 µs/设备·轮**。
+> 当前容量数字以 D105 与 `architecture.md` §7.5 为准，本节保留为口径订正与剖析依据。
+
 **触发**：D101/D102 落表后用户指出两点：① 「100K 订阅 × 600s」这类写法普通用户读不懂；
 ② 真正的目标口径是 **1000 设备 × 每设备 100 点、每秒每个点都必须变化 = 100,000 点·变化/秒**，
 而容量表按 `tick_ms=100`（= 100 轮/秒 = 1000 万变化/秒，目标的 100 倍）去测并宣称瓶颈，口径错位。
@@ -2534,16 +2538,18 @@ CPU 口径说明：表中内核档的 2.0% 取自进程级 ps pcpu（纯仿真�
 **结论（推翻 D101 追加段的说法）**：C 与 B 同为 7.83 轮/秒 ⇒ **1000 设备下的上限与脚本写多少基本无关**，
 瓶颈是**每设备每轮调用一次 Lua 的固定开销**。按 A/C/D 三档反解：
 固定开销 ≈ **70 µs/设备·轮**（1000 设备：60.0% ÷ (7.83 × 1000) = 76.6 µs；200 设备：13.9% ÷ (10 × 200) = 69.5 µs，两条独立实测线性吻合），
-单次 `ctx:set` ≈ **0.3 µs**（A 比 C 每轮多 98 次写入，只多花 ~30 µs）。固定开销约为单次写入的 **230 倍**。
+~~单次 `ctx:set` ≈ **0.3 µs**（A 比 C 每轮多 98 次写入，只多花 ~30 µs）。固定开销约为单次写入的 **230 倍**。~~
+  **【订正（见 D104）：上面那句是算术错误——漏了 ×1000 设备的除数。D104 用线程级 schedstat
+  与同 watch 基线重算：单次 `ctx:set`+落库 ≈ **0.79 µs**，固定开销 ≈ **68 µs/设备·轮**，
+  即固定开销约为单次写入的 **86 倍**。「上限与写入量无关」的结论不变，µs 数与倍数以 D104 为准。**】**
 ⇒ 优化方向应是**压低每设备每轮的 Lua 调用固定开销**（T8.4），而不是先做 VM 并行分片；
 1000 设备 × 70 µs = 70 ms，已吃掉 100 ms 预算的 70%，这才是「10 轮/秒到不了」的全部原因。
 
 **证据三态**
 - 已验证：上表全部数字（60s / 30s 窗口实测；CPU 用 `/proc/<pid>/task/*/stat` 的 utime+stime 增量，线程名 `simulant-tick`；
   RSS/threads/fds 用 `/proc/<pid>/status` 与 `fd` 目录；写入量用脚本内计数器经 `/api/v1/devices/{id}/values` 读出）。
-- 已验证（计算）：70 µs/设备·轮 与 0.3 µs/次写入由上述实测反解；`architecture.md` §7.5 已按此口径重写并区分目标档 / 压力档。
-- 未验证：那 ~70 µs **具体花在 mlua 的哪一层**（VM 上下文构造 / 参数与 `ctx` 对象转换 / 指令计数 hook / 回调超时看门狗）——
-  未做 perf 剖析，只证明「开销存在且与写入量无关」，不指认实现位置（→ T8.4）。
+- 已验证（计算）：70 µs/设备·轮由实测反解；**0.3 µs/次写入已被 D104 证伪**（漏了 ×1000 设备除数，实为 0.79 µs、约 86 倍）；`architecture.md` §7.5 已按目标档 / 压力档重写。
+- ~~未验证：那 ~70 µs 具体花在 mlua 的哪一层~~ **【D104 已定位：不在 mlua，而在 Rust 侧——`ctx_data` 每轮每设备重建两张 100 项表（约 53%）+ `ctx::install` 重建 `ctx` 表与 8 个闭包（约 33%），真正执行脚本本体约 1%**】。
 - 未验证：10 万点 + Lua 因果 + 协议从站同时在线的复合场景；多客户端并发订阅；高 RTT 链路。
 - 不可达：真串口电气与时序（pty 不承载校验位）。
 
@@ -2563,3 +2569,215 @@ CPU 口径说明：表中内核档的 2.0% 取自进程级 ps pcpu（纯仿真�
 - 复现：`simulator run plant.yaml` 后
   `curl -s :28123/metrics | grep '^simulator_ticks_total'`（轮数）、
   `curl -s :28123/api/v1/devices/dev_00000/values`（100 个点位的值与 `wr_count`，用于逐点比对与写入计数）。
+
+
+## D104 T8.4 Lua 每设备每轮固定开销的 perf 定位（2026-12-17）
+
+**触发**：D103 反解出「每设备每轮 ≈70 µs 固定开销」，但那是 CPU 差值的算术推断，**未指认代码位置**。
+T8.4 第 1 步要求先剖析再动手，本节就是那次剖析的完整证据。
+
+**测量方法**（全部同一台机、同一 release 二进制、同一 1000 设备 × 100 点夹具）
+- CPU 采样：`perf record -F 399 --call-graph dwarf,16384 -g -t <simulant-tick TID> -- sleep 30`（6992 样本），
+  `perf report --children` 后用 `c++filt` 解 Rust v0 符号。
+- 每轮成本：`/proc/<pid>/task/<tid>/schedstat` 的 run_time 差分 ÷ `simulator_ticks_total` 差分（25s 窗口）。
+  **口径订正**：D103 表里 A/B 两档的 99.6% / 64.7% 来自进程级 `ps pcpu`（生命周期均值），
+  C/D 两档是线程级 schedstat，两种口径混用是错的；本节全部改用线程级 schedstat，可横向比较。
+- 阻塞排查：`schedstat` 的 wait_time（runqueue 等待）、`/proc/<tid>/status` 的 voluntary/nonvoluntary 切换、
+  `/proc/<tid>/stat` 的 minflt/majflt、`/proc/<pid>/status` 的 VmSwap、cgroup `cpu.max`/`cpu.stat` 限流计数。
+
+**五档成本阶梯**（`tick_ms: 100` ⇒ 要求 10 轮/秒；空回调档故意让 `on_tick` 什么都不做，以隔离「调用」与「写入」）
+
+| 档 | 脚本 | 轮/秒 | 墙钟/轮 | CPU/轮 | 每设备·轮 CPU |
+|---|---|---|---|---|---|
+| 0 | 无 Lua（纯内核 + 每轮 publish 快照） | 9.99 | 100.1 ms | **5.85 ms** | **5.85 µs** |
+| 1 | 空 `on_tick` + `watch: false` | 7.94 | 125.9 ms | **71.2 ms** | 71.2 µs |
+| 2 | 空 `on_tick` + `watch: true`（缺省） | 7.85 | 127.4 ms | **74.1 ms** | 74.1 µs |
+| 3 | `on_tick` 每轮写 98 个 `ctx:set`（名字用 `string.format` 现算） | 5.00 | 200.1 ms | **199.6 ms**（99.7% 单核打满） | 199.6 µs |
+| 3b | 同上但变量名在 `on_init` 里预生成（`on_tick` 不产生 Lua 字符串） | 6.60 | 151.5 ms | **151.5 ms** | 151.5 µs |
+
+推论（都是上表直接相减，非模型拟合）：
+
+- **Lua 固定开销 = 档2 74.1 − 档0 5.85 ≈ 68 µs/设备·轮**（`watch` 关闭的档 1 为 65.4 µs；
+  档 3/3b 与档 2 同为缺省 `watch: true`，所以写入成本一律以 74.1 ms 为基线）。
+  上限与脚本写什么无关（档 1/2 只差 2.9 µs ⇒ `watch` 的每轮 1000 次 `stat` 不是原因）。
+- **单次 `ctx:set`+落库 = (151.5 − 74.1) ms ÷ 98,000 次 ≈ 0.79 µs**（档 3b，纯框架成本）；
+  脚本若每轮用 `string.format` 现算 98 个变量名，再加 (199.6 − 151.5) ÷ 98,000 ≈ **0.49 µs/次**
+  ⇒ 档 3 那 1.28 µs 里约 38% 是**基准脚本自己造字符串**，不是框架成本。
+  **【订正 D103】**：那里的「单次 `ctx:set` ≈0.3 µs、差 230 倍」是**算术错误**（漏了 ×1000 设备的除数）。
+  框架真实值 **0.79 µs/次**，固定开销约为其 **86 倍**——「上限与写入量无关」的结论不变。
+
+**perf 归属 A：固定开销档**（档 2「空 `on_tick`」30s 采样，children 占比；此档总 CPU 74.1 ms/轮）
+
+| children | 归属 | 代码位置 |
+|---|---|---|
+| **53.5%** | `LuaRuntime::ctx_data` | `crates/sim-lua/src/runtime.rs:337` |
+| ├ 37.6%（+ 独立 9.6% libc memcpy、9.8% `cfree`） | `malloc` 调用树 | `ctx_data` 内每轮构造两张 100 项表 |
+| ├ 20.9% | `Vec<DataValue>::clone` | `runtime.rs:345-352` 的 `snapshot` 重建 |
+| ├ 19.2% | `Runtime::snapshot_device` | `runtime.rs:267`（每设备每轮 clone 整台设备值） |
+| ├ 16.2% | `String::clone` | 同上：`variable_ids.iter().cloned()` ⇒ **每轮 1000×100 = 10 万次 String 堆分配** |
+| ├ 12.1% | `Vec<(String, CtxVar)>::from_iter` | `runtime.rs:353-365` 的 `vars` 重建（**全部是模型期静态元数据**） |
+| └ 8.3% | `BTreeMap<String, DataValue>::drop` | 上一轮那份 map 的析构 |
+| 34.2% | `call_on_tick`（父项：其中 33.1% 是它第一步调的 `ctx::install`，脚本本体只占约 1.1%） | `crates/sim-lua/src/device.rs:73` |
+| └ 33.1% | `ctx::install`（每轮每设备新建 `ctx` 表 + `state.clone()` + 重新注册 8 个闭包） | `crates/sim-lua/src/ctx.rs:41` |
+| 1.3% | `update_sources_for_device` | 内核侧，几乎免费 |
+
+**层级（caller 图确认，百分比不可相加）**：`call_on_tick 34.2%` 里 33.1% 是它第一步调的 `ctx::install`，
+真正调用空 `on_tick` 的只剩约 1.1%；`luaD_callnoyield 27.6%` / `singlestep 19.8%` 是 install 注册闭包时
+走的 Lua C API，不是「脚本在执行」。**按互斥口径拆这 74 ms/轮：`ctx_data` 建两张表 ≈53%、
+`ctx::install` 建 ctx 表与 8 个闭包 ≈33%、脚本本体 ≈1%、其余（内置源/快照发布等）≈13%。**
+
+**perf 归属 B：写入档**（档 3b「每轮 98 次 `ctx:set`，变量名预生成」25s / 9973 样本；
+此档总 CPU 151.5 ms/轮，**百分比不能与上表直接比**——`ctx_data` 从 53.5% 掉到 16.07%
+只是因为分母翻倍，绝对成本没变）
+
+| children / self | 归属 | 位置 | 每轮 ≈ |
+|---|---|---|---|
+| 40.30% / 3.87% | `ctx::install` 里 `ctx:set` 的闭包（`closure#2`） | `ctx.rs:83` | 61 ms |
+| ├ 2.76% | 写前 `BTreeMap::remove(&tag)`（为保留质量） | `ctx.rs:106` | 4 ms |
+| ├ 2.48% + 2.06% | 同 map 的 `insert` / `insert_entry` | `ctx.rs:110` | 7 ms |
+| ├ self 8.17%（+1.53% `cfree`） | `malloc`/`free`：变量名 clone 做 key，且 `tag` 双份持有 | `ctx.rs:99,109-111` | — |
+| └ 1.61% | `luaS_newlstr`（重脚本档为 **12.10%** ⇒ 那部分是脚本自己 `string.format`） | 基准脚本 | — |
+| 16.60% | `ctx::install` 自身：建 `ctx` 表 + 注册 **8 个**闭包 + `state.clone()` | `ctx.rs:41-48` | 25 ms |
+| 12.05% / 6.18% | `apply_script_writes`（内含 `iter().position()` 线性扫） | `crates/sim-core/src/runtime.rs:189` | 18 ms |
+| 16.07% | `ctx_data`（绝对值与上表同） | `crates/sim-lua/src/runtime.rs:337` | 24 ms |
+| 9.74% | `singlestep`（指令计数 hook，沙箱必需） | mlua | 15 ms |
+
+⇒ 写入路径的主要成本**不在落库**，而在每次 `ctx:set` 都要 clone 变量名当 `BTreeMap` key，
+随后又被 `apply_script_writes` 用字符串线性扫回下标——同一份「变量→下标」映射在一条链上
+被字符串比较解析了两次。
+
+**根因（代码级，四处，全部可修）**
+0. `ctx::install`（`crates/sim-lua/src/ctx.rs:41`）每轮每设备新建 `ctx` 表、`state.clone()`，
+   并重新 `create_function` 注册 8 个闭包（get、get_full、set、set_quality、param、log、now、random）。
+   空回调档 33.1%（约 25 ms/轮）——**这是「脚本什么都不做也要 65 µs」的大半**。
+1. `ctx_data`（`runtime.rs:337`）**每轮每设备**重建 `snapshot`：把 `DeviceSnapshot` 的
+   `Arc<Vec<String>>` **`.cloned()` 成 100 个新 `String`** 再 zip 成 `BTreeMap<String, DataValue>`。
+   D101 刚把变量名表优化成共享 `Arc`，这里又逐台逐轮把它拆开 clone，抵消了优化。
+2. 同一个 `ctx_data` 每轮重建 `vars`：`Vec<(String, CtxVar)>` → `BTreeMap`。
+   `CtxVar` 四项（`data_type` / `owner` / `script_override` / `script_writable`）与 key 都是**模型不可变数据**，
+   每轮重建纯属浪费，可完全按 `(device, model_version)` 缓存。
+3. `apply_script_writes`（`crates/sim-core/src/runtime.rs:189`）用
+   `variables.iter().position(|v| v.id == write.variable)` **线性扫描 + 字符串比较**定位写入变量，
+   而同结构的 `DeviceRuntime::variable_index: Arc<HashMap<String, usize>>`（`runtime.rs:20`，D101 引入）**已存在却没被用上**。
+   这是 1.31 µs/次的主嫌：100 变量设备上平均扫 50 次字符串比较。
+
+**已排除的假设**（都用数据否掉了，不是没查）
+- ~~每轮 `publish(engine.snapshot())` 全厂深拷贝~~：无 Lua 档（档 0）做同样的事，每轮总共才 5.85 ms。
+- ~~脚本热加载 `reload_if_changed` 的 1000 次 `stat`~~：档 1 vs 档 2（`watch: false` vs `true`）差 2.9 µs/设备，量级可忽略。
+- ~~缺页/换页~~：minflt 193/轮、**majflt 0**、`VmSwap 0 kB`、`vmstat` 无 pgscan_direct/allocstall。
+- ~~cgroup CPU 限流~~：祖先 `cpu.max = max 100000`（无限额），`nr_throttled 0`。
+- ~~runqueue 抢占~~：档 1 的 `schedstat` wait 全程 **9.3 ms / 20 s**，`voluntary 2.23 次/轮`。
+
+**仍未定位（诚实边界）**：档 1/2 每轮墙钟 126–128 ms、CPU 只 71–73 ms，**约 55 ms 是自愿阻塞**，
+但 runqueue 等待≈0、无换页、无限流，`perf` 的 CPU 采样看不到 off-CPU 时间，
+`strace -p`（`ptrace: Operation not permitted`）与 `perf stat -e syscalls:*`
+（`No permissions to read /sys/kernel/tracing/...`）都被权限挡住，**因此没能指认这 55 ms 的等待点**。
+它只在高刷档（要求 10 轮/秒）出现；**目标档 1 轮/秒下 CPU 仅 20.1%，不影响达标**。
+留作 T8.4 第二阶段（需要 root 或放开 `perf_event_paranoid` / tracingfs）。
+
+
+**定量对照补正（回应 skynet / freeioe 的「缓存变化、攒够批量或到时才广播」建议）**
+- **「每次设值都广播」这一问在本仓不成立**（代码事实）：`ctx:set` 只往本设备本轮的 `CtxData.writes`
+  做一次 map 插入（`ctx.rs:83-118`），`on_tick` 返回后由 `take_writes` 一次性交给 `apply_script_writes`
+  批量落库，每轮只 `publish` 一次快照，协议侧全部从 `Arc` 快照**拉**取而非被推。
+  他那句「0.1 ms/次 ⇒ 只能走 1 万条」在这里没有对应物（0.79 µs/次 ≈ 其 1/126，单线程上界约 126 万次 set/秒）。
+- **但他说的另一半「设置数据哪里每一次调入的时间消耗」正中要害，且量级不可忽略。**
+  按**每设备·轮**拆档 3b 的 151.5 µs：`内核 5.85 + Lua 固定 68.25 + 98 次写入的边际 77.4 = 151.5`（自洽）
+  ⇒ **写入总成本（77.4）与固定开销（68.25）同量级，不是零头**。perf 独立印证：
+  `ctx:set` 闭包 61.1 ms + `apply_script_writes` 18.3 ms = 79.4 ms/轮，与差值法的 77.4 ms 吻合
+  （两条互不相干的测法对上了）。
+  所以「固定开销是单次写入的 86 倍」**不能被读成「只改固定开销就够」**——重脚本场景两条都得动，
+  否则 10 轮/秒最多只拿回一半。本节上文的「优化方向是压低固定开销」据此**限定为「优先项之一」**。
+- **测法自洽性（诚实标注）**：把 perf 的 children 百分比乘回各档每轮 CPU，`ctx_data` 在档 2 得 39.6 ms、
+  在档 3b 只得 24.3 ms，理论上应相等——release 内联让 clone/drop 的归属在两档间漂移。
+  因此**本文绝对成本一律以 `schedstat` 每轮 CPU 差值为准，perf 百分比只用于同档内的定性排序**。
+  本节据此把「固定开销」从 68 µs 修正表述为「Lua 固定开销 68.25 µs **+** 写入边际 77.4 µs」两段成本。
+
+**修法与预期**（D104 时的计划；实际实施、TDD 与复测结果见 D105）
+
+1. `ctx_data` 改为借用已发布快照：`Vec<&'a str>`/下标访问，不 clone 变量名，`get` 时才取值；
+   `vars` 按 `(device, model_version)` 缓存。⇒ 目标直接打掉 53.5% 里的 clone/from_iter/drop 三块。
+2. `apply_script_writes` 改用 `variable_index` HashMap 定位。
+3. 验证方式：同法复测档 0/2/3 的 CPU/轮（判据必须与修复前同方法），
+   预期档 2 从 74 ms/轮 向档 0 的 5.9 ms/轮 靠拢（`ctx::install` 的表与 8 个闭包按设备复用、
+   `ctx_data` 的两张表改为借用/缓存）；档 3b 的 0.79 µs/次 主要靠 `apply_script_writes`
+   改 `variable_index` HashMap + `ctx:set` 不再 clone key 来压。**中性结果即回退**（AGENTS.md §3）。
+
+## D105 T8.4 实施：ctx API 复用 + 快照/写集合下标化（2026-12-17）
+
+**改动（全部在 Rust 侧，未动 Lua 沙箱参数与每设备 VM 模型）**
+
+1. `ctx` API 从“每回调安装一次”改为“每 VM 安装一次、每次回调只做 9 槽包装表”：
+   `ctx::install` 在 `LuaDevice::new`/`reload` 里只执行一次，闭包捕获稳定的
+   `Rc<RefCell<CtxData>>`；`ctx::call_table` 每次回调 `create_table_with_capacity(0, 9)`，
+   复制 `state/get/get_full/set/set_quality/param/now/random/log` 九个槽位。
+   这样既复用 8 个 `mlua::Function`，又保持“脚本改写 `ctx.foo` 不会泄漏到下一拍”的原语义。
+2. `CtxData` 由每回调临时对象改为 `LuaDevice` 持有的持久对象；`snapshot` 直接保存
+   `DeviceSnapshot`（共享 `Arc<Vec<String>>` + `Arc<HashMap>`，`get` 走 O(1) 索引），
+   不再每轮把变量名 clone 成 100 个 `String` 再建 `BTreeMap`。
+   `vars`/`params`/`device_id` 是模型期静态元数据，按设备只建一次；每拍只更新
+   `snapshot`、`now_s`、清空写槽、复位 `in_on_write`。
+3. 脚本写集合从 `BTreeMap<String, ScriptWrite>` 改为按变量下标的
+   `Vec<Option<ScriptWrite>>`：`CtxVar` 增加 `index`，`ctx:set` 直接写槽位（保留
+   last-write-wins），不再 clone 变量名当 key、不再做树 remove/insert。
+   `ScriptWrite` 增加 `index`；`apply_script_writes` 直接用下标写 `device.values`，
+   不再线性扫 `variables` + 字符串比较。`apply_external_write` / `value` / `type_of`
+   也改用同结构体里已有的 `variable_index`。
+4. 新增 TDD 守卫 `crates/sim-lua/tests/ctx_reuse.rs`（2 项）与
+   `crates/sim-core/tests/script_writes.rs`（3 项：按 index 批量落库、质量/原因保留、
+   未知下标/非脚本 owner 拒绝）：
+   - `ctx_api_closures_are_reused_across_ticks`：修复前 `ctx.set` 每拍是新函数对象，
+     脚本 `rawequal(ctx.set, ctx.state.set_fn)` 返回 **false**（实测 RED）；修复后返回 **true**。
+   - `ctx_table_writes_do_not_leak_into_the_next_callback`：在 `ctx` 表上写 `marker`
+     不得出现在上一拍保存的表里（保护包装表必须每拍新建）。
+
+**同法复测（release / 16 核 / 1000 设备 × 100 点 / `tick_ms: 100`，要求 10 轮/秒；
+CPU 为 `simulant-tick` 线程 `schedstat` run_time ÷ `simulator_ticks_total`）**
+
+| 档 | 优化前 CPU/轮 | 优化后 CPU/轮 | 变化 | 优化后轮/秒 |
+|---|---:|---:|---:|---:|
+| 0 无 Lua（纯内核 + publish） | 6.10 ms | 6.33 ms | 噪声范围，基本不变 | 10.00 |
+| 2 空 `on_tick`（`watch: true`） | **77.97 ms** | **20.71 ms** | **−73.4%** | **10.00** |
+| 3b 每轮写 98 点（名字预生成） | **163.66 ms** | **74.96 ms** | **−54.2%** | **10.00** |
+| 3 每轮写 98 点（`string.format` 现算） | **188.65 ms** | **96.87 ms** | **−48.7%** | **10.00** |
+
+据此拆分（同一差值法）：
+
+- Lua 固定开销从约 `68.25 µs/设备·轮` 降到约 **14.4 µs/设备·轮**
+  （`20.71 ms − 6.33 ms`，1000 设备）。
+- 预生成名写入的边际从约 `0.79 µs/次` 降到约 **0.55 µs/次**
+  （`(74.96 − 20.71) ms ÷ 98,000`）；`string.format` 现算名再加约 **0.22 µs/次**
+  （`(96.87 − 74.96) ÷ 98,000`）。
+- 优化前档 3b 的自洽账 `6.10 + 68.25 + 77.4 ≈ 151.7 ms`；优化后变为
+  `6.33 + 14.4 + 98×0.55 ≈ 74.6 ms`（与 74.96 实测差在测量噪声内）。
+
+**目标档（`tick_ms: 1000`，1000×100，每秒每点都变）**
+
+- 30s 窗口：**1.000 轮/秒**，CPU **100.789 ms/轮 = 10.08% 单核**，RSS 284 MB。
+- 120s soak（12×10s）：轮速 **0.998–1.000**，CPU **95.4–111.3 ms/轮（平均 104.3）**，
+  RSS 284→293 MB 后**平台**（第 5 个采样后不再增长），**0 脚本失败 / 0 error 行**。
+  对比 D103 同目标档的 20.1% CPU / 863 MB：CPU 约减半，RSS 约降至三分之一。
+
+**高刷稳定性 soak（1000×100，`tick_ms: 100`，要求 10 轮/秒）**
+
+- 120s（12×10s）预生成名写入档：轮速 **9.972–10.080**，CPU **72.4–75.1 ms/轮**
+  （平均 73.2），RSS **恒 304 MB**，**0 脚本失败 / 0 error 行**。
+- 优化后档 3b 从“10 轮/秒几乎打满单核”降到约 **73% 单核**，有稳定余量。
+
+**门禁证据**
+
+- `just gate`：**EXIT=0**（fmt / clippy `-D warnings` / workspace tests / web-test 13 / schema-check ok）。
+- `just gate-full`：**EXIT=0**（110 个测试目标合计 **818 passed / 0 failed / 0 ignored**；
+  gate + m3/m4/m5/m6a/m6b/m7/s7ppi/dlt645/examples e2e + feature-matrix；full 档 `--lib` **234 passed**）。
+- 新增 `ctx_reuse` **2 passed** + `script_writes` **3 passed**；`ctx` 既有 5 项、
+  `sim-core` 全部回归均通过。
+
+**残余与边界（诚实记录）**
+
+- 优化后写入档仍有热点：`apply_script_writes` self 8.27%、`ctx:set` 闭包 6.84%、
+  `luaV_execute` 5.78%、`Vec<DataValue>::clone` 2.76%（perf，仅同档内排序）。
+  `call_table` 已不在 top 0.5%，说明“9 槽复制”成本可忽略。
+- 高刷档每轮墙钟比 CPU 多约 53 ms 的自愿阻塞仍未定位（ptrace/tracingfs 权限不足，需 root）；
+  目标档 1 轮/秒 CPU 仅约 10%，不受影响。
+- 本轮只压 Lua 因果；其余 9 个协议从站的 100K 量级仍归 T8.2，不能把“有 e2e”写成“已压测”。
+- 保持 D20/D52：每设备独立 VM、独立 `ctx.state`；`ctx` 包装表每回调新建，跨设备状态不共享。

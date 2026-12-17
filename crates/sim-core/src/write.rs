@@ -37,6 +37,10 @@ pub struct WriteRequest {
 }
 
 pub struct ScriptWrite {
+    /// Index into the device's `variables`/`values` arrays.
+    pub index: usize,
+    /// Variable id, kept for diagnostics and for callers that only have the
+    /// write set (not the model) in hand.
     pub variable: String,
     pub value: Value,
     pub quality: Option<Quality>,

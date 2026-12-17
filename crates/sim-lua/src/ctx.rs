@@ -4,14 +4,15 @@ use std::rc::Rc;
 
 use mlua::{Lua, Table, Value as LuaValue};
 use sim_core::config::Owner;
-use sim_core::data::DataValue;
 use sim_core::quality::Quality;
 use sim_core::seed::Rng;
+use sim_core::snapshot::DeviceSnapshot;
 use sim_core::value::{DataType, Scalar, Value};
 use sim_core::write::ScriptWrite;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct CtxVar {
+    pub index: usize,
     pub data_type: DataType,
     pub owner: Owner,
     pub script_override: bool,
@@ -20,13 +21,28 @@ pub struct CtxVar {
 
 pub struct CtxData {
     pub device_id: String,
-    pub snapshot: BTreeMap<String, DataValue>,
+    pub snapshot: DeviceSnapshot,
     pub vars: BTreeMap<String, CtxVar>,
     pub params: BTreeMap<String, Scalar>,
     pub now_s: f64,
-    pub writes: BTreeMap<String, ScriptWrite>,
+    /// One slot per device variable; `Some` means the script wrote it this
+    /// callback. A vector keeps last-write-wins O(1) and avoids a string-keyed
+    /// map on the hottest path.
+    pub writes: Vec<Option<ScriptWrite>>,
     pub in_on_write: bool,
 }
+
+const CTX_API_KEYS: [&str; 9] = [
+    "state",
+    "get",
+    "get_full",
+    "set",
+    "set_quality",
+    "param",
+    "now",
+    "random",
+    "log",
+];
 
 impl CtxData {
     pub fn can_script_write(var: &CtxVar) -> bool {
@@ -44,7 +60,7 @@ pub fn install(
     state: &Table,
     rng: Rc<RefCell<Rng>>,
 ) -> mlua::Result<Table> {
-    let ctx = lua.create_table()?;
+    let ctx = lua.create_table_with_capacity(0, CTX_API_KEYS.len())?;
     ctx.set("state", state.clone())?;
 
     let get_data = data.clone();
@@ -90,7 +106,7 @@ pub fn install(
             let var = data
                 .vars
                 .get(&tag)
-                .cloned()
+                .copied()
                 .ok_or_else(|| mlua::Error::RuntimeError(format!("unknown tag {tag:?}")))?;
             if !CtxData::can_script_write(&var) {
                 return Err(mlua::Error::RuntimeError(format!(
@@ -101,20 +117,17 @@ pub fn install(
             let value = value
                 .coerce_to(var.data_type, "ctx:set")
                 .map_err(|error| mlua::Error::RuntimeError(error.to_string()))?;
-            let existing = data.writes.remove(&tag);
+            let existing = data.writes[var.index].take();
             let (quality, reason) = existing
                 .map(|write| (write.quality, write.reason))
                 .unwrap_or((None, None));
-            let key = tag.clone();
-            data.writes.insert(
-                key,
-                ScriptWrite {
-                    variable: tag,
-                    value,
-                    quality,
-                    reason,
-                },
-            );
+            data.writes[var.index] = Some(ScriptWrite {
+                index: var.index,
+                variable: tag,
+                value,
+                quality,
+                reason,
+            });
             Ok(())
         })?,
     )?;
@@ -133,7 +146,7 @@ pub fn install(
                 let var = data
                     .vars
                     .get(&tag)
-                    .cloned()
+                    .copied()
                     .ok_or_else(|| mlua::Error::RuntimeError(format!("unknown tag {tag:?}")))?;
                 if !CtxData::can_script_write(&var) {
                     return Err(mlua::Error::RuntimeError(format!(
@@ -142,7 +155,7 @@ pub fn install(
                 }
                 let quality = Quality::parse(&quality, "ctx:set_quality")
                     .map_err(|error| mlua::Error::RuntimeError(error.to_string()))?;
-                let existing = data.writes.remove(&tag);
+                let existing = data.writes[var.index].take();
                 let value = match existing {
                     Some(write) => write.value,
                     None => data
@@ -151,16 +164,13 @@ pub fn install(
                         .map(|value| value.value.clone())
                         .unwrap_or(Value::Null),
                 };
-                let key = tag.clone();
-                data.writes.insert(
-                    key,
-                    ScriptWrite {
-                        variable: tag,
-                        value,
-                        quality: Some(quality),
-                        reason,
-                    },
-                );
+                data.writes[var.index] = Some(ScriptWrite {
+                    index: var.index,
+                    variable: tag,
+                    value,
+                    quality: Some(quality),
+                    reason,
+                });
                 Ok(())
             },
         )?,
@@ -208,10 +218,25 @@ pub fn install(
     Ok(ctx)
 }
 
+/// Build the per-callback `ctx` table from a cached API table.
+///
+/// The Rust closures and `ctx.state` are installed once per Lua VM. The table
+/// itself is recreated each callback so `ctx.foo = ...` cannot leak into the
+/// next tick; copying nine slots is much cheaper than rebuilding eight
+/// `mlua::Function`s.
+pub fn call_table(lua: &Lua, api: &Table) -> mlua::Result<Table> {
+    let ctx = lua.create_table_with_capacity(0, CTX_API_KEYS.len())?;
+    for key in CTX_API_KEYS {
+        let value: LuaValue = api.get(key)?;
+        ctx.set(key, value)?;
+    }
+    lua.globals().set("ctx", ctx.clone())?;
+    Ok(ctx)
+}
+
 pub fn take_writes(data: &Rc<RefCell<CtxData>>) -> Vec<ScriptWrite> {
-    std::mem::take(&mut data.borrow_mut().writes)
-        .into_values()
-        .collect()
+    let mut data = data.borrow_mut();
+    data.writes.iter_mut().filter_map(Option::take).collect()
 }
 
 pub fn value_to_lua(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {

@@ -46,12 +46,14 @@ impl LuaRuntime {
             };
             let script = loader::load_script(&model.scripts_root, script_name)?;
             let seed = device_seed(model.simulation.seed, &device.id);
+            let data = new_ctx_data(&core, device)?;
             let lua_device = LuaDevice::new(
                 device.id.clone(),
                 script.clone(),
                 device.lua.clone(),
                 seed,
                 require_paths.clone(),
+                data,
             )?;
             if let Some(time) = hotload::modified(&script.path) {
                 mtimes.insert(device.id.clone(), time);
@@ -178,8 +180,8 @@ impl LuaRuntime {
                 }
                 return Ok(false);
             }
-            let data = self.ctx_data(device_id, true)?;
-            match lua_device.call_on_write(data, tag, value.clone()) {
+            self.prepare_ctx_data(device_id)?;
+            match lua_device.call_on_write(tag, value.clone()) {
                 Ok(accepted) => accepted,
                 Err(error) => {
                     self.record_failure(device_id, error.to_string());
@@ -274,10 +276,12 @@ impl LuaRuntime {
             let Some(_) = self.lua_devices.get(device_id) else {
                 return Ok(());
             };
-            let data = self.ctx_data(device_id, false)?;
-            let lua_device = self.lua_devices.get(device_id).unwrap();
-            lua_device.call_on_init(data.clone())?;
-            let writes = ctx::take_writes(&data);
+            self.prepare_ctx_data(device_id)?;
+            let writes = {
+                let lua_device = self.lua_devices.get(device_id).unwrap();
+                lua_device.call_on_init()?;
+                ctx::take_writes(&lua_device.data)
+            };
             self.core
                 .apply_script_writes(device_id, writes)
                 .map_err(|error| Error::Script(error.to_string()))?;
@@ -295,15 +299,20 @@ impl LuaRuntime {
 
     fn run_tick(&mut self, device_id: &str, dt: f64) {
         let result = (|| -> Result<()> {
-            let Some(lua_device) = self.lua_devices.get(device_id) else {
-                return Ok(());
-            };
-            if lua_device.degraded {
-                return Ok(());
+            {
+                let Some(lua_device) = self.lua_devices.get(device_id) else {
+                    return Ok(());
+                };
+                if lua_device.degraded {
+                    return Ok(());
+                }
             }
-            let data = self.ctx_data(device_id, false)?;
-            lua_device.call_on_tick(data.clone(), dt)?;
-            let writes: Vec<ScriptWrite> = ctx::take_writes(&data);
+            self.prepare_ctx_data(device_id)?;
+            let writes: Vec<ScriptWrite> = {
+                let lua_device = self.lua_devices.get(device_id).unwrap();
+                lua_device.call_on_tick(dt)?;
+                ctx::take_writes(&lua_device.data)
+            };
             self.core
                 .apply_script_writes(device_id, writes)
                 .map_err(|error| Error::Script(error.to_string()))?;
@@ -334,48 +343,57 @@ impl LuaRuntime {
         }
     }
 
-    fn ctx_data(&self, device_id: &str, in_on_write: bool) -> Result<Rc<RefCell<CtxData>>> {
-        let device = self
-            .core
-            .model
-            .devices
-            .get(device_id)
-            .ok_or_else(|| Error::Script(format!("unknown device {device_id:?}")))?;
+    fn prepare_ctx_data(&self, device_id: &str) -> Result<()> {
         let snapshot = self
             .core
             .snapshot_device(device_id)
             .ok_or_else(|| Error::Script(format!("unknown device {device_id:?}")))?;
-        let snapshot = snapshot
-            .variable_ids
-            .iter()
-            .cloned()
-            .zip(snapshot.values)
-            .collect::<BTreeMap<_, _>>();
-        let vars = device
-            .variables
-            .iter()
-            .map(|variable| {
-                (
-                    variable.id.clone(),
-                    CtxVar {
-                        data_type: variable.data_type,
-                        owner: variable.owner,
-                        script_override: variable.script_override,
-                        script_writable: variable.script_writable,
-                    },
-                )
-            })
-            .collect();
-        Ok(Rc::new(RefCell::new(CtxData {
-            device_id: device_id.to_string(),
-            snapshot,
-            vars,
-            params: device.cfg.params.clone(),
-            now_s: self.core.clock.now_s(),
-            writes: BTreeMap::new(),
-            in_on_write,
-        })))
+        let lua_device = self
+            .lua_devices
+            .get(device_id)
+            .ok_or_else(|| Error::Script(format!("unknown device {device_id:?}")))?;
+        let mut data = lua_device.data.borrow_mut();
+        data.snapshot = snapshot;
+        data.now_s = self.core.clock.now_s();
+        for slot in &mut data.writes {
+            *slot = None;
+        }
+        data.in_on_write = false;
+        Ok(())
     }
+}
+
+fn new_ctx_data(core: &Runtime, device: &Device) -> Result<Rc<RefCell<CtxData>>> {
+    let snapshot = core
+        .snapshot_device(&device.id)
+        .ok_or_else(|| Error::Script(format!("unknown device {:?}", device.id)))?;
+    let vars: BTreeMap<String, CtxVar> = device
+        .variables
+        .iter()
+        .enumerate()
+        .map(|(index, variable)| {
+            (
+                variable.id.clone(),
+                CtxVar {
+                    index,
+                    data_type: variable.data_type,
+                    owner: variable.owner,
+                    script_override: variable.script_override,
+                    script_writable: variable.script_writable,
+                },
+            )
+        })
+        .collect();
+    let writes: Vec<Option<ScriptWrite>> = (0..vars.len()).map(|_| None).collect();
+    Ok(Rc::new(RefCell::new(CtxData {
+        device_id: device.id.clone(),
+        snapshot,
+        vars,
+        params: device.cfg.params.clone(),
+        now_s: core.clock.now_s(),
+        writes,
+        in_on_write: false,
+    })))
 }
 
 fn gcd(a: u64, b: u64) -> u64 {

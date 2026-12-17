@@ -18,6 +18,8 @@ pub struct LuaDevice {
     pub script: LuaScript,
     pub lua: Lua,
     pub state: Table,
+    pub data: Rc<RefCell<CtxData>>,
+    ctx_api: Table,
     pub manifest: Manifest,
     pub cfg: LuaCfg,
     pub require_paths: Vec<PathBuf>,
@@ -34,6 +36,7 @@ impl LuaDevice {
         cfg: LuaCfg,
         seed: u64,
         require_paths: Vec<PathBuf>,
+        data: Rc<RefCell<CtxData>>,
     ) -> Result<Self> {
         let lua = engine::new_vm(&cfg)?;
         crate::script::install_require(&lua, &require_paths)?;
@@ -45,59 +48,58 @@ impl LuaDevice {
             ));
         }
         let state = lua.create_table()?;
+        let rng = Rc::new(RefCell::new(Rng::new(seed)));
+        let ctx_api = ctx::install(&lua, data.clone(), &state, rng.clone())?;
         Ok(Self {
             id,
             script,
             lua,
             state,
+            data,
+            ctx_api,
             manifest,
             cfg,
             require_paths,
-            rng: Rc::new(RefCell::new(Rng::new(seed))),
+            rng,
             fail_count: 0,
             degraded: false,
             last_error: None,
         })
     }
 
-    pub fn call_on_init(&self, data: Rc<RefCell<CtxData>>) -> Result<()> {
+    pub fn call_on_init(&self) -> Result<()> {
         if !self.manifest.on_init {
             return Ok(());
         }
-        let ctx_table = ctx::install(&self.lua, data, &self.state, self.rng.clone())?;
+        let ctx_table = ctx::call_table(&self.lua, &self.ctx_api)?;
         let function: mlua::Function = self.lua.globals().get("on_init")?;
         function.call::<()>(ctx_table)?;
         Ok(())
     }
 
-    pub fn call_on_tick(&self, data: Rc<RefCell<CtxData>>, dt: f64) -> Result<()> {
+    pub fn call_on_tick(&self, dt: f64) -> Result<()> {
         if !self.manifest.on_tick {
             return Ok(());
         }
-        let ctx_table = ctx::install(&self.lua, data, &self.state, self.rng.clone())?;
+        let ctx_table = ctx::call_table(&self.lua, &self.ctx_api)?;
         let function: mlua::Function = self.lua.globals().get("on_tick")?;
         function.call::<()>((ctx_table, dt))?;
         Ok(())
     }
 
-    pub fn call_on_write(
-        &self,
-        data: Rc<RefCell<CtxData>>,
-        tag: &str,
-        value: Value,
-    ) -> Result<bool> {
+    pub fn call_on_write(&self, tag: &str, value: Value) -> Result<bool> {
         if !self.manifest.on_write {
             return Ok(true);
         }
-        data.borrow_mut().in_on_write = true;
+        self.data.borrow_mut().in_on_write = true;
         let result = (|| {
-            let ctx_table = ctx::install(&self.lua, data.clone(), &self.state, self.rng.clone())?;
+            let ctx_table = ctx::call_table(&self.lua, &self.ctx_api)?;
             let function: mlua::Function = self.lua.globals().get("on_write")?;
             let lua_value = ctx::value_to_lua(&self.lua, &value)?;
             let accepted: LuaValue = function.call((ctx_table, tag.to_string(), lua_value))?;
             Ok(matches!(accepted, LuaValue::Boolean(true)))
         })();
-        data.borrow_mut().in_on_write = false;
+        self.data.borrow_mut().in_on_write = false;
         result
     }
 
@@ -112,12 +114,14 @@ impl LuaDevice {
             ));
         }
         let state = lua.create_table()?;
+        let ctx_api = ctx::install(&lua, self.data.clone(), &state, self.rng.clone())?;
         if !reset_state {
             copy_table_values(&lua, &self.state, &state)?;
         }
         self.script = script;
         self.lua = lua;
         self.state = state;
+        self.ctx_api = ctx_api;
         self.manifest = manifest;
         self.fail_count = 0;
         self.degraded = false;

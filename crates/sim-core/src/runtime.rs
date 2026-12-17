@@ -157,12 +157,7 @@ impl Runtime {
         let Some(device) = self.devices.get_mut(device_id) else {
             return Err(WriteError::UnknownDevice(device_id.to_string()));
         };
-        let Some(index) = device
-            .device
-            .variables
-            .iter()
-            .position(|v| v.id == variable)
-        else {
+        let Some(index) = device.variable_index.get(variable).copied() else {
             return Err(WriteError::UnknownVariable(variable.to_string()));
         };
         let def = &device.device.variables[index];
@@ -186,15 +181,15 @@ impl Runtime {
             return Err(WriteError::UnknownDevice(device_id.to_string()));
         };
         for write in writes {
-            let Some(index) = device
-                .device
-                .variables
-                .iter()
-                .position(|v| v.id == write.variable)
-            else {
+            if let Some(id) = device.variable_ids.get(write.index) {
+                debug_assert_eq!(
+                    id, &write.variable,
+                    "script write index must match its variable id"
+                );
+            }
+            let Some(def) = device.device.variables.get(write.index) else {
                 return Err(WriteError::UnknownVariable(write.variable));
             };
-            let def = &device.device.variables[index];
             let allowed = match def.owner {
                 Owner::Script => true,
                 Owner::Source => def.script_override,
@@ -207,14 +202,14 @@ impl Runtime {
                 .value
                 .coerce_to(def.data_type, "script write")
                 .map_err(|error| WriteError::TypeMismatch(error.to_string()))?;
-            let previous = &device.values[index];
+            let previous = &device.values[write.index];
             let quality = write.quality.unwrap_or(previous.quality);
             let reason = if write.quality.is_some() {
                 write.reason
             } else {
                 previous.quality_reason.clone()
             };
-            device.values[index] = DataValue {
+            device.values[write.index] = DataValue {
                 value,
                 quality,
                 quality_reason: reason,
@@ -321,22 +316,14 @@ impl Runtime {
 
     pub fn value(&self, device_id: &str, variable: &str) -> Option<&DataValue> {
         let device = self.devices.get(device_id)?;
-        let index = device
-            .device
-            .variables
-            .iter()
-            .position(|v| v.id == variable)?;
+        let index = *device.variable_index.get(variable)?;
         device.values.get(index)
     }
 
     pub fn type_of(&self, device_id: &str, variable: &str) -> Option<DataType> {
-        self.devices
-            .get(device_id)?
-            .device
-            .variables
-            .iter()
-            .find(|v| v.id == variable)
-            .map(|v| v.data_type)
+        let device = self.devices.get(device_id)?;
+        let index = *device.variable_index.get(variable)?;
+        device.device.variables.get(index).map(|v| v.data_type)
     }
 }
 

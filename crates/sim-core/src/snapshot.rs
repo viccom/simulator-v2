@@ -15,6 +15,33 @@ pub struct DeviceSnapshot {
 }
 
 impl DeviceSnapshot {
+    /// Build a snapshot from a variable-id table and its values.
+    ///
+    /// Runtime snapshots reuse the id table and index built once per model
+    /// version; this constructor is for tests and for callers that already own
+    /// the two pieces.
+    pub fn new(
+        device_id: impl Into<String>,
+        variable_ids: Vec<String>,
+        values: Vec<DataValue>,
+    ) -> Self {
+        debug_assert_eq!(variable_ids.len(), values.len());
+        let variable_ids = Arc::new(variable_ids);
+        let index = Arc::new(
+            variable_ids
+                .iter()
+                .enumerate()
+                .map(|(index, id)| (id.clone(), index))
+                .collect(),
+        );
+        Self {
+            device_id: device_id.into(),
+            variable_ids,
+            index,
+            values,
+        }
+    }
+
     pub fn get(&self, variable: &str) -> Option<&DataValue> {
         self.index
             .get(variable)
