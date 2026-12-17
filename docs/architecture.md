@@ -647,6 +647,18 @@ DL/T 645 九个从站面**只做过功能 e2e，未做量级压测**（→ T8.2�
 **约 55 ms 自愿阻塞未定位**（`ptrace`/tracingfs 权限受限，→ T8.4 第二阶段；目标档不受影响）；⑤ 全部结论为本机 loopback、
 单客户端，**不可直接外推到公网/高 RTT 或多客户端场景**；串口类协议受 pty 限制，亦不可外推到真机。
 
+### 7.6 日志 sink（D106）
+
+`simulator run` 在模型加载后、DriverManager 启动前安装一次 `tracing` subscriber：
+
+- `log.level` 映射到 per-target 过滤：`info` 只放行 `simulator`/`sim_core`/`sim_lua` 的 info，
+  第三方库默认压到 warn；`debug`/`trace` 才打开 async-opcua 等依赖的完整日志。
+- `log.format: text` 输出人类可读行；`json` 每条事件一行 JSON，字段平铺（`timestamp`/`level`/
+  `target`/`message` 及事件字段）。两者都写 **stderr**。
+- `tracing-log` 兼容层随全局 subscriber 一起安装，依赖里使用 `log` crate 的记录也会进入同一
+  sink；`[simulator] ...` 的 stdout 启动/ready/shutdown 行保持不变，供自动化读取。
+- `log.level`/`log.format` 是重启项，运行中的配置应用会把它们列入 `restart_reasons`。
+
 ## 8. 配置与 schema
 
 ### 8.1 文件布局

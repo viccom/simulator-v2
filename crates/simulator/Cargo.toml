@@ -17,6 +17,8 @@ async-opcua = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-stream = { workspace = true, optional = true }
+tracing.workspace = true
+tracing-subscriber.workspace = true
 serialport = { workspace = true, optional = true }
 snap7-server = { workspace = true, optional = true }
 dlms-cosem-kit = { workspace = true, optional = true }
@@ -320,3 +322,8 @@ required-features = ["modbus", "opcua", "iec104", "lua"]
 name = "quality_projection"
 path = "tests/quality_projection.rs"
 required-features = ["modbus", "lua"]
+
+[[test]]
+name = "logging_e2e"
+path = "tests/logging_e2e.rs"
+required-features = []

@@ -25,6 +25,12 @@ drivers: { ... }
   规范化后必须仍位于 plant 文件目录内，指向目录外的符号链接也会被拒绝（D94/C6）。
 - `rest.enabled: false` 关闭 REST；禁止用 `bind: "off"` 魔法（D26）。
 - `rest.enable_web`：schema 接受，**当前实现仍不读取**（D62）；M7 按 D90 激活为内嵌控制台开关，在那之前设不设都无效果。关闭 REST 用 `rest.enabled: false`。
+- `log.level`：`trace` / `debug` / `info` / `warn` / `error`，默认 `info`。`info` 会显示
+  `simulator` / `sim_core` / `sim_lua` 的 info 记录，但**抑制第三方库的 info**（保留其
+  warn/error），避免默认打开 async-opcua 等库的生命周期噪声；`debug`/`trace` 会打开完整依赖日志。
+- `log.format`：`text` / `json`，默认 `text`。JSON 每条日志一行输出到 **stderr**；
+  `[simulator] ...` 的启动/ready/shutdown 行仍留在 stdout，供脚本和测试读取。
+  `log.level`/`log.format` 改动需要重启（配置应用时归入 `restart_reasons`）。
 
 ## 2. Device 与 Variable
 

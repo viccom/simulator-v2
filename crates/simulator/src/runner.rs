@@ -12,6 +12,12 @@ use crate::rest::RestServer;
 
 pub fn run_plant(path: &str) -> anyhow::Result<()> {
     let model = Arc::new(Model::load(path)?);
+    crate::logging::init(&model.log)?;
+    tracing::debug!(
+        plant = %model.plant.id,
+        model_version = model.model_version,
+        "simulator starting"
+    );
     #[cfg(feature = "lua")]
     validate_lua_model(&model).map_err(|error| anyhow::anyhow!(error.to_string()))?;
     #[cfg(not(feature = "lua"))]

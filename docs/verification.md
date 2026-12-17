@@ -2781,3 +2781,55 @@ CPU 为 `simulant-tick` 线程 `schedstat` run_time ÷ `simulator_ticks_total`�
   目标档 1 轮/秒 CPU 仅约 10%，不受影响。
 - 本轮只压 Lua 因果；其余 9 个协议从站的 100K 量级仍归 T8.2，不能把“有 e2e”写成“已压测”。
 - 保持 D20/D52：每设备独立 VM、独立 `ctx.state`；`ctx` 包装表每回调新建，跨设备状态不共享。
+
+## D106 T8.1 tracing sink（2026-12-17）
+
+**现象/根因**：D102 的 `BadDecodingError` 在两端没有任何输出；`simulator run` 没有安装
+`tracing` subscriber，async-opcua 等依赖的 `tracing` 记录全部被丢弃；`log.level` / `log.format`
+只有 schema 校验和 `restart_reasons`，运行期没有消费者。
+
+**实施**
+
+- 新增 `crates/simulator/src/logging.rs`；`run_plant` 在模型加载后、DriverManager 启动前调用
+  `logging::init(&model.log)`，并发出 `DEBUG simulator::runner: simulator starting` 启动事件。
+- 依赖固定为 `tracing =0.1.44`、`tracing-subscriber =0.3.24`（关闭默认 feature，启
+  `fmt/json/tracing-log`）；`try_init` 同时安装 `tracing-log` 兼容层。
+- level 策略：`info` 放行 `simulator`/`sim_core`/`sim_lua` 的 info，第三方默认 warn；
+  `debug`/`trace` 打开完整依赖日志；`log.format` 的 text/json 都写 stderr。
+- `[simulator] ...` 启动/ready/shutdown 行继续写 stdout，保持 run_smoke/examples 的自动化契约。
+
+**TDD 证据**
+
+- `crates/simulator/src/logging.rs` 单测 **7 passed**：error 过滤、debug 打开第一方/依赖 debug、
+  info 压第三方 info、text 可读、JSON 逐行可解析（字段含 `level`/`message`/事件字段）、
+  非法 level/format 拒绝。
+- `crates/simulator/tests/logging_e2e.rs` 真实子进程 **3 passed**：`error` 不出现 debug 启动行；
+  `debug + text` 出现 `DEBUG ... simulator starting` 且不是 JSON；`debug + json` 每行可
+  `json.loads` 且含该启动事件。
+
+**真实库日志复验（手动探针，不新增测试依赖）**
+
+临时 OPC UA 实例（`log: { level: info, format: text }`，动态端口）接收一段畸形 `GET / ...` 后，
+stderr 只有库层 ERROR、没有 INFO：
+
+```text
+ERROR opcua_core::comms::tcp_types: message type doesn't match anything
+ERROR opcua_core::comms::tcp_types: message type doesn't match anything
+ERROR opcua_server::session::controller: Connection failed while waiting for channel to be established: BadCommunicationError
+```
+
+同一探针改成 `level: debug` 后，stderr 同时出现
+`DEBUG simulator::runner: simulator starting ...` 与 `INFO opcua_server::server: ...`，证明
+debug 确实打开依赖 info/debug；默认 `run_smoke` 还捕获到
+`WARN opcua_crypto::certificate_store: Certificate ... is unknown ...`，证明库层 WARN 也已进入 sink。
+
+**门禁**
+
+- `just gate`：**EXIT=0**（fmt / clippy `-D warnings` / workspace tests / web-test 13 / schema-check ok）。
+- `just gate-full`：**EXIT=0**（112 个测试目标合计 **845 passed / 0 failed / 0 ignored**；
+  full 档 `--lib` **241 passed**；含 `logging_e2e` 3 项）。
+
+**边界**：不实现日志文件轮转、按设备采样、日志 SSE；`simulator check` 不安装 sink（只做静态校验）；
+`log.level`/`log.format` 改动仍是 restart-required；stdout 启动行不受 JSON 格式影响。
+现有各协议模块的 `[component] ...` `eprintln!` 诊断行不在 tracing sink 内，仍按原格式输出；
+本轮没有做全量迁移，以免改变默认输出量并破坏既有运维/测试契约（后续如需统一，应单独立项）。

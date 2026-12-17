@@ -36,6 +36,7 @@ pub mod fins;
 pub mod iec101;
 #[cfg(feature = "iec104")]
 pub mod iec104;
+mod logging;
 pub mod manager;
 #[cfg(feature = "melsec")]
 pub mod melsec;

@@ -1176,12 +1176,25 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 
 | 任务 | 内容 | 优先级 | 状态 |
 |---|---|---|---|
-| T8.1 | 安装 tracing subscriber，让 `log.level` / `log.format` 真正生效 | **P0** | pending |
+| T8.1 | 安装 tracing subscriber，让 `log.level` / `log.format` 真正生效 | **P0** | done |
 | T8.2 | 其余协议从站的 100K 量级压测与结论落表 | P1 | pending |
 | T8.3 | OPC UA 订阅通知速率的剩余差额归因 | P2 | pending |
 | T8.4 | 压低 Lua 每设备每轮 ≈68 µs 的调用固定开销（**D104 剖析 + D105 实施完成**） | **P1** | done |
 
-### T8.1 日志 sink（P0）
+### T8.1 日志 sink（P0，D106 已完成）
+
+**实施结果（D106，2026-12-17）**
+
+- 新增 `crates/simulator/src/logging.rs`：`run_plant` 在模型加载后、DriverManager 启动前安装一次
+  `tracing` subscriber；`tracing =0.1.44` + `tracing-subscriber =0.3.24`（`fmt/json/tracing-log`）。
+- `log.format: text|json` 均写 stderr；JSON 每条事件一行、字段平铺。stdout 的
+  `[simulator] ...` 启动/ready/shutdown 行保持不变。
+- `log.level` per-target：`info` 放行 `simulator`/`sim_core`/`sim_lua`，第三方 info 压到 warn；
+  `debug`/`trace` 打开 async-opcua 等依赖的完整日志。`try_init` 同时安装 `tracing-log`，
+  依赖的 `log` crate 记录也进入同一 sink。
+- TDD：`logging` lib 单测 7 项 + `logging_e2e` 真实子进程 3 项（error 静默、debug text、
+  debug JSON）；`just gate` / `just gate-full` 见 verification.md D106。
+- `log.level`/`log.format` 仍是 restart-required；不实现文件轮转、按设备采样、日志 SSE。
 
 **现象**：D102 的第二个缺陷（客户端 `Array length 1200 exceeds decoding limit 1000` → 关 transport）
 在两端**没有任何输出**：订阅静默停摆、服务端 CPU 照常、同一 session 的 read 照常，只有把
