@@ -106,20 +106,57 @@ async fn the_console_is_embedded_without_external_resources() {
     let h = Harness::new("assets").await;
     let (status, headers, body) = h.get("/");
     assert_eq!(status, 200);
-    assert!(body.contains("simulator-v2 console"));
+    assert!(body.contains("simulator-v2"));
     assert!(body.contains("href=\"/assets/app.css\""));
     assert!(body.contains("src=\"/assets/app.js\""));
-    assert!(headers
-        .to_ascii_lowercase()
-        .contains("content-security-policy"));
+    for needle in [
+        "data-nav=\"overview\"",
+        "id=\"view\"",
+        "id=\"drawer\"",
+        "id=\"modal\"",
+    ] {
+        assert!(body.contains(needle), "index.html must contain {needle}");
+    }
+    assert!(
+        !body.contains("style="),
+        "index.html must not use CSP-blocked inline styles"
+    );
+    let lower_headers = headers.to_ascii_lowercase();
+    assert!(lower_headers.contains("content-security-policy"));
+    assert!(lower_headers.contains("style-src 'self'"));
+    assert!(
+        !lower_headers.contains("unsafe-inline"),
+        "CSP must stay strict (no unsafe-inline)"
+    );
     assert!(headers.contains("text/html"));
 
     let (status, headers, js) = h.get("/assets/app.js");
     assert_eq!(status, 200, "{js}");
     assert!(headers.contains("application/javascript"));
-    for needle in ["If-Match", "EventSource", "config/protocols", "plant-apply"] {
+    for needle in [
+        "If-Match",
+        "EventSource",
+        "config/protocols",
+        "config/device-types",
+        "config/drivers",
+        "scriptOptions",
+        "scriptsForType",
+        "data-script-warning",
+        "脚本与本类型无关联",
+        "mapping-point-options",
+        "data-mapping-field",
+        "data-width",
+        "openCloneDeviceModal",
+        "configuration",
+        "timestamp",
+        "allocated_bindings",
+    ] {
         assert!(js.contains(needle), "app.js must contain {needle}");
     }
+    assert!(
+        !js.contains("style="),
+        "app.js must not emit CSP-blocked inline style attributes"
+    );
     assert!(
         !js.contains("http://") && !js.contains("https://"),
         "no CDN/external calls"
@@ -129,4 +166,13 @@ async fn the_console_is_embedded_without_external_resources() {
     assert_eq!(status, 200);
     assert!(headers.contains("text/css"));
     assert!(css.contains("--accent"));
+    for needle in [
+        ".kpi-grid",
+        ".mapping-editor",
+        ".icon-defs",
+        ".proto-modbus",
+        "[data-width]",
+    ] {
+        assert!(css.contains(needle), "app.css must contain {needle}");
+    }
 }
