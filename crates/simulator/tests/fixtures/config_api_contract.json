@@ -18,6 +18,7 @@
     { "path": "/api/v1/config/drivers/s7_contract", "at": "/driver", "dto": "driver_config" },
     { "path": "/api/v1/config/drivers/s7_contract", "at": "/resolved", "dto": "driver_resolved" },
     { "path": "/api/v1/config/drivers/s7_contract", "at": "/resolved/projected_points/0", "dto": "projected_point" },
+    { "path": "/api/v1/config/drivers/mb1", "at": "/resolved/projected_points/0", "dto": "projected_point" },
     { "path": "/api/v1/config/protocols", "at": "", "dto": "protocol_list" },
     { "path": "/api/v1/config/protocols", "at": "/protocols/0", "dto": "protocol_capability" },
     { "path": "/api/v1/config/protocols", "at": "/protocols/0/faces/0", "dto": "protocol_face" },
@@ -131,7 +132,11 @@
     },
     "projected_point": {
       "required": ["point", "source", "pointer"],
-      "types": { "point": "string", "source": "string", "pointer": "string|null" }
+      "optional": ["address", "type"],
+      "types": {
+        "point": "string", "source": "string", "pointer": "string|null",
+        "address": "string", "type": "string"
+      }
     },
     "projection_warning": {
       "required": ["code", "pointer", "message"],

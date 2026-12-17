@@ -400,7 +400,7 @@ ConfigService（新增；在同一个 DriverManager 锁内编排）
 }
 ```
 
-- MVP 的配置 CRUD 统一使用 `full-model-rebuild`；现有 `/api/v1/drivers/{id}` 仍返回自己的 `live`/`restart-required` 语义，二者不混用。
+- MVP 的配置 CRUD 统一使用 `full-model-rebuild`；**例外**：`PATCH /api/v1/config/drivers/{id}` 的启用开关使用 `driver-toggle`，只启停目标面，不重建其他从站（D96）。现有 `/api/v1/drivers/{id}` 仍返回自己的 `live`/`restart-required` 语义，三者不混用。
 - 成功响应始终带 `model_version` 和 `etag`；`warnings` 用于非阻断提醒，元素为 `{code, message, pointer?, driver_ids?, used_by_devices?, used_by_types?}`（例如 `device_unselected`、`runtime_overlay_discarded`、`shared_script_overwritten`）。
 - 返回驱动配置或 plant 的响应按 §5.7 追加 `redacted_fields`；不得回显密码/密钥。
 - 错误响应沿用 `{"error": "..."}` 兼容形状，并追加 `code`、`details`，以及可选的 `references`、`current_model_version`、`current_etag`、`rollback: "restored" | "failed"`；完整错误契约见 §5.1。
@@ -613,7 +613,7 @@ ConfigService（新增；在同一个 DriverManager 锁内编排）
 }
 ```
 
-- `selected_devices` 是 `devices` + `filter` 得到的配置选择范围（含 disabled）；`active_devices` 是其中 enabled 的子集；`projected_devices` 是实际进入协议投影的设备集合；`projected_points` 是实际投影点位（自动/绑定投影协议为 `source: "variable"`、`pointer: null`；映射型协议为 `source: "mapping"` 及对应选项 pointer）。
+- `selected_devices` 是 `devices` + `filter` 得到的配置选择范围（含 disabled）；`active_devices` 是其中 enabled 的子集；`projected_devices` 是实际进入协议投影的设备集合；`projected_points` 是实际投影点位。绑定型协议（Modbus/IEC104/IEC101/OPC UA）为 `source: "variable"`，`pointer` 指回变量声明位置（`/devices/{id}/variables/{var}`），并带编译后的协议 `address`（如 `unit 1 · holding_register@0 · ab_cd`、`CA 1 · IOA 16640 · TI 13`、`Devices/tank1/level`）与线型 `type`；映射型协议为 `source: "mapping"` 及对应 options pointer，`address`/`type` 由前端从映射行解析（D97）。
 - `transport` 在无法解析或对应 face 未编译时为 `null`；`compiled` 表示当前 face 是否编入二进制。
 - `resolved` 从 `persisted_plant` 计算（配置真相），运行期 overlay 状态不混入；当前状态仍看 `/api/v1/drivers`。C5 前，映射型驱动的 `projected_devices`/`projected_points` 必须如实反映 `persisted_plant` 的映射集合，不得用 `selected_devices` 冒充；若存在运行期 overlay，配置详情仍以持久化基线为准，运行期实际差异看 `/api/v1/drivers`。C5 后越界/悬空映射在保存期即被拒绝。
 

@@ -2262,3 +2262,99 @@ ready: True
 **证据三态**：已验证（上述命令与真实输出、修复前后双向）；未验证（推断）：release 档 OPC UA 首次 poll 的绝对耗时（debug 档 2–11 s，release 预计显著更短，但同一机制不变）；不可达：无——本次改动全部在单进程内完成闭环验证。
 
 ---
+
+---
+
+## D97 绑定型投影地址回填（2026-12-17）
+
+**现象**：演示页「协议从站 → iec104_main / modbus_gw1」的**投影点位**表格，「地址 / 标识」「type」「pointer」三列全是 `—`。用户疑问：这是未投影还是自动投影？
+
+**事实核清**（投影一直在生效）：
+- 后端 `GET /api/v1/config/drivers/{iec104_main,modbus_gw1}` 的 `resolved` 返回 `selected/active/projected_devices = [tank1, tank2]`、`projected_points` **8 条**。
+- 线上实证：`Modbus TCP holding[0..1]` 读回 `41ebdbea` = **29.482**（f32）；IEC104 发 `C_IC_NA_1`（QOI=2）收到 **8 个 M_ME_NC_1 短帧**（`…8403 0001 0001 …`）。
+- 即 tank 类型变量自带 `bindings.modbus`（`kind: holding_register, address: 0/2/4/6`）与 `bindings.iec104`，走的是**绑定驱动的自动投影**（D93 规则），不是未投影，也不需要手工映射。
+
+**显示空白的根因**：
+1. `config_service.rs::projected()` 四个绑定型分支把 `"pointer": Value::Null` 写死（Modbus/IEC104/IEC101/OPC UA），且没有地址/线型字段——`ModbusMap::build` 解析出的 `ModbusPoint{kind,address,unit_id,data_type,byte_order}` 与 `Iec104Point{ca,ioa,ti,data_type,writable}` 被丢弃。
+2. `app.js::mappingInfo()` 第一行 `if (point.source !== 'mapping' …) return {address:'—', type:'—'}`，绑定型直接早退。
+3. M7 冻结契约原文即「自动/绑定投影协议 `source:"variable"`、`pointer: null`」，所以这是**设计一致的已知空白**，非回归。
+
+**修复**（地址必须由后端给：块基址、自动分配 IOA、unit_id/byte_order 缺省链只在编译后的 map 里）：
+- `config_service.rs`：新增 `variable_pointer()`/`wire_name()`/`iec_address()`；Modbus `address = "unit {u} · {kind}@{addr}[ · {byte_order}]"`、IEC104/101 `address = "CA c · IOA i · TI t[ · RW]"`、OPC UA `address = "Devices/{dev}/{var}"`；`type` 取 map 解析出的**线型**；`pointer` 改为 `/devices/{id}/variables/{var}`（与各 map 自身校验错误同形）。映射型分支不变。
+- `app.js`：`mappingInfo()` 优先用后端 `address`/`type`；映射型仍按 options pointer 解析；两者皆缺时退回类型库 `type`。
+- 契约：`projected_point` 增 `optional: [address, type]`；夹具新增 `/api/v1/config/drivers/mb1` 的 `resolved/projected_points/0` 路径；`config_crud_e2e` 加逐字断言。
+
+**验证（真实输出）**
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -j 2 -p simulator --test config_crud_e2e` | **18 passed / 0 failed**（含新逐字断言 + 契约 DTO 校验） |
+| `cargo test -j 2 -p simulator --test web_e2e`（+ `disabled_projection --features "modbus,s7,rest"`） | **3 passed** / **1 passed** |
+| `just gate` | **EXIT=0**（fmt / clippy -D warnings / workspace tests / web-test 13 / schema-check） |
+| 演示实机 API（新二进制） | `modbus_gw1`：`{"address":"unit 1 · holding_register@0 · ab_cd","pointer":"/devices/tank1/variables/inflow","type":"f32"}`；`iec104_main`：`{"address":"CA 1 · IOA 1 · TI 13", …}`；`opcua_main`：`{"address":"Devices/tank1/inflow", …}` |
+| 演示实机 Chromium CDP（`proj3.mjs`） | **12/12 检查通过**：三面各 8 行，地址/type/pointer 三列非 `—`，console error 0 |
+
+**证据三态**：已验证（上表全部命令与真实输出；映射型分支由 `config_crud_e2e` 既有 8 条断言覆盖，未退化）。未验证：S7/PPI/EIP/MELSEC/FINS/DLMS/PMU/DLT645 等映射型面的前端地址列渲染（演示配置未启这些面；逻辑与修复前一致，且契约已覆盖 `s7_contract`）。
+
+---
+---
+
+## D98 实时页改版 + 4 位小数（2026-12-17）
+
+**需求**：① 实时值小数最多 4 位；② `/live` 按 `/types` 的左右分栏改版（左设备卡片、右选中设备实时数据），保留表头与全部过滤，并处理「设备点位过多」（每页 ≤100 + 表格最大高度内滚动）。
+
+**实现**
+1. `app.js` `fmt()` 收敛小数位：非零四舍五入 4 位、整数原样、接近 0 退化 3 位有效数字（不把实时读数显示成假 0）。`sim_time`（3 位）与 `last frame`（1 位）等统计量不是点位值，保持原样。
+2. `/live` 重写为 `grid side-main`：左栏 `.live-device-list`（`全部设备` + 每设备卡片：类型/变量数/匹配数/质量徽标/禁用提示），右栏保留原 8 列表头 + 搜索 + 质量 + `仅 client / RW`，去掉与左栏重复的设备 `<select>`。
+3. 分页 `LIVE_PAGE_SIZE = 100`：**先展平点位再分页、然后重新分组**，单设备跨页时组头显示「本页 100 点 / 共 250 匹配」；分页条 `#live-pager` 上/下页 + 页码；筛选/换设备/换质量都回到第 1 页。
+4. 滚动：`.live-table-wrap { max-height: 560px; overflow: auto }` + `.live-table thead th { position: sticky }`，左栏同样 `max-height: 560px` 独立滚动。
+5. 左栏匹配计数走 `matchesLiveFilter(..., { ignoreDevice: true })`：否则选中一台设备后其余设备在左栏全显示 0 匹配。
+6. 保留 SSE 就地更新（`updateValueCells` 只写 `[data-value-cell]`/`[data-quality-cell]`），分页与筛选不打断 200 ms 刷新。
+
+**过程中发现并修复的真实缺陷**（已验证）
+- 首轮 CDP 验收 32/33，唯一失败项是「SSE 值未推进」。**根因**：重写时替换区间覆盖了 `liveRows()` 到 `renderLive()` 之间的 `updateValueCells()` / `updateDeviceValueCells()` 两个函数定义，调用点仍在 → `sse_parse: updateValueCells is not defined`，异常被 `startSse` 的 `try/catch` 吞成告警条，帧照常到达而表格冻结。
+- **为什么没被既有门禁拦住**：`node --check` 只查语法；`web_e2e` 的符号清单里没有这两个名字。已从 `git show HEAD` 精确恢复函数，并在 `web_e2e` 增加必需符号/样式守卫：`function updateValueCells`、`function updateDeviceValueCells`、`LIVE_PAGE_SIZE`、`live-device-item`、`live-pager`、`.live-device-list`、`.live-table-wrap`、`.pager`。
+- **守卫双向验证**：`sed` 移除 `function updateValueCells() {` → `app.js must contain function updateValueCells` **FAILED**；恢复 → **1 passed**。
+
+**验证（真实输出）**
+
+| 命令 / 探针 | 结果 |
+|---|---|
+| `just gate` | **EXIT=0**（fmt / clippy `-D warnings` / workspace tests / web-test 13 / schema-check ok） |
+| `cargo test -j 2 -p simulator --test web_e2e` | **1 passed**（含上述 8 个新守卫） |
+| 演示实机 CDP `live.mjs` | **pass=33 fail=0**，console error `none` |
+| — 分栏/小数（demo plant） | `grid.side-main` ✓、左栏 3 项（全部 + tank1 + tank2）✓、右栏头「全部设备」✓、8 行 + 2 组头 ✓、8 列表头保留 ✓、搜索/质量/RW 保留 ✓、旧 `<select>` 移除 ✓、`max-height 560px + overflow auto` ✓、`thead position: sticky` ✓、值形如 `28.1182 / 5.3554`（≤4 位）✓ |
+| — 设备选择 | 选 `tank1` → 头切 `tank1`、`4 匹配点位`、仅 tank1 组、左栏高亮 ✓ |
+| — 过滤 | 搜索 `level` → 2 行且首行 `level` ✓；质量 `bad` → 1 行且按钮 active ✓ |
+| — SSE | `28.0018,0,5.3772,…` → 2.2 s 后 `28.0316,0,5.3943,…`（就地更新，行数稳定）✓ |
+| — 500 点分页（`page-bench`：250 变量 × 2 设备） | 第 1 页 100 行、`第 1 / 5 页 · 每页 100 · 共 500 匹配点位`、首页「上一页」禁用/「下一页」可点 ✓；第 2 页 100 行且 `v100..v199` 连续 ✓；组头 `本页 100 点 / 共 250 匹配` ✓；切到 `small1` 回到第 1 页（`1 / 3 页 · 共 250`）✓ |
+| — `EventSource` 注入探针 | 8 s 内 `frames.values=40`、`errs=[]`、告警条 `class="alert-banner hidden"`、DOM `28.0437` 与最新帧 `v=28.04370843913708` 一致 |
+
+**证据三态**：已验证（上表全部命令与真实输出；含 500 点实例的分页实证与守卫双向验证）。未验证：窄屏（≤900px）下 `side-main` 折叠为单列后的观感——既有响应式规则会把两栏堆叠，本轮未做五档视口复测；写值后 `notifySave` 在分页表中的定位。不可达：无。
+
+---
+---
+
+## D99 实时页单设备化（2026-12-17）
+
+**需求**：去掉「全部设备」聚合选项——几百设备 × 每台上百变量时聚合表视觉不可用。
+
+**实现**
+1. `liveSelectedDevice()` 成为单一裁决：`state.liveFilter.device` 有效则用它，否则回落到第一台有匹配点位的设备（首次进入/设备被删/筛选无匹配时页面始终显示一台设备，不再渲染跨设备混合表）。
+2. `liveGroups()` 恒返回 0 或 1 组；分组表头行（`.group-row`）与其 CSS 全部删除（单设备视图下是冗余）。
+3. `matchesLiveFilter()` 删除设备谓词：作用域已由 `liveGroups()` 判定，重复判会在存 id 失效时把右栏清空；左栏计数走 `liveMatchCount()`（不含设备条件）。
+4. 分页文案：`第 x / y 页 · 每页 100 · 本设备 N 个匹配点位`，单页为 `本设备共 N 个匹配点位`。
+5. 配套：设备数 ≥10 时左栏加独立设备搜索框（`state.liveDeviceQuery`，匹配 id/type/name）；点位搜索优先匹配裸变量名，仍兼容 `dev.var`。空搜索结果保留带 `id="live-devices"` 的容器，否则清空搜索框无法恢复列表。
+6. `web_e2e` 守卫清单加 `liveSelectedDevice`。
+
+**验证（真实输出）**
+
+| 场景 | 结果 |
+|---|---|
+| 规模实例（151 设备 / 850 点，含一台 250 点宽设备）CDP | **23 passed / 0 failed**：无「全部设备」项与空 id 按钮；默认选中 `dev_000` 且右栏只有该设备 4 点；rail 搜索 `dev_12` → 精确过滤到 `dev_120..dev_129` 且选中设备/表格不变；搜索无匹配 → 容器保留、清空恢复 151 项；选 `wide1` → 100 行/页、`第 1/3 页 · 本设备 250`，尾页 50 行从 `v200` 起、下一页禁用；点位搜索 `v201` 命中 1 行、`p0` 在 wide1 下 0 行（无跨设备泄漏）；console error `none` |
+| 演示实机（2 设备）CDP | rail 仅 `tank1`/`tank2`（无聚合项）、无设备搜索框（<10 台）、默认 `tank1` 4 点、值 ≤4 位小数、SSE 2.2 s 内 `31.8355,0,5.6649 → 31.5543,0,5.6878` 就地更新 |
+| 写值链路复验 | 表内 `写值` 按钮 `tank1.valve_cmd` 存在，点击打开 `写值 · tank1.valve_cmd` 弹窗（`#write-input` / `提交写值` 就位） |
+| 守卫 | `cargo test -j 2 -p simulator --test web_e2e` **1 passed**（`liveSelectedDevice` 入符号清单） |
+| `just gate` | **EXIT=0** |
+
+**证据三态**：已验证（上表全部命令与真实输出）。未验证：>1000 台设备时左栏渲染性能（151 台实测流畅，未做更大规模压测）。不可达：无。

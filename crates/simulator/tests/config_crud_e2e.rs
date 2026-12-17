@@ -459,6 +459,19 @@ async fn driver_crud_reports_resolved_and_actual_status() {
             .len(),
         2
     );
+    // A binding-driven face reports the address the compiled map resolved, not
+    // just the point name: the console shows this column, and it cannot
+    // re-derive block bases or auto-allocated addresses from the YAML itself.
+    assert_eq!(
+        detail.json()["resolved"]["projected_points"][0],
+        json!({
+            "point": "dev1.value",
+            "source": "variable",
+            "pointer": "/devices/dev1/variables/value",
+            "address": "unit 1 · holding_register@0 · ab_cd",
+            "type": "u16",
+        })
+    );
 
     let disable = h.request(
         "PATCH",

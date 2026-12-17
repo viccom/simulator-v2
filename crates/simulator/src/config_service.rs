@@ -630,6 +630,23 @@ struct Projection {
     warnings: Vec<Value>,
 }
 
+/// Where a binding-driven point is declared. Same convention the compiled maps
+/// use for their own validation errors, so a resolved row and a `check` failure
+/// point the operator at the same place.
+fn variable_pointer(device: &str, variable: &str) -> String {
+    format!("/devices/{device}/variables/{variable}")
+}
+
+/// The wire spelling a map entry carries (`"holding_register"`, `"f32"`,
+/// `"ab_cd"`), taken from the same serde renames the config file accepts so the
+/// console and the YAML can never disagree.
+fn wire_name<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|name| name.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 fn projected(
     model: &Model,
     driver_id: &str,
@@ -645,10 +662,21 @@ fn projected(
                 .points
                 .iter()
                 .map(|point| {
+                    let mut address = format!(
+                        "unit {} · {}@{}",
+                        point.unit_id,
+                        wire_name(&point.kind),
+                        point.address
+                    );
+                    if !point.kind.is_bit() {
+                        address.push_str(&format!(" · {}", wire_name(&point.byte_order)));
+                    }
                     json!({
                         "point": format!("{}.{}", point.device, point.variable),
                         "source": "variable",
-                        "pointer": Value::Null,
+                        "pointer": variable_pointer(&point.device, &point.variable),
+                        "address": address,
+                        "type": wire_name(&point.data_type),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -668,7 +696,9 @@ fn projected(
                     json!({
                         "point": format!("{}.{}", point.device, point.variable),
                         "source": "variable",
-                        "pointer": Value::Null,
+                        "pointer": variable_pointer(&point.device, &point.variable),
+                        "address": iec_address(point.ca, point.ioa, point.ti, point.writable),
+                        "type": point.data_type.as_str(),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -688,7 +718,14 @@ fn projected(
                     json!({
                         "point": format!("{}.{}", point.device, point.variable),
                         "source": "variable",
-                        "pointer": Value::Null,
+                        "pointer": variable_pointer(&point.device, &point.variable),
+                        "address": iec_address(
+                            u16::from(point.ca),
+                            point.ioa,
+                            point.ti,
+                            point.writable
+                        ),
+                        "type": point.data_type.as_str(),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -707,7 +744,12 @@ fn projected(
                         json!({
                             "point": format!("{}.{}", device.id, variable.id),
                             "source": "variable",
-                            "pointer": Value::Null,
+                            "pointer": variable_pointer(&device.id, &variable.id),
+                            // The NodeId's string identifier. The namespace index
+                            // is assigned per server, so it is not part of the
+                            // address the operator configures.
+                            "address": format!("Devices/{}/{}", device.id, variable.id),
+                            "type": variable.data_type.as_str(),
                         })
                     })
                 })
@@ -751,6 +793,15 @@ fn projected(
             })
         }
     }
+}
+
+/// `CA 1 · IOA 16640 · TI 13`, with the write access the 104/101 maps resolved.
+fn iec_address(ca: u16, ioa: u32, ti: u8, writable: bool) -> String {
+    let mut address = format!("CA {ca} · IOA {ioa} · TI {ti}");
+    if writable {
+        address.push_str(" · RW");
+    }
+    address
 }
 
 fn devices_from_points(points: &[Value]) -> BTreeSet<String> {

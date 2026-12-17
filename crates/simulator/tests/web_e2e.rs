@@ -166,6 +166,16 @@ async fn the_console_is_embedded_without_external_resources() {
         "configuration",
         "timestamp",
         "allocated_bindings",
+        // The live page updates its cells in place from the SSE frame, and one
+        // rewrite dropped those two definitions silently - the stream kept
+        // arriving while the table froze. Pinning the names turns that class of
+        // regression into a red gate.
+        "function updateValueCells",
+        "function updateDeviceValueCells",
+        "LIVE_PAGE_SIZE",
+        "live-device-item",
+        "live-pager",
+        "liveSelectedDevice",
     ] {
         assert!(js.contains(needle), "app.js must contain {needle}");
     }
@@ -188,6 +198,11 @@ async fn the_console_is_embedded_without_external_resources() {
         ".icon-defs",
         ".proto-modbus",
         "[data-width]",
+        // Live page: the device rail and the table body scroll on their own
+        // and the header sticks, so a 250-point device stays readable.
+        ".live-device-list",
+        ".live-table-wrap",
+        ".pager",
     ] {
         assert!(css.contains(needle), "app.css must contain {needle}");
     }
