@@ -9,10 +9,13 @@ clippy:
 test:
     cargo test -j 2 --workspace
 
+web-test:
+    node --test crates/simulator/web/test/generation.test.mjs
+
 schema-check:
     python3 tools/check_schema.py
 
-gate: fmt clippy test schema-check
+gate: fmt clippy test web-test schema-check
 
 m3-e2e:
     cargo test -j 2 -p simulator --test modbus_e2e

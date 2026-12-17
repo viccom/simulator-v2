@@ -130,11 +130,27 @@ async fn the_console_is_embedded_without_external_resources() {
     );
     assert!(headers.contains("text/html"));
 
+    // The generation tracker is its own ES module so its ordering rule can be
+    // unit-tested directly (`just web-test`); the console must actually load it
+    // through the same origin, and the server must serve it under the same CSP.
+    let (status, headers, tracker) = h.get("/assets/generation.js");
+    assert_eq!(
+        status, 200,
+        "the tracker must be served like the other assets"
+    );
+    assert!(headers.contains("application/javascript"));
+    assert!(tracker.contains("createGeneration"));
+    assert!(tracker.contains("adoptServer"), "{tracker}");
+
     let (status, headers, js) = h.get("/assets/app.js");
     assert_eq!(status, 200, "{js}");
     assert!(headers.contains("application/javascript"));
     for needle in [
         "If-Match",
+        "assets/generation.js",
+        "createGeneration",
+        "applyGeneration",
+        "runWrite",
         "EventSource",
         "config/protocols",
         "config/device-types",

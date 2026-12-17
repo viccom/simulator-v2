@@ -27,6 +27,7 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route("/", get(index))
         .route("/index.html", get(index))
         .route("/assets/app.js", get(app_js))
+        .route("/assets/generation.js", get(generation_js))
         .route("/assets/app.css", get(app_css))
         .route("/api/v1/config/protocols", get(protocols))
         .route("/api/v1/config/scripts", get(script_list))
@@ -142,6 +143,23 @@ async fn app_css(State(state): State<Arc<AppState>>) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     with_web_headers(([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)).into_response()
+}
+
+/// The generation tracker, kept in its own module so the ordering rule it
+/// implements is unit-testable under `node --test` without a DOM. The console
+/// imports it as a real ES module (`script-src 'self'` still applies).
+async fn generation_js(State(state): State<Arc<AppState>>) -> Response {
+    if !web_enabled(&state) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    with_web_headers((
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        GENERATION_JS,
+    ))
+    .into_response()
 }
 
 fn with_web_headers(response: impl IntoResponse) -> Response {
@@ -1357,4 +1375,5 @@ fn variable_json(variable: &sim_core::model::VariableDef, origin: &str) -> Value
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
+const GENERATION_JS: &str = include_str!("../web/generation.js");
 const APP_CSS: &str = include_str!("../web/app.css");

@@ -126,7 +126,7 @@ cargo run -j 2 -p simulator -- run examples/plant.example.yaml
 
 示例使用非特权端口：Modbus `1502`、OPC UA `4840`、IEC104 `2404`、REST `28080`；启动日志会打印每个驱动实际绑定的地址。e2e 测试全部使用 `127.0.0.1:0` 动态端口，不依赖固定端口表。
 
-`just gate` 包含 `fmt`、`clippy -D warnings`、workspace 测试与 schema 校验；`just gate-full` 额外跑 feature matrix（minimal 档 clippy + build + test、default、full、`modbus-rtu`，并断言 default 档不含 `serialport`）、M3/M4/M5 协议 e2e（含第三方 IEC104 master、RTU 用 `socat` pty）与 feature 裁剪错误路径。集成测试用 `[[test]] required-features` 声明依赖的 feature，因此裁剪档只编译与自身相关的测试。schema 脚本单独运行时需要 `pyyaml` 与 `jsonschema`：
+`just gate` 包含 `fmt`、`clippy -D warnings`、workspace 测试、内嵌控制台的 `node --test` 单测（`web/test/`，直接测浏览器实际 import 的模块）与 schema 校验；`just gate-full` 额外跑 feature matrix（minimal 档 clippy + build + test、default、full、`modbus-rtu`，并断言 default 档不含 `serialport`）、M3/M4/M5 协议 e2e（含第三方 IEC104 master、RTU 用 `socat` pty）与 feature 裁剪错误路径。集成测试用 `[[test]] required-features` 声明依赖的 feature，因此裁剪档只编译与自身相关的测试。schema 脚本单独运行时需要 `pyyaml` 与 `jsonschema`：
 
 ```bash
 just schema-check

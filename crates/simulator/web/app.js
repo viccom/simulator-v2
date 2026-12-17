@@ -1,3 +1,5 @@
+import { createGeneration } from '/assets/generation.js';
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const view = $('#view');
@@ -253,8 +255,9 @@ function notifySave(prefix, result) {
 
 function fail(error) {
   state.alert = { ...error, level: 'bad' };
-  if (error.current_etag) state.etag = error.current_etag;
-  if (error.current_model_version !== undefined) state.modelVersion = error.current_model_version;
+  // A 409 carries the server's live generation. Adopting it through the tracker
+  // also invalidates every response still in flight from before this change.
+  if (error.current_etag) applyGeneration(null, { etag: error.current_etag }, true);
   updateHeader();
   updateAlert();
 }
@@ -306,13 +309,43 @@ document.addEventListener('keydown', (event) => {
 
 /* ---------- API client ---------- */
 
+// One tracker orders every response against the generation it may not undo.
+const generation = createGeneration();
+
+function applyGeneration(token, data, fromServerError) {
+  const settled = fromServerError ? generation.adoptServer(data) : generation.apply(token, data);
+  if (settled.etag !== null) {
+    state.etag = settled.etag;
+    state.bootId = settled.bootId;
+    state.modelVersion = settled.modelVersion;
+  } else if (data && typeof data.model_version === 'number') {
+    // A response with no etag (the values stream, /api/v1/model) still observes
+    // the live model version. Show it, but it asserts no generation: only an
+    // etag feeds If-Match, so it can never strand the operator on a version the
+    // server has already moved past.
+    state.modelVersion = data.model_version;
+  }
+  return settled;
+}
+
 async function api(path, options = {}) {
+  // Writes are serialized on one chain, so a double click or a save racing an
+  // event-driven refresh cannot send two If-Match values derived from the same
+  // generation.
+  if (options.write) return generation.runWrite(() => request(path, options, 'write'));
+  return request(path, options, 'read');
+}
+
+async function request(path, options, kind) {
   const headers = {};
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
   if (options.write) {
     if (!state.etag) await refreshStatus();
     headers['If-Match'] = `"${state.etag}"`;
   }
+  // Token taken at issue time, which is what makes an "older response" mean
+  // "sent earlier", regardless of the order the answers arrive in.
+  const token = generation.begin(kind);
   let response;
   try {
     response = await fetch(path, {
@@ -326,9 +359,7 @@ async function api(path, options = {}) {
   const text = await response.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
-  if (data.etag) state.etag = data.etag;
-  if (data.model_version !== undefined) state.modelVersion = data.model_version;
-  if (data.boot_id) state.bootId = data.boot_id;
+  applyGeneration(token, data, false);
   if (!response.ok) {
     throw {
       ...data,
@@ -350,9 +381,6 @@ async function refreshStatus() {
     api('/api/v1/values'),
   ]);
   state.status = status;
-  state.etag = status.etag || state.etag;
-  state.bootId = status.boot_id || state.bootId;
-  state.modelVersion = status.model_version;
   state.ready = !!status.ready;
   state.features = features.features || [];
   state.model = model;
@@ -2013,7 +2041,7 @@ async function action(name, data, element) {
       openWriteModal(data.device, data.variable);
     } else if (name === 'reload-config') {
       const report = await api('/api/v1/config/reload', { method: 'POST' });
-      state.etag = report.etag || state.etag;
+      applyGeneration(null, report, true);
       notify(`已从磁盘重载 · model ${report.model_version} · warnings ${(report.warnings || []).length}`);
       invalidateConfig();
       await refreshAll();
@@ -2080,7 +2108,10 @@ function onValuesFrame(frame) {
   const previous = state.modelVersion;
   state.values = frame;
   state.lastValuesAt = Date.now();
-  if (frame.model_version !== undefined) state.modelVersion = frame.model_version;
+  // A values frame carries model_version but no etag, so it observes the live
+  // version without being able to establish a generation — the tracker keeps
+  // that distinction in one place.
+  applyGeneration(null, frame, false);
   if (previous !== null && previous !== state.modelVersion) {
     refreshStatus().then(renderRoute).catch(fail);
     return;
