@@ -524,18 +524,12 @@ async function renderOverview() {
       <div class="meta-cell"><div class="k">Time scale</div><div class="v mono">×${esc(state.simulation.time_scale ?? 1)}</div></div>
       <div class="meta-cell"><div class="k">模型版本</div><div class="v">${state.modelVersion ?? '—'} <span class="etag">${esc(state.etag || '-')}</span></div></div>
     </div>
-    <div class="grid main-side">
-      <div class="stack">
-        <section class="panel">
-          ${panelHead('驱动运行', state.drivers.length, '配置启用态与运行态分开显示；动态端口以实际 bind 为准', '<a class="btn ghost sm" href="#/drivers">全部从站 ›</a>')}
-          ${state.drivers.length ? `<div class="table-wrap"><table class="data compact"><thead><tr><th>从站</th><th>协议 / 传输</th><th>运行态</th><th>实际绑定</th><th class="right">设备 / 点位</th><th class="right">操作</th></tr></thead><tbody>${driverRowsHtml}</tbody></table></div>` : empty('暂无协议从站。新建一个从站开始投影。')}
-        </section>
-        <section class="panel">
-          ${panelHead('运行事件', '内存 · 200', '来自 /api/v1/events/stream，仅当前页面保留', '<a class="btn ghost sm" href="#/config">配置与事件 ›</a>')}
-          <div class="event-list">${events || empty('暂无事件')}</div>
-        </section>
-      </div>
-      <div class="stack">
+    <div class="stack">
+      <section class="panel">
+        ${panelHead('驱动运行', state.drivers.length, '配置启用态与运行态分开显示；动态端口以实际 bind 为准', '<a class="btn ghost sm" href="#/drivers">全部从站 ›</a>')}
+        ${state.drivers.length ? `<div class="table-wrap"><table class="data compact"><thead><tr><th>从站</th><th>协议 / 传输</th><th>运行态</th><th>实际绑定</th><th class="right">设备 / 点位</th><th class="right">操作</th></tr></thead><tbody>${driverRowsHtml}</tbody></table></div>` : empty('暂无协议从站。新建一个从站开始投影。')}
+      </section>
+      <div class="overview-pair">
         <section class="panel">
           ${panelHead('实时质量', `${quality.bad + quality.uncertain} 异常`, '从值快照派生，不是设备级 degraded 字段', '<a class="btn ghost sm" href="#/live">实时数据 ›</a>')}
           <div class="panel-body">
@@ -545,12 +539,8 @@ async function renderOverview() {
           </div>
         </section>
         <section class="panel">
-          ${panelHead('快捷入口')}
-          <div class="panel-body"><div class="quick-list">
-            <button class="quick-item" data-action="device-new"><span class="qi-icon">${icon('i-cpu')}</span><span><strong>新建设备</strong><span>选择类型、脚本与协议绑定</span></span>${icon('i-chevron', 'arrow')}</button>
-            <button class="quick-item" data-action="driver-new"><span class="qi-icon">${icon('i-plug')}</span><span><strong>新建协议从站</strong><span>按能力表选择协议面与 transport</span></span>${icon('i-chevron', 'arrow')}</button>
-            <a class="quick-item" href="#/live"><span class="qi-icon">${icon('i-activity')}</span><span><strong>打开实时数据</strong><span>SSE 200 ms · 写值与质量视图</span></span>${icon('i-chevron', 'arrow')}</a>
-          </div></div>
+          ${panelHead('运行事件', '内存 · 200', '来自 /api/v1/events/stream，仅当前页面保留', '<a class="btn ghost sm" href="#/config">配置与事件 ›</a>')}
+          <div class="event-list">${events || empty('暂无事件')}</div>
         </section>
       </div>
     </div>`;

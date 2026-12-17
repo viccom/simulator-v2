@@ -852,7 +852,10 @@ crates/simulator/web/
 2. **驱动运行表**（来自 `GET /api/v1/drivers`）：id、protocol/transport、配置 `enabled`、运行 `state`、实际 `bind`、设备数、点数、`last_error`、`apply_mode`；提供快捷 `stop`/`start`/`reload` 和跳转驱动详情入口。
 3. **实时质量概览**：从 `/api/v1/values` 初始帧和 SSE 统计 `Bad`/`Uncertain` 点位，列出设备、点位、`quality_reason`、最后时标。**不展示**不存在的设备级 degraded 字段。
 4. **运行事件**：订阅 `/api/v1/events/stream`，在页面内存 ring（例如最近 200 条）显示 `driver_started/stopped/failed`、`config_applied/rejected` 的时间、driver、message；不写磁盘、不做历史。
-5. **快捷入口**：新建设备、新建驱动、打开实时数据。
+
+布局（2026-12-17 定稿）：驱动运行表整宽在上，**实时质量**与**运行事件**以 `.overview-pair` 两列等宽等高（`align-items: stretch`）并排在下方，≤1180px 退化为单列；卡片内滚动区 `flex: 1`，两栏底部对齐不留空白。
+
+原设计的第 5 项**快捷入口已删除**：页面头部已有「新建从站」，各面板页眉也各带「全部从站 ›」「实时数据 ›」「配置与事件 ›」跳转，独立入口卡与之重复，且删除后底部会留下空白，故一并重排。
 
 ### 6.4 页面二：设备（`#/devices` 与 `#/devices/:id`）
 

@@ -2360,3 +2360,33 @@ ready: True
 | `just gate` | **EXIT=0** |
 
 **证据三态**：已验证（上表全部命令与真实输出）。未验证：>1000 台设备时左栏渲染性能（151 台实测流畅，未做更大规模压测）。不可达：无。
+
+---
+
+## D100 总览页删除快捷入口并重排（2026-12-17）
+
+**需求**：总览页「快捷入口」卡片没有意义，删除；删除后的区域重排，不得出现空白、不对齐。
+
+**实现**
+1. `renderOverview` 删除 `panelHead('快捷入口')` + `.quick-list` 整段，`app.css` 删除全部 `.quick-*` 规则（8 行）。入口无损失：页头「新建从站」保留，三个面板页眉各带「全部从站 ›」「实时数据 ›」「配置与事件 ›」。
+2. 结构由 `grid main-side`（左：驱动运行 + 运行事件；右：实时质量 + 快捷入口）改为 `stack`：驱动运行表整宽在上，`.overview-pair` 两列（实时质量 / 运行事件）在下。
+3. 等高对齐：`.overview-pair { align-items: stretch }` + `> .panel { display: flex; flex-direction: column }` + 内容区 `flex: 1`（`.panel-body`、`.event-list`）。事件栏内容比质量栏少一截时底部仍齐平，不留参差空白。
+4. 响应式：≤1180px 两列退化单列（复用既有断点）。
+
+**验证（真实输出）**
+
+| 场景 | 结果 |
+|---|---|
+| 演示实机 28080（2 设备 / 8 点 / 3 从站）CDP | @1920 与 @1440：驱动运行 266px 整宽，实时质量 **186px / bottom 874** = 运行事件 **186px / bottom 874**（等高且底边对齐）✓；`quickLeft: false`（页面不再含「快捷入口」）✓ |
+| 规模实机 28098（151 设备 / 850 点 / 1 从站）CDP | @1920 / @1440 两栏 **186/186**，bottom **764/764** ✓ |
+| 单列退化 | 断点 ≤1180px 生效：两实例在 @1180 / @1024 / @860 / @560 均为堆叠（实时质量 186 + 运行事件 141，bottom 依次相接、`gapBelowPair: 0`，不留缝）✓ |
+| 横向溢出 | 规模实例六档（1920/1440/1180/1024/860/560）与演示实例四档（1920/1440/1180/560）全部 `overflowX: false`，`body.scrollWidth ≤ innerWidth`（1920→1920、1440→1440、1180→1165、1024→1009、860→845、560→545）✓ |
+| 空态不塌陷 | 演示实机 DOM 注入「暂无事件」/「全部点位 Good。」并反证生效（`evRows: 0`、`qItems: 0`、`event-list` 确为 empty markup）：@1440 两栏仍 **186/186**、bottom **874/874**；@860 堆叠仍 186/141；两者 `gapBelowPair: 0`（面板不塌陷、底部不留白）✓ |
+| console | 两实例全部视口档位 `CONSOLE_ERRORS []` ✓ |
+| 视觉复核 | 1440×950 整页截图（demo + bench）：四张 KPI、meta 条、整宽驱动运行表、等高两栏，无空白块、无错位 |
+| 服务一致性 | `curl /assets/app.js`、`/assets/app.css` 与磁盘 `diff` **MATCHES**（`include_str!` 内嵌，演示二进制即当前源码） |
+| 守卫 | `web_e2e` 新增 3 条：`app.css` 含 `.overview-pair`、`app.js` 含 `overview-pair`、`app.js` **禁止**出现「快捷入口」。三条逐一反证：CSS 改名 → `panicked … app.css must contain .overview-pair`；JS 改名 → `app.js must contain overview-pair`；注入「快捷入口」→ `app.js must not resurrect the overview quick-links panel`；恢复后 **1 passed** |
+| `just gate` | **EXIT=0**（fmt / clippy `-D warnings` / workspace tests / web-test 13 / schema-check ok） |
+
+**证据三态**：已验证（上表全部命令与真实输出，含 151 设备规模实例、空态反证、三条守卫的反向验证）。未验证：驱动数很多时整宽表变长后两栏被推入首屏以下（属正常页面滚动，本轮只看对齐与空白）。不可达：无。
+

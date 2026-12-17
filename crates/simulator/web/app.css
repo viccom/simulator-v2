@@ -380,15 +380,14 @@ details.advanced .textarea { margin-top: 8px; min-height: 110px; font-family: va
 .quality-item .point { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; }
 .quality-item .reason { margin-top: 2px; font-size: 11px; color: var(--muted); }
 .quality-item .ts { font-family: var(--font-mono); font-size: 10px; color: var(--faint); white-space: nowrap; }
-.quick-list { display: grid; gap: 8px; }
-.quick-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fff; text-align: left; }
-.quick-item:hover { border-color: #b9c9d9; background: var(--surface-2); }
-.quick-item .qi-icon { width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center; background: var(--surface-3); color: var(--ink-2); flex: none; }
-.quick-item .qi-icon svg { width: 15px; height: 15px; }
-.quick-item strong { display: block; font-size: 12px; font-weight: 650; }
-.quick-item span { display: block; margin-top: 1px; font-size: 10.5px; color: var(--muted); }
-.quick-item .arrow { margin-left: auto; width: 14px; height: 14px; color: var(--faint); }
 
+/* Overview pair: quality and events sit side by side with matched heights, so
+   neither column ends in a ragged gap now that the driver table runs full
+   width. The event list fills its card instead of leaving it short. */
+.overview-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
+.overview-pair > .panel { display: flex; flex-direction: column; }
+.overview-pair > .panel > .panel-body { flex: 1; }
+.overview-pair .event-list { flex: 1; align-content: start; }
 .type-list { display: grid; gap: 2px; padding: 6px; }
 .type-item { display: grid; gap: 2px; width: 100%; padding: 9px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; text-align: left; }
 .type-item:hover { background: var(--surface-2); }
@@ -525,6 +524,7 @@ details.advanced .textarea { margin-top: 8px; min-height: 110px; font-family: va
 @media (max-width: 1180px) {
   .grid.k4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid.main-side, .grid.side-main { grid-template-columns: minmax(0, 1fr); }
+  .overview-pair { grid-template-columns: minmax(0, 1fr); }
   .sidebar { padding-left: 10px; padding-right: 10px; }
   .topbar .searchbox { flex-basis: 200px; }
   .top-status .chip.hide-sm { display: none; }

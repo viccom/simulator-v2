@@ -176,6 +176,10 @@ async fn the_console_is_embedded_without_external_resources() {
         "live-device-item",
         "live-pager",
         "liveSelectedDevice",
+        // Overview: the quick-links panel was dropped and the quality/event
+        // cards became a stretched two-column pair, so the row stays flush
+        // instead of leaving a gap where the removed card used to be.
+        "overview-pair",
     ] {
         assert!(js.contains(needle), "app.js must contain {needle}");
     }
@@ -186,6 +190,11 @@ async fn the_console_is_embedded_without_external_resources() {
     assert!(
         !js.contains("http://") && !js.contains("https://"),
         "no CDN/external calls"
+    );
+
+    assert!(
+        !js.contains("快捷入口"),
+        "app.js must not resurrect the overview quick-links panel"
     );
 
     let (status, headers, css) = h.get("/assets/app.css");
@@ -203,6 +212,7 @@ async fn the_console_is_embedded_without_external_resources() {
         ".live-device-list",
         ".live-table-wrap",
         ".pager",
+        ".overview-pair",
     ] {
         assert!(css.contains(needle), "app.css must contain {needle}");
     }
