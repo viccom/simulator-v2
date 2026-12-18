@@ -119,6 +119,8 @@ pub struct ModbusPoint {
 /// Every Modbus data type is at most one 32-bit word (two registers).
 const MAX_POINT_WIDTH: u32 = 2;
 
+type UsedRanges = BTreeMap<u32, u32>;
+
 #[derive(Debug, Clone, Default)]
 pub struct ModbusMap {
     pub points: Vec<ModbusPoint>,
@@ -151,7 +153,7 @@ impl ModbusMap {
         devices: &BTreeMap<String, Device>,
         selected: Option<&BTreeSet<String>>,
     ) -> Result<Self> {
-        let mut used: BTreeMap<(u8, PointKind), Vec<(u32, u32)>> = BTreeMap::new();
+        let mut used: BTreeMap<(u8, PointKind), UsedRanges> = BTreeMap::new();
         let mut pending: Vec<Pending> = Vec::new();
 
         for device in devices.values().filter(|device| {
@@ -383,7 +385,7 @@ fn reject_variable_unit_id(variable: &crate::model::VariableDef, pointer: &str) 
 }
 
 fn reserve(
-    used: &mut BTreeMap<(u8, PointKind), Vec<(u32, u32)>>,
+    used: &mut BTreeMap<(u8, PointKind), UsedRanges>,
     unit_id: u8,
     kind: PointKind,
     start: u32,
@@ -395,20 +397,48 @@ fn reserve(
         return Err(ValidationError::new(pointer, "modbus address overflow").into());
     }
     let ranges = used.entry((unit_id, kind)).or_default();
-    for (existing_start, existing_end) in ranges.iter() {
-        if start < *existing_end && *existing_start < end {
+    let previous = ranges
+        .range(..=start)
+        .next_back()
+        .map(|(&start, &end)| (start, end));
+    if let Some((_, existing_end)) = previous {
+        if existing_end > start {
             return Err(
                 ValidationError::new(pointer, "modbus address overlaps another point").into(),
             );
         }
     }
-    ranges.push((start, end));
-    ranges.sort_by_key(|(start, _)| *start);
+    let next = ranges
+        .range(start..)
+        .next()
+        .map(|(&start, &end)| (start, end));
+    if let Some((existing_start, _)) = next {
+        if existing_start < end {
+            return Err(
+                ValidationError::new(pointer, "modbus address overlaps another point").into(),
+            );
+        }
+    }
+    let merge_previous = previous.filter(|&(_, existing_end)| existing_end == start);
+    let merge_next = next.filter(|&(existing_start, _)| existing_start == end);
+    if let Some((existing_start, _)) = merge_previous {
+        ranges.remove(&existing_start);
+    }
+    if let Some((existing_start, _)) = merge_next {
+        ranges.remove(&existing_start);
+    }
+    let merged_start = merge_previous
+        .map(|(existing_start, _)| existing_start)
+        .unwrap_or(start);
+    let merged_end = merge_next
+        .map(|(_, existing_end)| existing_end)
+        .unwrap_or(end);
+    ranges.insert(merged_start, merged_end);
     Ok(())
 }
 
 fn allocate(
-    used: &mut BTreeMap<(u8, PointKind), Vec<(u32, u32)>>,
+    used: &mut BTreeMap<(u8, PointKind), UsedRanges>,
     unit_id: u8,
     kind: PointKind,
     block: Option<(u16, u32)>,
@@ -420,19 +450,34 @@ fn allocate(
     if end > 65536 {
         return Err(ValidationError::new(pointer, "modbus block exceeds 65536").into());
     }
-    let ranges = used.entry((unit_id, kind)).or_default();
-    let mut candidate = u32::from(base);
-    while candidate + width <= end {
-        let candidate_end = candidate + width;
-        let overlaps = ranges
-            .iter()
-            .any(|(start, end)| candidate < *end && *start < candidate_end);
-        if !overlaps {
-            ranges.push((candidate, candidate_end));
-            ranges.sort_by_key(|(start, _)| *start);
-            return Ok(candidate as u16);
+    let candidate = {
+        let ranges = used.entry((unit_id, kind)).or_default();
+        let mut candidate = u32::from(base);
+        while candidate + width <= end {
+            if let Some(&existing_end) = ranges.range(..=candidate).next_back().map(|(_, end)| end)
+            {
+                if existing_end > candidate {
+                    candidate = existing_end;
+                    continue;
+                }
+            }
+            let next = ranges
+                .range(candidate..)
+                .next()
+                .map(|(&start, &end)| (start, end));
+            if let Some((existing_start, existing_end)) = next {
+                if existing_start < candidate + width {
+                    candidate = existing_end;
+                    continue;
+                }
+            }
+            break;
         }
-        candidate += 1;
-    }
-    Err(ValidationError::new(pointer, "no free address in modbus block").into())
+        if candidate + width > end {
+            return Err(ValidationError::new(pointer, "no free address in modbus block").into());
+        }
+        candidate
+    };
+    reserve(used, unit_id, kind, candidate, width, pointer)?;
+    Ok(candidate as u16)
 }
