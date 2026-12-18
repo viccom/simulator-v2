@@ -35,7 +35,7 @@ DRIVER_IDS = {"iec104": "i104", "modbus": "mb1", "opcua": "ua1"}
 #     27.987ms，复现良好）。
 DRIVER_OPTIONS = {
     "iec104": "{ max_connections: 4, push_ms: 60000 }",
-    # 单面规模受限，见下面 MODBUS_UNITS_SPLIT 上方的实测上限说明
+    # 单面按 unit 分片，见下面 MODBUS_UNITS_SPLIT 的地址空间说明
     "modbus": "{ max_connections: 8 }",
     "opcua": "{}",
 }
@@ -50,15 +50,11 @@ DRIVER_OPTIONS = {
 #      1000 台必须轮转 unit_id（取 200 台/unit，留一倍余量）。
 MODBUS_UNITS_SPLIT = 200
 
-# 实测规模上限（2026-12-18，本工装跑出，不是推测）：modbus 地址分配在
-# ModbusMap::allocate / reserve 里每分配一个点就 sort 一次已用区间 + 线性扫全部区间，
-# simulator check 的加载时间随点数接近三次方增长（点数 2.5 倍, 耗时 16 倍）：
-#     5,000 点 = 21s   12,500 点 = 335s   25,000 点 > 900s 未返回（已终止）
-# perf 归属（25,000 点档，3.6M 样本）：ModbusMap::build self 99.79% —— 热区就在这两处。
-# 所以 100,000 点的 modbus 夹具当前无法生成（按三次方外推约 16～48 小时，该档未实测）；
-# 要铺 100K 点必须像 D101 那样拆成多个 driver 面、每面 <= 5K 点。这是 T8.2 的阻塞项，
-# 已登记 verification.md D108；按 AGENTS.md §7「不顺手做性能优化」，本工具箱只记录
-# 实测证据与根因，不改分配算法。
+# 复杂度历史（D108 实测 → T8.6/D109 修复）：旧实现 ModbusMap::allocate / reserve
+# 每分配一个点就全量 sort 已用区间 + 线性扫全部区间，100K 点加载由 O(n^3) 拖到不可用
+# （5,000 点 21s、12,500 点 335s、25,000 点 >900s）。T8.6 改为有序区间表 + 二分 +
+# 邻接合并后，1000×100 点 release `simulator check` 为 1.05–1.08s（D109）。
+# 这里仍按 200 台/unit 分片，原因只剩每 unit 的 65536 地址空间上限，与加载性能无关。
 
 
 def var_binding(protocol: str, t: str) -> str:

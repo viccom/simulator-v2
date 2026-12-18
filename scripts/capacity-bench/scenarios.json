@@ -102,6 +102,19 @@
       "expect": "档 3：约 96.87 ms/轮（96.9% 单核）；与档 3b 之差 = string.format 现算名的成本"
     },
     {
+      "name": "lua-prenames-soak",
+      "group": ["extended"],
+      "kind": "lua",
+      "lua_variant": "prenames",
+      "watch": true,
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 100,
+      "warmup": 15,
+      "duration": 120,
+      "expect": "120s 高刷 soak：10 轮/秒 ≈ 1,000,000 点·变化/秒，RSS 平台，0 停摆（D110）"
+    },
+    {
       "name": "lua-light-load",
       "group": ["extended"],
       "kind": "lua",

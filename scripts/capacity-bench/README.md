@@ -51,7 +51,7 @@ cargo build -j 2 --release
 ./bench.py list                        # 看场景矩阵
 ./bench.py smoke                       # 8 种夹具 check + core/lua 两档运行自检（实测约 15s）
 ./bench.py run --group core            # 达标判据两档（约 2 分钟）
-./bench.py run --group extended        # 内核压力档 + 7 个 Lua 阶梯/soak（约 7 分钟）
+./bench.py run --group extended        # 内核压力档 + 8 个 Lua 阶梯/soak（约 9 分钟）
 ./bench.py run --scene lua-full-target # 只跑某一档
 ```
 
@@ -72,6 +72,8 @@ REST 与协议 bind 一律 127.0.0.1:0（动态端口），工装从 [simulator]
 | CPU | simulant-tick **线程级** /proc/&lt;pid&gt;/task/&lt;tid&gt;/schedstat run_time 差分 ÷ simulator_ticks_total 差分 | D103 早期混用过进程级 ps pcpu（生命周期均值）与线程级，跨档比较失真；D104 起统一线程级。工装找不到该线程**直接报错**，不降级用进程级 |
 | 占用（单核%） | 窗口内线程 CPU 增量 ÷ 窗口墙钟，按**实测**轮速折算 | 用目标轮速折算会让未达标档的占用虚高 |
 | 是否真的在变 | REST /api/v1/devices/dev_00000/values 两次快照**逐点比对** | 「脚本里 set 了几次」推不出值是否真变化。首版夹具含 owner: client 的 valve_cmd，模拟器侧不会自变，实际每秒只有 99 点在变（D103 重测） |
+| 点位刷新/秒 | 实测轮/秒 × 设备数 × 每设备点数 | **理论点位槽位**，不等于每个值都变了。空 `on_tick` 也会刷新 100,000 个槽位但只有 1/100 个值变化 |
+| 抽样变化/秒 | 点位刷新/秒 × 单设备逐点抽样变化比例 | 避免把「点位刷新」误写成「值变化」。分母只抽样 `dev_00000`，故为估算；夹具同构时可用于快速判断，不能替代全设备逐点断言 |
 | 轮速 | simulator_ticks_total 每秒差分 | REST 由 runner 在 tick 循环外伺服，不受仿真线程饱和影响 |
 | 泄漏 | 每秒采 RSS + task/ 条目数 + fd/ 条目数，看是否持续增长（先爬升后转平台属正常，一直线性增长才判泄漏） | 只看 RSS 会漏掉线程/句柄泄漏 |
 | 脚本停摆 | 扫 stderr 日志的 instruction limit / degraded 行 | /metrics **故意不暴露** degraded（rest.rs 的 D63 注释：该计数只在被读到才增长，做成 gauge 会失真）。不能因为没指标就当没问题 |
@@ -116,6 +118,21 @@ REST 与协议 bind 一律 127.0.0.1:0（动态端口），工装从 [simulator]
 结论：工具箱与既有记录同口径可复现（压力档直接复现 D105 表格数字到 1.9% 以内），
 三档 instruction limit / degraded / ERROR 日志行均为 0，threads 18 / fds 10 全程零增长。
 
+**T8.6 后的最新全表复测（D110，2026-12-18，release 含 D109 修复）**
+
+| 场景 | 轮/秒 | 点位刷新/秒 | 抽样值变化 | CPU | RSS |
+|---|---:|---:|---|---:|---:|
+| core-target | 1.000 | 100,000 | 100/100 | 0.7% | 208 MiB |
+| lua-full-target | 1.000 | 100,000 | 100/100 | 9.3% | 285 MiB |
+| lua-prenames-load（每轮写 98 点） | 10.000 | 1,000,000 | 100/100 | 73.0% | 305 MiB |
+| **lua-prenames-soak（120s）** | **10.017** | **1,001,667** | **100/100** | **73.1%** | **305 MiB 恒定** |
+| lua-format-load | 10.033 | 1,003,333 | 100/100 | 96.8% | 294 MiB |
+| lua-light-load（每轮写 2 点） | 10.033 | 1,003,333 | 2/100 | 25.4% | 287 MiB |
+| lua-empty-watch-load | 10.000 | 1,000,000 | 1/100 | 22.1% | 285 MiB |
+
+Lua 因果高刷档 **120 秒 soak 稳定在 10 轮/秒 = 100 万点·变化/秒**（RSS 零增长、0 脚本停摆）。
+`lua-prenames-soak` 已加入 `scenarios.json`（extended 组），可随时复跑。
+
 writes_ok / writes_rejected 为 0 是正常的：这两个计数只统计上位机写请求，
 不含脚本内部 ctx:set。已实跑验证：下发一次 PUT 写请求后，result=ok 的
 simulator_writes_total 由 0 变 1，说明字段解析无误。
@@ -139,7 +156,7 @@ simulator_writes_total 由 0 变 1，说明字段解析无误。
   · iec104：已用仓内主站测得 100K GI，best 28.080 ms / 3,561,199 obj/s（见 D108）；
   · opcua：100K 点夹具已实测建成投影（GET /api/v1/drivers 报 points=100000、state=running），
     但本工具箱不用它测吞吐——吞吐结论仍引 D101/D102 的专用探针；
-  · modbus：100K 点当前生成不出来（加载期接近三次方，实测指数 ≈2.9，见第九节与 D108/T8.6）。
+  · modbus：100K 点夹具已可生成，`simulator check` 1.05–1.08s（T8.6/D109 修复后）。
   其余九面的 options 形态各不相同（mappings / tags / channels / assembly_points /
   串口 bind），**不用假夹具冒充支持**；需要时按 examples/faces 下的真实形态扩展生成器。
 - 100K 点 + Lua + 多协议面**同时在线**的复合场景未测。
@@ -148,16 +165,15 @@ simulator_writes_total 由 0 变 1，说明字段解析无误。
 - 全部结论为**本机 loopback、单客户端**，不可外推到公网/高 RTT/多客户端；
   串口类受 pty 限制（不承载校验位），不可外推到真机电气。
 
-## 九、工具箱落地时新发现的阻塞项（详见 verification.md D108）
+## 九、工具箱落地时发现的加载期缺陷（已由 T8.6/D109 修复）
 
-**Modbus 面的 100K 点夹具当前无法生成** —— 地址表构建是加载期**接近三次方**（实测指数 ≈2.9），
-`simulator check` 实测：5,000 点 = 21s，12,500 点 = 335s，25,000 点 > 900s 未返回。
-perf 归属 `ModbusMap::build` self 99.79%（`reserve`/`allocate` 每分配一点就 sort + 线性扫）。
+旧实现的地址表构建是加载期**接近三次方**（实测指数 ≈2.9）：`simulator check` 5,000 点 = 21s、
+12,500 点 = 335s、25,000 点 > 900s 未返回；perf 归属 `ModbusMap::build` self 99.79%
+（`reserve`/`allocate` 每分配一点就 sort + 线性扫）。
 
-连带影响：D101/D107 用过的 `/tmp/capbench/modbus-100k.yaml` 在**当前**二进制上已加载失败
-（`modbus binding requires kind`，`kind` 现为必填而旧夹具没写），即那条 Modbus 复跑结论
-现在**不可复现**，其数字保留为历史值。
+**已修复（T8.6/D109）**：改为按 `(unit_id, kind)` 的有序区间表 + 二分定位 + 邻接合并，
+100K 点 release `simulator check` 为 1.05–1.08s；`modbus_build_scale.rs` 守卫 100K 点构建 < 5s。
+临时绕行（按面拆到 ≤5K 点）不再需要。旧 `/tmp` 夹具因 `kind` 必填而失效的问题与性能无关，
+其 Modbus 历史数字保留为历史值，当前口径用本工具箱重新生成夹具复测。
 
-本工具箱按 AGENTS.md §7「不顺手做性能优化」只登记证据、不改算法；已据此立项 T8.6
-（有序区间表 + 二分插入 + 「100K 点加载 < 5s」回归守卫），否则 T8.2 的 modbus 档永远补不上。
-临时绕行：按面拆分，每面 <= 5K 点（即 D101 当年的 5 面做法）。
+详见 `verification.md` D108（发现）与 D109（修复）。

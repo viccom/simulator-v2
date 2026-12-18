@@ -240,15 +240,19 @@ def run_scene(scene: dict, binary: Path, out_root: Path) -> dict:
     cpu = [s["cpu_ms_per_round"] for s in samples]
     rss = [s["rss_mib"] for s in samples]
     target_rounds = 1000.0 / scene["tick_ms"]
+    rounds_mean = statistics.mean(rounds)
+    point_slots_per_s = rounds_mean * scene["devices"] * scene["points"]
+    changed_ratio = changed / sampled if sampled else 0.0
     result = {
         "scene": scene["name"], "kind": scene["kind"],
         "devices": scene["devices"], "points": scene["points"],
         "tick_ms": scene["tick_ms"],
         "target_rounds_per_s": round(target_rounds, 3),
-        "rounds_per_s_mean": round(statistics.mean(rounds), 3),
-        "rounds_ratio": round(statistics.mean(rounds) / target_rounds, 3),
-        "points_changes_per_s": round(statistics.mean(rounds) * scene["devices"] * scene["points"]),
+        "rounds_per_s_mean": round(rounds_mean, 3),
+        "rounds_ratio": round(rounds_mean / target_rounds, 3),
+        "point_slots_per_s": round(point_slots_per_s),
         "changed_points_observed": f"{changed}/{sampled}",
+        "changed_points_per_s_sampled": round(point_slots_per_s * changed_ratio),
         "cpu_ms_per_round_mean": round(statistics.mean(cpu), 2),
         # 总量法：窗口内线程 CPU 增量 ÷ 墙钟（稳态下 == ms/轮 × 轮/秒；抖动时更稳）
         "cpu_ms_per_round_total": round(cpu_span_ms / ticks_span, 2),
@@ -270,7 +274,8 @@ def run_scene(scene: dict, binary: Path, out_root: Path) -> dict:
     print(json.dumps(result, ensure_ascii=False))
     print(f"| {scene['name']} | {scene['devices']}×{scene['points']} @ {scene['tick_ms']}ms | "
           f"{result['rounds_per_s_mean']:.3f}/{target_rounds:g} 轮/s | "
-          f"{result['points_changes_per_s']:,} | {result['changed_points_observed']} | "
+          f"{result['point_slots_per_s']:,} | {result['changed_points_observed']} | "
+          f"{result['changed_points_per_s_sampled']:,} | "
           f"{result['cpu_single_core_pct']}% | {result['rss_max_mib']} MiB | "
           f"{result['log_scan']['instruction_limit_lines']} |")
     return result
@@ -298,8 +303,8 @@ def cmd_run(args) -> int:
         scenes = [s for s in scenes if args.group == "all" or args.group in s["group"]]
     out_root = args.out_root / time.strftime("%Y%m%d-%H%M%S")
     out_root.mkdir(parents=True, exist_ok=True)
-    print(f"| scene | 规模 | 轮速 | 点·变化/秒 | 逐点变化 | CPU(单核%) | RSS 峰 | 停摆行 |")
-    print(f"|---|---|---|---:|---|---:|---:|---:|")
+    print(f"| scene | 规模 | 轮速 | 点位刷新/秒 | 逐点抽样 | 抽样变化/秒 | CPU(单核%) | RSS 峰 | 停摆行 |")
+    print(f"|---|---|---|---:|---|---:|---:|---:|---:|")
     failed = 0
     rows = []
     for scene in scenes:
