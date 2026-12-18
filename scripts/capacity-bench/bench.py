@@ -364,7 +364,16 @@ def cmd_fixture(args) -> int:
            "--tick-ms", str(scene["tick_ms"]), "--out", str(out)]
     subprocess.run(gen, check=True, capture_output=True, text=True)
     print(f"fixture: {out}")
-    if args.protocol == "iec104":
+    if args.protocol == "opcua":
+        print("复用仓内容量探针（读扫描 + 100K monitored items 订阅，默认 ignored）：")
+        print(f"  SIM_OPCUA_CAP_FIXTURE={out} cargo test -j 2 --release -p simulator "
+              f"--features opcua --test opcua_capacity -- --ignored --nocapture read_100k_in_batches")
+        print(f"  SIM_OPCUA_CAP_FIXTURE={out} SIM_OPCUA_CAP_SUB_SECS=120 cargo test -j 2 --release "
+              f"-p simulator --features opcua --test opcua_capacity -- --ignored --nocapture "
+              f"subscription_100k_items")
+        print("  订阅档要对照 D102 口径时，夹具用 --tick-ms 100（值每 100ms 变一次）；"
+              "tick_ms 1000 下供给只有 100K 变化/秒，稳态约 6 万通知/秒，不是服务端瓶颈。")
+    elif args.protocol == "iec104":
         print("复用仓内主站（含 next_nr/ack/有界轮询，勿手写主站）：")
         print(f"  SIM_IEC104_CAP_FIXTURE={out} cargo test -j 2 --release -p simulator "
               f"--features full --test iec104_flow -- --ignored --nocapture "
