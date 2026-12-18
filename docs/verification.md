@@ -2945,3 +2945,90 @@ GI 会以未知 CA 拒绝），`tick_ms: 1000`、`push_ms: 60000`（`tick_ms` �
 归 T8.2 剩余项。也没有做「Lua + 100K 点 + 多协议面同时在线」的复合场景；
 OPC UA 订阅速率与 IEC104 自发上送量在 Lua 提速后是否上升（Lua 更快 → 每轮变化更多）
 仍未测，归 T8.2/T8.3。
+
+## D108 容量压测工具箱落盘 + 三档复现验证 + Modbus 加载期缺陷（2026-12-18）
+
+**触发**：D101–D107 的容量结论全部来自 `/tmp/capbench*` 的一次性夹具与临时探针，
+仓库内**没有任何可复现入口**（`scripts/` 只有 `check_schema.py`）。切换回 rs-iot 做同类
+收口时确认这是缺口，遂把方案 / 脚本 / 配置 / 数据集 / 结论固化成
+`scripts/capacity-bench/`。
+
+**交付物**（口径与结论的权威源仍是 `architecture.md` §7.5 与本文件，工具箱只管“怎么重测”）
+
+| 文件 | 职责 |
+|---|---|
+| `scripts/capacity-bench/gen_fixture.py` | 数据集生成器：core / lua / protocol 三类 plant.yaml；lua 档同时写 `scripts/tank.lua`，五档脚本对应 D103/D104 的成本阶梯（full / prenames / light / empty） |
+| `scripts/capacity-bench/bench.py` | 主工装：绝对路径启动 → 解析 `[simulator] rest listening on` 的动态端口 → 预热 → 按秒采样 → SIGTERM 优雅停止 → `result.json`。CPU 只认 `simulant-tick` 线程级 `schedstat`，找不到该线程直接报错（不降级用进程级） |
+| `scripts/capacity-bench/scenarios.json` | 10 档场景矩阵，每档带 `expect` 判据（含达标档与 D104 五档） |
+| `scripts/capacity-bench/README.md` | 口径、测量方法、8 条踩坑、与其他测试资产的分工 |
+
+**已验证：工具箱与既有记录同口径可复现**（release `50317f6`，16 核 / 31 GiB）
+
+| 场景 | 本工装 | 文档基线 | 判定 |
+|---|---|---|---|
+| core-target（1000×100 @ tick 1000ms） | 1.000 轮/秒，逐点 **100/100** 变化，7.41 ms/轮，RSS **209 MiB** | D101：ratio 1.00、进程 2.0%、RSS 206 MB | RSS +1%；CPU 口径不同（本文线程级 / 基线进程级），不可直接比 |
+| lua-full-target（同上 + Lua 每轮全写） | 1.000 轮/秒，100/100，94.80 ms/轮（**9.5% 单核**），RSS **286 MiB** | D105：1.000 轮/秒、100/100、95.4–111.3 ms/轮（均值 104.3，≈10.4%）、RSS 284→293 MB | 比 D105 soak 下界（95.4）再低 0.6%（更快，视为噪声）；RSS 一致 |
+| lua-format-load（tick 100ms 压力档） | 10.033 轮/秒，**94.98 ms/轮（95.1%）**，RSS 295 MiB | D105 档 3：**96.87 ms/轮（96.9%）** | **−1.9%（略快）**，噪声内 |
+
+三档 `instruction limit` / `degraded` / `ERROR` 日志行均为 0，threads 18 / fds 10 全程零增长。
+`./bench.py smoke`（8 种夹具形态 check + 20×10 core/Lua 运行）作为常跑自检，实测约 15s；
+落地时它抓出并修复了 `prenames` 档 Lua 字面量 `{}` 被 `str.format` 误解析的生成器缺陷。
+
+**已验证：IEC104 100K GI 用工具箱夹具复跑**
+
+`gen_fixture.py --kind protocol --protocol iec104` 生成 1000×100 = 100,000 投影点，
+复用仓内主站 `tests/iec104_flow.rs::capacity_gi_returns_all_100k_objects`：
+
+```
+IEC104 GI: objects=100000 warm=142.093 ms; best=28.080 ms / 2086 frames (3561199 obj/s);
+                                            median=30.377 ms / 2086 frames (3291992 obj/s)
+test result: ok. 1 passed
+```
+
+对比 D107 记录的 best 27.987 ms / 3,573,096 obj/s —— **差 0.3%，可复现**。
+
+夹具必须满足三条（首版全踩了，已在生成器里修好并注释原因）：
+1. 驱动 id 必须是 `i104`（探针硬编码 `Iec104Server::bind(&model, "i104")`）；
+2. `options.push_ms` 要调大（默认 200ms 的自发上送会与 GI 抢 k=12 窗口，实测
+   `link closed mid-GI after 0 frames / 0 objects`；既有可用夹具因此命名 quiet）；
+3. 投影要写在**变量级** `bindings`（设备级只给 CA/IOA base，不产生点）。
+
+**新发现缺陷：Modbus 地址表构建是加载期接近三次方，100K 点无法加载**
+
+现象 → 复现（release，`simulator check`，100 点/设备、按 200 台/unit 轮转分片）：
+
+| 点数 | 加载耗时 |
+|---|---|
+| 5,000（50 设备） | 21 s |
+| 12,500（125 设备） | 335 s |
+| 25,000（250 设备） | **> 900 s 未返回**（已终止） |
+
+根因（perf，25,000 点档 3.6M 样本）：`ModbusMap::build` **self 99.79%**。代码位置
+`crates/sim-core/src/modbus_map.rs`：`reserve()`（:406）与 `allocate()`（:432）在
+**每分配一个点**之后都 `ranges.sort_by_key(...)` 一次，`allocate()` 的候选地址循环
+（:429）对全部已用区间线性 any() 判重叠。设单段点数 n：试探最坏 O(n) 步、每步 O(n)
+判断，故单点 O(n^2)、n 个点合计 O(n^3)；每点的全量 sort 另加 O(n^2 log n)。
+实测增长指数约 2.9（点数 2.5 倍、耗时 16 倍），与三次方项主导一致。
+
+**影响面**：① 本工具箱**无法**为 modbus 生成 100K 点夹具（按三次方外推约 16～48 小时，未实测到该档）；
+② D101/D107 用的既有夹具 `/tmp/capbench/modbus-100k.yaml`、`mb-100k.yaml` 在**当前**
+二进制上已加载失败：`modbus binding requires kind`（`kind` 现为必填，旧夹具的变量没写
+binding、设备级只给 `unit_id`）——即 D107 记录的 Modbus 复跑结论**当前不可复现**，
+其数据保留为历史值；③ T8.2 的 modbus 面在算法修好前只能按面拆分到每面 ≤ 5K 点。
+
+**处置**：按 AGENTS.md §7「不扩大范围：不顺手性能优化」，本轮**只登记不改算法**。
+已立项 **T8.6**（`implementation-plan.md` §13，含根因、修法与「100K 点加载 < 5 s」回归守卫判据）：`allocate`/`reserve` 改为按 `(unit_id, kind)` 维护有序不重叠区间表，
+插入用二分定位 + 局部合并（每点 O(log n + 合并量)），并加一条
+「100K 点 modbus 模型加载 < 5 s」的回归守卫——否则 T8.2 的 modbus 档永远补不上。
+
+**证据三态**
+- 已验证：三档复现表、IEC104 探针输出、smoke 自检、生成器 8 种夹具形态 `simulator check` 通过、
+  modbus 加载耗时三点曲线、perf 归属 99.79%、既有 /tmp modbus 夹具在当前二进制报
+  `modbus binding requires kind`。
+- 未验证：100K 点 modbus 的实际加载耗时（按三次方外推约 16～48 小时，未跑到那一档）；
+  OPCUA/S7/EIP/MELSEC/FINS/DLMS/PMU/IEC101/PPI/DLT645 的 100K 量级（仍归 T8.2，
+  **不得**把“有 e2e”写成“已压测”）。
+- 不可达：真机串口电气与时序（pty 不承载校验位）。
+
+**清理**：本轮起的 simulator/压测进程均已退出；夹具与结果只落 `/tmp`（`/tmp/simcap`、
+`/tmp/simulator-v2-capacity`），未入库；演示实例未动。

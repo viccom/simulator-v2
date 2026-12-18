@@ -1181,6 +1181,7 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 | T8.3 | OPC UA 订阅通知速率的剩余差额归因 | P2 | pending |
 | T8.4 | 压低 Lua 每设备每轮 ≈68 µs 的调用固定开销（**D104 剖析 + D105 实施完成**） | **P1** | done |
 | T8.5 | Lua 因果的**设备分片多 worker**（未来扩展；默认仍单线程，未排期） | P3 | pending |
+| T8.6 | **Modbus 地址表构建超线性**：`ModbusMap::build` 每点 sort + 线性扫，100K 点无法加载（D108 实测/perf；T8.2 modbus 档的阻塞项） | **P1** | pending |
 
 ### T8.1 日志 sink（P0，D106 已完成）
 
@@ -1240,6 +1241,16 @@ RSS 284→293 MB 平台、0 脚本失败（优化前 D103 为 20.1% CPU / 863 MB
 
 **仍未压测**：S7、EtherNet/IP、MELSEC、FINS、DLMS、PMU、IEC 101、S7-200 PPI、DL/T 645——
 这九个面有功能 e2e（`gate-full` 813 项），但没有「1000 设备 × 100 点、1 轮/秒」下的 CPU/RSS/吞吐数字。
+
+**阻塞（D108，2026-12-18）：Modbus 面的 100K 点夹具当前生成不出来**，T8.2 的 modbus 档
+在地址表构建修好前无法收口。加载耗时随点数接近三次方增长（实测 5,000 → 12,500 点：
+点数 2.5 倍、耗时 21s → 335s = 16 倍 ≈ 2.5³）；25,000 点 > 900s 未返回（已终止，
+按三次方外推 100K 点约 16～48 小时）。perf 归属 `ModbusMap::build` self 99.79% —— `reserve`/`allocate`
+每分配一个点就 sort 一次已用区间 + 线性扫全部区间。登记为 **T8.6**。
+连带影响：D101/D107 用过的 `modbus-100k.yaml` 在当前二进制上已加载失败
+（`modbus binding requires kind`，`kind` 现为必填），那条 Modbus 复跑结论**当前不可复现**，
+其数字保留为历史值。临时绕行：按面拆分、每面 <= 5K 点（即 D101 当年的 5 面做法）。
+
 
 **追加（D107，2026-12-18 收口）：IEC104 100K GI 已在当前二进制上重测。**
 D101 的「GI 69.96ms → 1.43M obj/s」在 D105+D106 后用 `iec104_flow` 主站复跑：
@@ -1417,3 +1428,37 @@ publish 请求补充速率与 `max_publish_requests_per_subscription` 的节流�
 
 **不做**：跨设备因果与 Plant 级脚本（属另一项产品模型决策）、worker 数运行期热调整、
 把协议驱动改成多进程。
+
+### T8.6 Modbus 地址表构建超线性（P1，2026-12-18 依 D108 立项，**pending**）
+
+**现象**：`simulator check` 加载 modbus 模型的时间随点数接近三次方增长——实测
+5,000 点 = 21s、12,500 点 = 335s（点数 2.5 倍、耗时 16 倍 ≈ 2.5³）；25,000 点
+> 900s 未返回（已终止）。100K 点（项目目标口径）按三次方外推约 16～48 小时，
+**实际不可用**。
+
+**根因**（perf：`ModbusMap::build` self 99.79%，25,000 点档 3.6M 样本）：
+`crates/sim-core/src/modbus_map.rs` 里
+
+- `reserve()`（:385）每次插入后 `ranges.sort_by_key(...)`（:406）——对已用区间全量排序；
+- `allocate()`（:410）候选地址逐个 `+1` 试探，每步对全部已用区间 `any()` 线性判重叠
+  （:429），命中后同样全量 sort（:432）。
+
+设每段点数 n：候选地址每次从头 +1 试探，第 k 个点最坏走 O(k) 步、每步线性扫 O(k)
+个区间 ⇒ 单点 O(n²)、n 个点合计 **O(n³)**；每点插入后的全量 sort 另加 O(n² log n)。
+实测增长指数约 2.9（点数 2.5 倍、耗时 16 倍），与三次方项主导一致。
+
+**修法**：按 `(unit_id, kind)` 维护**有序不重叠区间表**，插入用二分定位 + 邻接合并
+（每点摊还 O(log n)）；显式地址的重叠检查同样改二分；sort 移出热路径。
+
+**判据（必须做成回归守卫，否则会静默回退）**
+
+1. 新增 `crates/sim-core/tests/modbus_build_scale.rs`：构造 100K 点 modbus 模型，断言
+   `ModbusMap::build` 在 **< 5 s** 内完成（当前 > 16 小时，必红）；
+2. 既有 `modbus_range.rs` / `snapshot_share.rs` 全绿，且地址分配结果与现实现**逐点一致**
+   （同声明顺序 ⇒ 同地址表；等价加速，不改语义）；
+3. 修好后立即回补 T8.2 的 modbus 档：用 `scripts/capacity-bench/gen_fixture.py
+   --kind protocol --protocol modbus` 生成 100K 点夹具，补 `verification.md` 的
+   就绪/吞吐/RSS/泄漏五元组，并订正 D101/D107 那条已不可复现的 Modbus 历史数字。
+
+**红线**：不改 `unit_id`/`kind` 分段语义、不改自动分配的地址值（只做等价加速）；
+不借机改协议投影逻辑。
