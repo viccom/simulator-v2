@@ -50,6 +50,17 @@ const INIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 const NAMESPACE_URI: &str = "urn:simulator-v2:model";
 
+/// Number of times the OPC UA read callback ran. The subscription sampler
+/// calls it once per due monitored item, so during a steady-state subscription
+/// this is the sampler's read rate. Exposed for the capacity probe (T8.3) so
+/// "the sampler did not read" can be told apart from "the read saw no change".
+pub static READ_CALLBACKS: AtomicU64 = AtomicU64::new(0);
+
+/// Snapshot of [`READ_CALLBACKS`].
+pub fn read_callback_count() -> u64 {
+    READ_CALLBACKS.load(Ordering::Relaxed)
+}
+
 pub struct OpcuaServer {
     driver_id: String,
     configured_bind: String,
@@ -588,6 +599,7 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
             let read_device = device_id.clone();
             let read_variable = variable.id.clone();
             implementation.add_read_callback(node_id.clone(), move |_range, timestamps, _age| {
+                READ_CALLBACKS.fetch_add(1, Ordering::Relaxed);
                 let Some(value) = state.value(&read_device, &read_variable) else {
                     return Err(StatusCode::BadNodeIdUnknown);
                 };

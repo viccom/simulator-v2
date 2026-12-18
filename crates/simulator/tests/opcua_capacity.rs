@@ -352,6 +352,9 @@ async fn subscription_100k_items() {
     }
     let counter = Arc::new(Counter::default());
     let callback_counter = counter.clone();
+    let first_item_ts: Arc<std::sync::Mutex<Vec<i64>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let callback_first_ts = first_item_ts.clone();
     let subscription = session
         .create_subscription(
             Duration::from_millis(1000),
@@ -364,6 +367,11 @@ async fn subscription_100k_items() {
             true,
             DataChangeCallback::new(move |_value: UaDataValue, _item: &MonitoredItem| {
                 callback_counter.values.fetch_add(1, Ordering::Relaxed);
+                if _item.client_handle() == 1 {
+                    if let Some(ts) = _value.source_timestamp {
+                        callback_first_ts.lock().unwrap().push(ts.ticks());
+                    }
+                }
             }),
         )
         .await
@@ -416,6 +424,7 @@ async fn subscription_100k_items() {
     let drained = counter.values.load(Ordering::Relaxed);
     println!("OPCUA SUB initial notifications: {drained} (after 3s drain)");
     let ticks0 = harness.ticks();
+    let reads0 = simulator::driver_opcua::read_callback_count();
 
     let cpu0 = cpu_ticks(pid);
     let threads0 = thread_ticks(pid);
@@ -437,9 +446,19 @@ async fn subscription_100k_items() {
     let elapsed = started.elapsed().as_secs_f64();
     let notifications = counter.values.load(Ordering::Relaxed) - drained;
     let cpu = (cpu_ticks(pid) - cpu0) as f64 / elapsed / 100.0;
+    let reads = simulator::driver_opcua::read_callback_count() - reads0;
+    let first_ts = first_item_ts.lock().unwrap().clone();
+    let mut delta_hist = std::collections::BTreeMap::new();
+    for pair in first_ts.windows(2) {
+        let delta_ms = (pair[1] - pair[0]) / 10_000;
+        *delta_hist.entry(delta_ms).or_insert(0u64) += 1;
+    }
+    println!("OPCUA SUB first-item source_ts deltas (ms -> count): {delta_hist:?}");
     println!(
-        "OPCUA SUB total: {notifications} notifications in {elapsed:.0}s = {:.0}/s; ticks={} (expected ~{:.0}); server cpu avg {cpu:.1}%; rss={} MiB threads/fds={:?}",
+        "OPCUA SUB total: {notifications} notifications in {elapsed:.0}s = {:.0}/s; reads={} ({:.0}/s); ticks={} (expected ~{:.0}); server cpu avg {cpu:.1}%; rss={} MiB threads/fds={:?}",
         notifications as f64 / elapsed,
+        reads,
+        reads as f64 / elapsed,
         harness.ticks() - ticks0,
         elapsed,
         rss_mib(pid),
