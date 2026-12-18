@@ -3032,3 +3032,99 @@ binding、设备级只给 `unit_id`）——即 D107 记录的 Modbus 复跑结�
 
 **清理**：本轮起的 simulator/压测进程均已退出；夹具与结果只落 `/tmp`（`/tmp/simcap`、
 `/tmp/simulator-v2-capacity`），未入库；演示实例未动。
+
+## D109 T8.6 实施：Modbus 地址表构建从 O(n³) 降到 O(n log n)（2026-12-18）
+
+**触发**：D108 实测 `ModbusMap::build` 在 5,000 点 21s、12,500 点 335s、25,000 点 >900s 不返回，
+perf 归属 `ModbusMap::build` self 99.79%，100K 点夹具无法生成，T8.2 的 Modbus 档被阻塞。
+
+**TDD（先红后绿）**
+
+- 新增 `crates/sim-core/tests/modbus_build_scale.rs::builds_100k_modbus_points_under_five_seconds`：
+  构造 1000 设备 × 100 点（每 unit 200 台轮转），断言 `ModbusMap::build` < 5s。
+  **修复前**：`timeout 10s cargo test ... --nocapture` → **EXIT=124**（10 秒超时被 kill；旧实现按
+  O(n³) 外推 100K 点 >16 小时，25K 点已 >900s）。
+  **修复后**：debug 档 **1.43–1.49s**，release `simulator check` 100K 点 **1.05 / 1.06 / 1.08 s**（maxrss ≈ 527 MiB）。
+- 同文件 `explicit_ranges_and_auto_fill_match_declaration_semantics`：显式地址 102（u16）与 100（u16）
+  先占位；随后 f32 自动分配必须填 103（跳过 102 与 100 之间的单寄存器空洞 101），最后 u16 自动分配
+  填 101。这条守卫证明**等价加速不改地址值**——旧实现对同一声明顺序也产出 102/100/103/101。
+
+**根因与修法**
+
+旧实现 `used: BTreeMap<(u8, PointKind), Vec<(u32,u32)>>`，`reserve` 每次插入后
+`ranges.sort_by_key(...)` 全量排序，`allocate` 候选地址 `+1` 逐个试探、每步对全部区间 `any()`
+线性判重叠 ⇒ O(n³)。新实现改为 `BTreeMap<start, end>`（按 `(unit_id, kind)` 分段的**有序不重叠
+区间表**）：`reserve` 用前驱/后继两次二分判重叠并合并相邻区间；`allocate` 的候选地址直接跳到
+重叠区间的 `end`，再复用 `reserve` ⇒ O(n log n)。
+
+**门禁**：`just gate` **EXIT=0**（新增 `modbus_build_scale` 2 项，全量 **311 passed / 0 failed /
+1 ignored**）；既有 `modbus_auto_allocation_and_explicit_priority`、`modbus_rejects_f64_and_collision`、
+`modbus_range`、`config_validation`、`driver_point_scope`、`snapshot_share` 全绿。
+
+**运行期验证**：`simulator run` 100K 点 Modbus 夹具到从站 ready **1.80 s**
+（`[simulator] modbus mb1 listening on 127.0.0.1:36325 (1000 devices, 100000 points)`）。
+
+## D110 最新二进制容量全表复测 + 指标口径拆分（2026-12-18）
+
+**触发**：用户质询「simulator-v2 最新代码的测试中，为什么没有测试过的压测极限值？Lua 因果
+绑定虚拟设备写入海量实时变化数据可达 99 万/秒？这些信息丢了？需要补测并记录。」
+
+**核查结论（先回答"丢了没有"）**
+
+1. **没有丢**：99 万/秒（准确说是 D105 后的 **10 轮/秒 = 100 万点·变化/秒**）一直写在
+   `architecture.md` §7.5 与 `decisions.md` D105，D108 工具箱也复现了 `lua-format-load`
+   10.033 轮/秒（94.98 ms/轮）。
+2. **为什么测试输出里看不到**：`just gate` 是**正确性门禁**；容量探针（如
+   `iec104_flow::capacity_gi_returns_all_100k_objects`）默认 `#[ignore]`，`bench.py` 是独立工具
+   不进 cargo test。普通 `cargo test` 的输出里当然没有压测数字——这是设计，不是丢失。
+3. **真正的记录缺口**：D108 落工具箱时只复跑了 core 组三档，extended 组（含 99 万/秒的
+   `lua-prenames-load`）没有在**当前二进制**上复跑；且 `bench.py` 的 `points_changes_per_s`
+   字段名把「点位槽位刷新」与「值真的变了」混为一谈（空 `on_tick` 档也报 1,000,000，但实际
+   只有 1/100 个值变化）。D110 起把该字段拆成 `point_slots_per_s`（槽位刷新）与
+   `changed_points_per_s_sampled`（按 `dev_00000` 逐点抽样折算的值变化估算）。
+
+**全档复测（当前 release，T8.6 修复后；16 核 / 31 GiB / 单进程 / 线程级 schedstat）**
+
+| 场景 | 轮/秒（目标） | 点位刷新/秒 | 抽样值变化 | CPU（单核%） | RSS 峰 | 停摆行 |
+|---|---:|---:|---|---:|---:|---:|
+| core-target（1000×100 @1000ms） | 1.000（1） | 100,000 | 100/100 | 0.7% | 208 MiB | 0 |
+| lua-full-target（同上 + 每轮全写） | 1.000（1） | 100,000 | 100/100 | 9.3% | 285 MiB | 0 |
+| lua-full-soak（120s） | 1.000（1） | 100,000 | 100/100 | 9.5% | 294 MiB（平台） | 0 |
+| core-load10x（@100ms） | 10.033（10） | 1,003,333 | 100/100 | 7.7% | 208 MiB | 0 |
+| lua-prenames-load（每轮写 98 点） | **10.000（10）** | **1,000,000** | **100/100** | **73.0%** | 305 MiB | 0 |
+| **lua-prenames-soak（120s）** | **10.017（10）** | **1,001,667** | **100/100** | **73.1%** | **305 MiB 恒定** | **0** |
+| lua-format-load（`string.format` 现算名） | 10.033（10） | 1,003,333 | 100/100 | 96.8% | 294 MiB | 0 |
+| lua-light-load（每轮只写 2 点） | 10.033（10） | 1,003,333 | 2/100 | 25.4% | 287 MiB | 0 |
+| lua-empty-nowatch-load（空回调） | 10.000（10） | 1,000,000 | 1/100 | 20.4% | 285 MiB | 0 |
+| lua-empty-watch-load（空回调） | 10.000（10） | 1,000,000 | 1/100 | 22.1% | 285 MiB | 0 |
+| lua-empty-200d-load（200 设备） | 10.033（10） | 200,667 | 1/100 | 4.8% | 66 MiB | 0 |
+
+读法：**目标口径（1000 设备 × 100 点、每秒每点都变 = 10 万点·变化/秒）已达成且只用 9.3% 单核**；
+超出目标 10 倍的高刷档也稳定在 **10 轮/秒 = 100 万点·变化/秒**（预生成名档 73% 单核、120s soak
+RSS 零增长、0 脚本失败）。`string.format` 档 96.8% 单核已接近上限，属脚本自身成本；
+light/empty 档的「1,000,000 点位刷新」只有 2/100 或 1/100 个值真变化——这正是拆分两个指标的原因。
+
+**协议侧（当前 release 复测）**
+
+| 场景 | 当前实测 | 对照 |
+|---|---|---|
+| Modbus 100K 点 `simulator check` 加载 | **1.05–1.08 s** | 修复前 25K 点 >900s（D109） |
+| Modbus 100K 点从站 ready | **1.80 s** | — |
+| Modbus 单请求 125 寄存器延迟 | **0.042 ms**（p95 0.051 ms） | D107：0.042 ms，持平 |
+| Modbus 单连接吞吐（125 寄存器/请求） | **19,499–20,146 req/s**（5 unit 各测） | D107：22,061–26,276 req/s（口径略异：本轮按地址轮转） |
+| Modbus 4 连接聚合吞吐 | **32,460 req/s** | — |
+| IEC104 100K GI（仓内主站探针） | best **28.067 ms / 3,562,935 obj/s**；median 30.271 ms | D107：27.987 ms，差 0.3%，可复现 |
+| OPC UA 100K 点夹具 ready（含 REST） | **2.0 s** | D107 专用探针记 1.05 s（仅 OPC UA 就绪） |
+
+**本轮未重跑（仍是 D101/D102 旧值，不得写成"最新"）**：OPC UA 主动查询 41.6–54.6 万 reads/s、
+OPC UA 订阅 93,937 notif/s（10 分钟 soak）、IEC104 自发上送 49.1 万 obj/s。它们归 T8.2/T8.3。
+
+**证据三态**
+- 已验证：上表全部数字（`bench.py` 结果在 `/tmp/simulator-v2-capacity/t86*`；IEC104 探针
+  `SIM_IEC104_CAP_FIXTURE=/tmp/simcap/iec104-100k.yaml cargo test --release --features full
+  --test iec104_flow -- --ignored`）；`just gate` EXIT=0。
+- 未验证：S7/EIP/MELSEC/FINS/DLMS/PMU/IEC101/PPI/DLT645 的 100K 量级（T8.2）；
+  100K 点 + Lua + 多协议面同时在线的复合场景；OPC UA 订阅与 IEC104 自发上送在最新二进制上的值。
+- 不可达：真机串口电气与时序（pty 不承载校验位）。
+
+**清理**：本轮压测进程均已退出；夹具与结果只落 `/tmp`，未入库。

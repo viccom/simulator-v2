@@ -1181,7 +1181,7 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 | T8.3 | OPC UA 订阅通知速率的剩余差额归因 | P2 | pending |
 | T8.4 | 压低 Lua 每设备每轮 ≈68 µs 的调用固定开销（**D104 剖析 + D105 实施完成**） | **P1** | done |
 | T8.5 | Lua 因果的**设备分片多 worker**（未来扩展；默认仍单线程，未排期） | P3 | pending |
-| T8.6 | **Modbus 地址表构建超线性**：`ModbusMap::build` 每点 sort + 线性扫，100K 点无法加载（D108 实测/perf；T8.2 modbus 档的阻塞项） | **P1** | pending |
+| T8.6 | **Modbus 地址表构建超线性**：`ModbusMap::build` 每点 sort + 线性扫，100K 点无法加载（**D109 已修：有序区间表 + 二分，100K 加载 1.06s**） | **P1** | done |
 
 ### T8.1 日志 sink（P0，D106 已完成）
 
@@ -1242,14 +1242,10 @@ RSS 284→293 MB 平台、0 脚本失败（优化前 D103 为 20.1% CPU / 863 MB
 **仍未压测**：S7、EtherNet/IP、MELSEC、FINS、DLMS、PMU、IEC 101、S7-200 PPI、DL/T 645——
 这九个面有功能 e2e（`gate-full` 813 项），但没有「1000 设备 × 100 点、1 轮/秒」下的 CPU/RSS/吞吐数字。
 
-**阻塞（D108，2026-12-18）：Modbus 面的 100K 点夹具当前生成不出来**，T8.2 的 modbus 档
-在地址表构建修好前无法收口。加载耗时随点数接近三次方增长（实测 5,000 → 12,500 点：
-点数 2.5 倍、耗时 21s → 335s = 16 倍 ≈ 2.5³）；25,000 点 > 900s 未返回（已终止，
-按三次方外推 100K 点约 16～48 小时）。perf 归属 `ModbusMap::build` self 99.79% —— `reserve`/`allocate`
-每分配一个点就 sort 一次已用区间 + 线性扫全部区间。登记为 **T8.6**。
-连带影响：D101/D107 用过的 `modbus-100k.yaml` 在当前二进制上已加载失败
-（`modbus binding requires kind`，`kind` 现为必填），那条 Modbus 复跑结论**当前不可复现**，
-其数字保留为历史值。临时绕行：按面拆分、每面 <= 5K 点（即 D101 当年的 5 面做法）。
+**Modbus 档已收口（D109/D110，2026-12-18）**：T8.6 把 `ModbusMap::build` 改成有序区间表后，
+100K 点夹具 `simulator check` 1.05–1.08s、从站 ready 1.80s；release 实测单请求 0.042ms、
+单连接 19–20K req/s、4 连接聚合 32,460 req/s（D110）。旧 `/tmp/capbench/modbus-100k.yaml`
+因 `kind` 必填已失效，D101/D107 那条历史数字由本轮同口径复测取代。
 
 
 **追加（D107，2026-12-18 收口）：IEC104 100K GI 已在当前二进制上重测。**
@@ -1258,6 +1254,11 @@ D101 的「GI 69.96ms → 1.43M obj/s」在 D105+D106 后用 `iec104_flow` 主�
 best **27.987ms（3,573,096 obj/s）** / median **29.549ms（3,384,207 obj/s）**。
 D101 的 3002 帧是另一份打包口径，故只报实测、不做倍率结论。**自发上送**
 （D101 的 491,356 obj/s）仍未复测，仍是 T8.2 的剩余项。
+
+**D110 追加（2026-12-18，T8.6 后最新二进制）**：IEC104 100K GI 复跑 best 28.067ms /
+3,562,935 obj/s（与 D107 差 0.3%，可复现）。**仍未在最新二进制复测**：OPC UA 主动查询
+（D101：41.6–54.6 万 reads/s）、OPC UA 订阅（D102：93,937 notif/s × 10 分钟）、
+IEC104 自发上送（D101：49.1 万 obj/s）——这三项在最新代码上必须重跑后才能标「最新」。
 
 **做法硬约束（保留）**：复用仓内 `crates/simulator/tests/iec104_flow.rs` 里已被测试证明可用的主站
 （`next_nr()` / `ack()` / 有界 `next_frame(limit)` 轮询），**不要再手写一个主站**——
@@ -1429,7 +1430,20 @@ publish 请求补充速率与 `max_publish_requests_per_subscription` 的节流�
 **不做**：跨设备因果与 Plant 级脚本（属另一项产品模型决策）、worker 数运行期热调整、
 把协议驱动改成多进程。
 
-### T8.6 Modbus 地址表构建超线性（P1，2026-12-18 依 D108 立项，**pending**）
+### T8.6 Modbus 地址表构建超线性（P1，2026-12-18 依 D108 立项，**done，D109**）
+
+**实施结果（D109，2026-12-18）**：`crates/sim-core/src/modbus_map.rs` 的 `used` 从
+`Vec<(start,end)> + 每点全量 sort` 改为 `BTreeMap<start,end>`（按 `(unit_id, kind)` 分段的
+**有序不重叠区间表**）：`reserve` 用两次二分定位前驱/后继判重叠，再把相邻区间合并；
+`allocate` 的候选地址不再 `+1` 试探，而是**跳到重叠区间的 end**，再走同一 `reserve`。
+复杂度从 O(n³) 降到 O(n log n)。TDD：`crates/sim-core/tests/modbus_build_scale.rs`
+——1000 设备 × 100 点 = 100K 点，断言 `ModbusMap::build` **< 5s**（修复前该测试 10s 超时被 kill，
+实测旧实现 25K 点就 >900s）；加一条显式地址/自动分配语义守卫（102/100 显式、f32 自动填 103、
+u16 自动填 101 的空洞复用，证明等价加速不改地址值）。release 实测：
+`simulator check` 加载 100K 点 **1.05 / 1.06 / 1.08 s**（maxrss ≈ 527 MiB），
+`simulator run` 到 Modbus 从站 ready **1.80 s**。
+T8.2 的 modbus 档已回补（单请求 0.042 ms、单连接 19–20K req/s、4 连接聚合 32.5K req/s，见 D110）。
+`just gate` EXIT=0（新增 2 项，共 311 passed / 0 failed / 1 ignored）。
 
 **现象**：`simulator check` 加载 modbus 模型的时间随点数接近三次方增长——实测
 5,000 点 = 21s、12,500 点 = 335s（点数 2.5 倍、耗时 16 倍 ≈ 2.5³）；25,000 点
