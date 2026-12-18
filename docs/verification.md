@@ -3128,3 +3128,55 @@ OPC UA 订阅 93,937 notif/s（10 分钟 soak）、IEC104 自发上送 49.1 万 
 - 不可达：真机串口电气与时序（pty 不承载校验位）。
 
 **清理**：本轮压测进程均已退出；夹具与结果只落 `/tmp`，未入库。
+
+## D111 OPC UA 查询/订阅在最新二进制上补测 + 订阅口径钉死（2026-12-18）
+
+**触发**：用户要求「把 OPC UA 查询/订阅在最新二进制上补测，别用旧值」。D110 表里这两行仍是
+D101/D102 的 2026-12-17 数字，而且当年的探针（`uaprobe_tmp`、`sub` 临时文件）跑完已删，仓内
+没有可复用入口——这是 D108 已经点过的同一类缺口，这次一并补上。
+
+**交付物**：`crates/simulator/tests/opcua_capacity.rs`（默认 `#[ignore]`，`required-features =
+["opcua"]`），两个探针，`bench.py fixture --protocol opcua` 直接打印可执行命令：
+- `read_100k_in_batches`：1000/批全表扫描 + 热批（1000 节点 ×50），客户端侧计时（含整段往返）；
+- `subscription_100k_items`：1 session × 1 subscription × 100,000 monitored items，
+  `SIM_OPCUA_CAP_SUB_SECS`（默认 120s）/ `SIM_OPCUA_CAP_SAMPLING_MS`（默认 1000ms），
+  每 10s 采 **按线程名拆开的** CPU / RSS / threads / fds，同时读 `state.counters().ticks`
+  以区分「服务端慢」与「仿真没在 tick」。
+
+**先踩的三个坑（都写进探针注释了，免得下次再踩）**
+1. 夹具变量 id 是 **`p0000`（4 位）**，首版探针按 3 位拼 `Devices/dev_00000/p000`，100K 节点全部
+   `BadNodeIdUnknown`。
+2. 「100K 项创建成功、初始 100,000 条 3s 内到齐、之后 **120s 稳态 0 条、CPU 0%**」——这是个
+   红鲱鱼：当时探针只打印每 10s 的计数，而 `tick_ms: 1000` 的夹具**供给本来就只有 100K 变化/秒**，
+   且 1200 项的对照组在 t=2/4/6s 各收到 1200 条（值每 2s 变一次——tick 被采样器拖慢）。
+   加上每秒一次的 probe read 后立刻看到 1200 条/拍；再往后 100K 档用 `ticks` 计数器确认
+   **仿真 tick 1201/120 正常**，0 条是采样窗口与 publish 节拍错位，不是路径断了。
+3. **CPU 口径**：服务端+客户端在同一进程，`/proc/<pid>/stat` 的 utime+stime 已是全线程聚合
+   （`CLK_TCK=100`），按线程拆开后 `tokio-rt-worker` 各 0.1–0.2%、`simulant-tick` 0.1%——
+   **0.4% 是真的**，与 D102 的 37–40% 不可比：D102 是独立客户端进程 + `ps pcpu` 生命周期均值
+   （含创建期 burst），本次是同进程稳态窗口。两者都保留，各自标注口径。
+
+**实测（当前 release，T8.6 后；16 核 / 31 GiB）**
+
+| 场景 | 夹具 | 本轮实测 | 对照 |
+|---|---|---|---|
+| OPC UA 全表扫描（1000/批） | tick 1000ms | **542,352 reads/s**（100,000 节点 / 184 ms） | D101：415,858 reads/s；D107：399,948 |
+| OPC UA 热批（1000 节点 ×50） | tick 1000ms | **758,326 reads/s**（1.319 ms/批） | D101：545,903；D107：521,859 |
+| OPC UA 全表扫描（1000/批） | tick 100ms | **528,024 reads/s** | — |
+| OPC UA 热批（1000 节点 ×50） | tick 100ms | **738,164 reads/s**（1.355 ms/批） | — |
+| OPC UA 服务就绪（bind+start） | 100K 点 | **1.05–1.62 s**（地址空间在首次 poll 构建） | D107：1.05 s |
+| **订阅 100K 项，tick 100ms（D102 口径）** | 1 session × 1 sub × 100,000 | **90,469 通知/秒（120s）**；创建 130,297 项/s；ticks 1201/120；RSS 992→1001 MiB 平台；threads 7 / fds 17 零增长 | **D102：93,937/s，差 3.7%，可复现** |
+| 订阅 100K 项，tick 1000ms | 同上 | **62,279 通知/秒（60s）**；ticks 60/60；RSS 986 MiB 平台 | 供给只有 100K 变化/秒，稳态 6 万是**夹具口径**，不是服务端瓶颈 |
+
+读法：**OPC UA 主动查询比 D101 还快 30%（542K vs 416K）**——D101 的快照共享（O(1) 取快照 + HashMap
+查变量）在 T8.6 后的二进制上仍然生效，且本次是客户端侧含往返的整段计时。订阅侧与 D102 同口径
+复现到 3.7% 以内，10 万项 120 秒 RSS 零增长、0 断链。
+
+**证据三态**
+- 已验证：上表全部数字（`SIM_OPCUA_CAP_FIXTURE=/tmp/simcap/opcua-100k[-t100].yaml cargo test
+  --release --features opcua --test opcua_capacity -- --ignored --nocapture`）；`just gate` EXIT=0。
+- 未验证：多会话并发订阅、非 async-opcua 客户端栈（open62541）、高 RTT 链路；订阅的 ~6%
+  差额归因仍归 T8.3（本轮 90,469 对 100,000 供给，约 90%）。
+- 不可达：无。
+
+**清理**：探针进程均已退出；夹具只落 `/tmp/simcap`，未入库。
