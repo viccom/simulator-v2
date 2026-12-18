@@ -1,0 +1,131 @@
+{
+  "_comment": "口径权威源 = docs/architecture.md §7.5。目标档 tick_ms=1000（1 轮/秒 = 100,000 点·变化/秒）；tick_ms=100 是目标的 10 倍压力档，只用于剖析 Lua 固定开销，不得当成达标口径（D103 曾误判）。协议面吞吐不进本矩阵——复用仓内已验证主站，见 README 的 fixture 用法。",
+  "scenes": [
+    {
+      "name": "core-target",
+      "group": ["core"],
+      "kind": "core",
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 1000,
+      "warmup": 15,
+      "duration": 30,
+      "expect": "1.000 轮/秒，CPU 约 2% 单核，RSS 约 206 MiB（D101 修复后基线）"
+    },
+    {
+      "name": "lua-full-target",
+      "group": ["core"],
+      "kind": "lua",
+      "lua_variant": "full",
+      "watch": true,
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 1000,
+      "warmup": 15,
+      "duration": 30,
+      "expect": "达标判据：1.000 轮/秒 = 99,997 点·变化/秒，逐点比对 100/100 全变，CPU 约 10.4% 单核，RSS 约 293 MiB（D105）"
+    },
+    {
+      "name": "lua-full-soak",
+      "group": ["extended"],
+      "kind": "lua",
+      "lua_variant": "full",
+      "watch": true,
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 1000,
+      "warmup": 15,
+      "duration": 120,
+      "expect": "泄漏判据：120s 内轮速 0.998–1.000、RSS 爬到平台后不再增长、脚本停摆 0 行（D105）"
+    },
+    {
+      "name": "core-load10x",
+      "group": ["extended"],
+      "kind": "core",
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 100,
+      "warmup": 15,
+      "duration": 30,
+      "expect": "档 0（无 Lua）：约 6.33 ms/轮、10 轮/秒、CPU 约 6.3% 单核（D105）"
+    },
+    {
+      "name": "lua-empty-nowatch-load",
+      "group": ["extended"],
+      "kind": "lua",
+      "lua_variant": "empty",
+      "watch": false,
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 100,
+      "warmup": 15,
+      "duration": 30,
+      "expect": "档 1：空 on_tick + 关 watcher，用于与档 2 相减得出 watcher 成本（D104：约 2.9 µs/设备，可忽略）"
+    },
+    {
+      "name": "lua-empty-watch-load",
+      "group": ["extended"],
+      "kind": "lua",
+      "lua_variant": "empty",
+      "watch": true,
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 100,
+      "warmup": 15,
+      "duration": 30,
+      "expect": "档 2：Lua 固定开销基线 = 本档 ms/轮 − 档 0 ms/轮 ÷ 1000（D105 后约 14.4 µs/设备·轮）"
+    },
+    {
+      "name": "lua-prenames-load",
+      "group": ["extended"],
+      "kind": "lua",
+      "lua_variant": "prenames",
+      "watch": true,
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 100,
+      "warmup": 15,
+      "duration": 30,
+      "expect": "档 3b：约 74.96 ms/轮（75.0% 单核）；写入边际 =（本档 − 档 2）÷ 98,000（D105 约 0.55 µs/次）"
+    },
+    {
+      "name": "lua-format-load",
+      "group": ["extended"],
+      "kind": "lua",
+      "lua_variant": "full",
+      "watch": true,
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 100,
+      "warmup": 15,
+      "duration": 30,
+      "expect": "档 3：约 96.87 ms/轮（96.9% 单核）；与档 3b 之差 = string.format 现算名的成本"
+    },
+    {
+      "name": "lua-light-load",
+      "group": ["extended"],
+      "kind": "lua",
+      "lua_variant": "light",
+      "watch": true,
+      "devices": 1000,
+      "points": 100,
+      "tick_ms": 100,
+      "warmup": 15,
+      "duration": 30,
+      "expect": "档 B：每轮只写 2 点。与档 2 轮速基本相同 ⇒ 证明上限由固定开销决定，与写入量无关（D103 关键推论）"
+    },
+    {
+      "name": "lua-empty-200d-load",
+      "group": ["extended"],
+      "kind": "lua",
+      "lua_variant": "empty",
+      "watch": true,
+      "devices": 200,
+      "points": 100,
+      "tick_ms": 100,
+      "warmup": 15,
+      "duration": 30,
+      "expect": "档 D：200 设备空回调跑满 10 轮/秒 ⇒ 与档 2 联立反解每设备每轮固定开销（D103 方法）"
+    }
+  ]
+}

@@ -6,3 +6,5 @@
 .vscode/
 *.swp
 pki-*/
+__pycache__/
+*.pyc
