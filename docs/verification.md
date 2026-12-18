@@ -3180,3 +3180,119 @@ D101/D102 的 2026-12-17 数字，而且当年的探针（`uaprobe_tmp`、`sub` 
 - 不可达：无。
 
 **清理**：探针进程均已退出；夹具只落 `/tmp/simcap`，未入库。
+
+## D112 仿真源漏拍根因修复：按 tick 计数取代墙钟比较（2026-12-18）
+
+**触发**：用户追问「为什么 `tick_ms: 1000` 的 100K 订阅只能到 62,279」，并指出 D111 把它归为
+「夹具供给口径」不能令人信服。复核后确认 **D111 的归因是错的**：夹具设计上每秒供给 100K 变化，
+是仿真源自己漏了约 40% 的拍。
+
+**现象 → 两层探针**
+
+不带任何协议驱动的 core 夹具（`tick_ms: 1000`，1000 设备 × 100 sine 源），轮询 REST：
+
+```text
+sim_time_s: 1     2     3     4     5     6     7     8     9     10    11    12
+source_ts:  1000  1000  3000  3000  5000  5000  7000  8000  8000  10000 10000 12000
+                 ^^^         ^^^         ^^^               ^^^          ^^^
+                 漏拍         漏拍        漏拍              漏拍         漏拍
+```
+
+`sim_time_s` 每拍都在涨，`source_ts` 却隔拍才变。加两处探针：
+
+```text
+[due] now=1.000078 due=0.000000 update=true
+[src] now_s=1.000078 ts=1000 updated=100
+[due] now=2.000071 due=1.000000 update=true     ← 设备 tick 判定要更新
+[src] now_s=2.000071 ts=2000 updated=0          ← 但 100 个源一个都没产出
+[due] now=3.000072 due=2.000000 update=true
+[src] now_s=3.000072 ts=3000 updated=100
+[due] now=4.000078 due=3.000000 update=true
+[src] now_s=4.000078 ts=4000 updated=100
+[due] now=5.000073 due=4.000000 update=true
+[src] now_s=5.000073 ts=5000 updated=0
+...
+```
+
+**根因**（`crates/sim-core/src/source.rs` 的 `SourceRuntime`）：
+
+```rust
+pub fn due(&self, t: f64) -> bool {
+    self.last_t.map(|last| t - last >= self.interval_s - 1e-9).unwrap_or(true)
+}
+```
+
+`t` 是 `advance_real` 按**真实墙钟**推进的 `sim_time_s`，相邻两拍的间隔实测 **0.999993 s**
+（比 1.0 s 少 7 µs），而容差只有 **1 ns**。于是：
+
+- 第 1 拍：`last_t=None` → 更新，`last_t=1.000078`。
+- 第 2 拍：`t - last_t = 0.999993 < 1.0 - 1e-9` → **跳过**，`last_t` 不前进。
+- 第 3 拍：`t - last_t = 1.999994 >= 1.0` → 更新，`last_t=3.000072`。
+- 第 4 拍：`1.000006 >= 1.0` → 更新。
+- 第 5 拍：`0.999995 < 1.0` → 跳过。
+
+形成「隔拍」模式。显式 `interval_ms` 更糟：`2000 ms` 挂在 `1000 ms` tick 上，
+`0.999993 + 0.999993 = 1.999986 < 2.0`，要到第三拍才凑够 2 s，20 拍只刷新 7 次而非 10 次。
+
+**修法**：`interval_ms` 在 `Runtime::new` 里本来就被向上取整到整数个设备 tick
+（`div_ceil(tick_ms)`），所以节拍天然是「每 k 个 tick 一次」。改成按 tick 计数：
+
+```rust
+pub struct SourceRuntime {
+    pub source: CompiledSource,
+    pub interval_ticks: u64,
+    ticks_since_refresh: u64,   // 初值 = interval_ticks，保证首次评估产出初值
+}
+pub fn due(&self) -> bool { self.ticks_since_refresh >= self.interval_ticks }
+pub fn tick(&mut self, t: f64) -> Option<Value> {
+    if !self.due() { self.ticks_since_refresh += 1; return None; }
+    self.ticks_since_refresh = 1;   // 本次评估算作下一个区间的第 1 拍
+    self.source.tick(t)
+}
+```
+
+虚拟时钟与真实时钟都精确，不再依赖任何时间容差。
+
+**TDD 红绿**
+
+新增 `crates/sim-core/tests/intervals.rs`：
+
+| 测试 | 断言 | 修复前 | 修复后 |
+|---|---|---|---|
+| `real_clock_jitter_does_not_skip_a_default_source_tick` | 20 个 0.999993 s 的抖动拍，每拍值 = 拍号 | **红**：`tick 2: left 1.0 right 2.0` | 20/20 绿 |
+| `real_clock_jitter_preserves_an_explicit_interval` | `interval_ms: 2000` 在 1 s tick 上，20 拍刷新 10 次 | **红**：`left 7 right 10` | 10/10 绿 |
+
+红灯是在 `git stash` 回到修复前代码、只加这两条测试的干净树上跑出来的，不是推测。
+
+**连带订正**：`devices_with_different_ticks_run_at_their_own_rate` 里被钉住的「启动丢一拍」
+artifact 消失——慢设备第二拍从 loop step 19 提前到 step 9，101 步从 10 次刷新（1,000）
+变为 11 次（1,100）；剩下的只有「首个间隔 90 ms 而非 100 ms」这一固有 artifact
+（`next_due_s` 从 t=0 起算，而循环第一步落在 t=0.01）。
+
+**修复后复测（release，16 核 / 31 GiB）**
+
+| 场景 | 修复前 | 修复后 |
+|---|---|---|
+| 源更新率（core，`tick_ms: 1000`，REST 轮询 12 拍） | 7/12（58%） | **12/12（100%）** |
+| **OPC UA 100K 订阅，`tick_ms: 1000`，1 s 采样** | **62,279 通知/秒（60s）** | **94,614 通知/秒（60s）**；ticks 60/60；RSS 989 MiB 恒定；threads 7 / fds 17 零增长 |
+| OPC UA 100K 订阅，`tick_ms: 100`（D102 口径） | 90,469/s | 未重跑（源修复对 10Hz 档是同向改善，D111 数字保留） |
+| core-target（1000×100 @1000ms） | 1.000 轮/秒，0.7% 单核，208 MiB | 1.000 轮/秒，100/100，**0.8% 单核，207 MiB** |
+| lua-full-target | 1.000 轮/秒，9.3% 单核，285 MiB | 1.000 轮/秒，100/100，**9.2% 单核，284 MiB** |
+| lua-prenames-soak（120s @100ms） | 10.017 轮/秒 = 1,001,667/s，73.1%，305 MiB | **10.008 轮/秒 = 1,000,833/s，73.5%，304 MiB，0 停摆** |
+
+**读法**：`tick_ms: 1000` 的订阅从 62% 供给提到 **94.6%**，剩余 ~5% 是 OPC UA 订阅管线自身的
+损失（与 D102 的 93.9%、D111 的 90.5% 同量级），归 T8.3，不再是源供给。Lua 高刷档与目标档
+数字在噪声内不变，说明修复没有把成本转嫁到别处。
+
+**门禁**：`just gate` **EXIT=0**（`intervals` 从 7 项增至 9 项，全绿）。
+
+**证据三态**
+- 已验证：上表全部数字（REST 轮询、`opcua_capacity` 探针、`bench.py` 结果在
+  `/tmp/simulator-v2-capacity/d112`）；红绿两态的测试输出。
+- 未验证：`tick_ms: 100` 订阅档在修复后的精确值（未重跑）；S7/EIP/MELSEC/FINS/DLMS/PMU/
+  IEC101/PPI/DLT645 的 100K 量级（T8.2）；IEC104 自发上送仍是 D101 旧值。
+- 不可达：真机串口电气与时序。
+
+**不动的部分**：`Scheduler::step_real` 与 `LuaRuntime::run_due` 里设备 tick 的
+`now + 1e-9 >= due` 仍是墙钟判定。所有 debug run 里它每拍都成立（`[due] update=true`），
+从未漏拍，所以本轮不改；若将来出现同样症状，用同一套 tick 计数法处理。

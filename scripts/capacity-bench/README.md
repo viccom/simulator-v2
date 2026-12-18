@@ -156,7 +156,7 @@ simulator_writes_total 由 0 变 1，说明字段解析无误。
   写成四面含 iec101，与生成器不一致，直到子进程报错才暴露）：
   · iec104：已用仓内主站测得 100K GI，best 28.080 ms / 3,561,199 obj/s（见 D108）；
   · opcua：已用仓内容量探针测得读全表 542,352 reads/s / 热批 758,326 reads/s；
-    订阅 100K 项 90,469 通知/秒（120s，`tick_ms: 100` 口径，见 D111）；
+    订阅 100K 项 94,614 通知/秒（60s，`tick_ms: 1000`，D112）/ 90,469（`tick_ms: 100`，D111）；
   · modbus：100K 点夹具已可生成，`simulator check` 1.05–1.08s（T8.6/D109 修复后）。
   其余九面的 options 形态各不相同（mappings / tags / channels / assembly_points /
   串口 bind），**不用假夹具冒充支持**；需要时按 examples/faces 下的真实形态扩展生成器。
