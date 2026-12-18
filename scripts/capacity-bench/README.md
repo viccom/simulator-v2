@@ -145,6 +145,7 @@ simulator_writes_total 由 0 变 1，说明字段解析无误。
 | tests/iec104_flow.rs（#[ignore] 容量钩子） | IEC104 100K GI 吞吐 | bench.py fixture 为其生成夹具 |
 | tests/opcua_subscription_limits.rs | OPC UA 订阅/解码上限（回归守卫） | 量级压测结论见 D102；守卫项进 gate |
 | bench.py run（本工具） | 内核 / Lua 因果的轮速、点变化率、CPU、RSS、泄漏 | §7.5 内核与 Lua 各档的复现入口；协议面吞吐走 fixture + 仓内主站，不经 run |
+| tests/opcua_capacity.rs（#[ignore] 容量探针，D111） | OPC UA 100K 读扫描 + 100K monitored items 订阅 | bench.py fixture 为其生成夹具；订阅要对照 D102 口径时夹具用 `--tick-ms 100` |
 
 ## 八、尚未覆盖（不得当作已压测）
 
@@ -154,8 +155,8 @@ simulator_writes_total 由 0 变 1，说明字段解析无误。
   生成器的 DRIVER_OPTIONS，bench.py 直接从它取 protocol 合法值（此前在本 README 另抄一份、
   写成四面含 iec101，与生成器不一致，直到子进程报错才暴露）：
   · iec104：已用仓内主站测得 100K GI，best 28.080 ms / 3,561,199 obj/s（见 D108）；
-  · opcua：100K 点夹具已实测建成投影（GET /api/v1/drivers 报 points=100000、state=running），
-    但本工具箱不用它测吞吐——吞吐结论仍引 D101/D102 的专用探针；
+  · opcua：已用仓内容量探针测得读全表 542,352 reads/s / 热批 758,326 reads/s；
+    订阅 100K 项 90,469 通知/秒（120s，`tick_ms: 100` 口径，见 D111）；
   · modbus：100K 点夹具已可生成，`simulator check` 1.05–1.08s（T8.6/D109 修复后）。
   其余九面的 options 形态各不相同（mappings / tags / channels / assembly_points /
   串口 bind），**不用假夹具冒充支持**；需要时按 examples/faces 下的真实形态扩展生成器。
