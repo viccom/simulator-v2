@@ -345,30 +345,38 @@ impl evalexpr::Context for ExprContext {
 #[derive(Debug, Clone)]
 pub struct SourceRuntime {
     pub source: CompiledSource,
-    pub interval_s: f64,
-    pub last_t: Option<f64>,
+    /// Device ticks between refreshes. `interval_ms` is rounded **up** to a
+    /// whole number of ticks when the runtime is built, so the cadence is an
+    /// exact count. Comparing wall time instead (the pre-D112 `t - last_t >=
+    /// interval_s - 1e-9`) skipped every other tick under the real clock,
+    /// because a real 1 s tick lands a few microseconds short of 1.0 s.
+    pub interval_ticks: u64,
+    /// Evaluations since the last refresh. Starts at `interval_ticks` so the
+    /// first evaluation produces the source's initial value.
+    ticks_since_refresh: u64,
 }
 
 impl SourceRuntime {
-    pub fn new(source: CompiledSource, interval_s: f64) -> Self {
+    pub fn new(source: CompiledSource, interval_ticks: u64) -> Self {
+        let interval_ticks = interval_ticks.max(1);
         Self {
             source,
-            interval_s,
-            last_t: None,
+            interval_ticks,
+            ticks_since_refresh: interval_ticks,
         }
     }
 
-    pub fn due(&self, t: f64) -> bool {
-        self.last_t
-            .map(|last| t - last >= self.interval_s - 1e-9)
-            .unwrap_or(true)
+    pub fn due(&self) -> bool {
+        self.ticks_since_refresh >= self.interval_ticks
     }
 
     pub fn tick(&mut self, t: f64) -> Option<Value> {
-        if !self.due(t) {
+        if !self.due() {
+            self.ticks_since_refresh += 1;
             return None;
         }
-        self.last_t = Some(t);
+        // This evaluation counts as the first tick of the next interval.
+        self.ticks_since_refresh = 1;
         self.source.tick(t)
     }
 }
@@ -454,7 +462,9 @@ mod tests {
             ..Default::default()
         });
         let compiled = CompiledSource::compile(&cfg, DataType::U16, 1, "/source").unwrap();
-        let mut runtime = SourceRuntime::new(compiled, 0.5);
+        // The gate counts evaluations, not wall time: the `t` values are only
+        // what the source itself sees.
+        let mut runtime = SourceRuntime::new(compiled, 2);
         assert_eq!(runtime.tick(0.0), Some(Value::UInt(1)));
         assert_eq!(runtime.tick(0.25), None);
         assert_eq!(runtime.tick(0.5), Some(Value::UInt(1)));

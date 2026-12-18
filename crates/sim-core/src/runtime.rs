@@ -63,9 +63,11 @@ impl Runtime {
                         seed,
                         &format!("/devices/{}/variables/{}/source", device.id, variable.id),
                     )?;
-                    let interval_ms = variable.interval_ms.unwrap_or(device.tick_ms);
-                    let effective_ms = interval_ms.div_ceil(device.tick_ms) * device.tick_ms;
-                    Some(SourceRuntime::new(compiled, effective_ms as f64 / 1000.0))
+                    let interval_ticks = variable
+                        .interval_ms
+                        .unwrap_or(device.tick_ms)
+                        .div_ceil(device.tick_ms);
+                    Some(SourceRuntime::new(compiled, interval_ticks))
                 } else {
                     None
                 };

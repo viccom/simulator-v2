@@ -156,8 +156,8 @@ fn interval_ms_is_rounded_up_to_a_whole_device_tick() {
     // it is computed rather than by probing the comparison across its own
     // rounding edge. The cadence consequence of the same rule, driven on the
     // virtual clock, is `interval_ms_rounds_up_to_a_whole_device_tick` below.
-    let cases = [(30u64, 20u64, 0.04f64), (50, 20, 0.06), (10, 100, 0.1)];
-    for (interval_ms, tick_ms, expected_s) in cases {
+    let cases = [(30u64, 20u64, 2u64), (50, 20, 3), (10, 100, 1)];
+    for (interval_ms, tick_ms, expected_ticks) in cases {
         let path = bench_config(
             &format!("round-{interval_ms}on{tick_ms}"),
             tick_ms,
@@ -171,8 +171,8 @@ fn interval_ms_is_rounded_up_to_a_whole_device_tick() {
             runtime.devices["dev1"].sources[0]
                 .as_ref()
                 .expect("source-owned variable")
-                .interval_s,
-            expected_s,
+                .interval_ticks,
+            expected_ticks,
             "interval_ms {interval_ms} on a {tick_ms} ms tick"
         );
         fs::remove_file(path).ok();
@@ -229,6 +229,62 @@ fn interval_ms_below_the_device_tick_acts_as_one_tick() {
 }
 
 #[test]
+fn real_clock_jitter_does_not_skip_a_default_source_tick() {
+    // Regression (D112): the source gate used to compare `t - last_t` against
+    // the interval with a 1 ns epsilon. A real 1 s tick lands a few
+    // microseconds short of 1.0 s, so every default source refreshed only on
+    // every second device tick and a 100k-point subscription delivered ~60k
+    // changes/s instead of 100k. The gate now counts device ticks, so the
+    // cadence is exact on both clocks.
+    let path = bench_config("jitter-default", 1000, &ramp("value", 1, None));
+    let mut model = Model::load(&path).unwrap();
+    model.simulation.clock = ClockMode::Real;
+    model.simulation.epoch_ms = Some(0);
+    let mut scheduler = Scheduler::new(Runtime::new(Arc::new(model)).unwrap());
+    for tick in 1..=20 {
+        // What the OS actually delivers: 7 us short of the nominal second.
+        scheduler.step_real(0.999993).unwrap();
+        assert_eq!(
+            float_of(&scheduler, "dev1", "value"),
+            tick as f64,
+            "every device tick must refresh a default source (tick {tick})"
+        );
+    }
+
+    fs::remove_file(path).ok();
+}
+
+#[test]
+fn real_clock_jitter_preserves_an_explicit_interval() {
+    // interval_ms 2000 on a 1000 ms tick is every second device tick. Under
+    // the old wall-time gate the 2 s interval was only reached on the third
+    // tick (0.999993 + 0.999993 < 2.0), so 20 ticks produced 7 refreshes
+    // instead of 10. Counting ticks keeps the every-second-tick cadence.
+    let path = bench_config("jitter-explicit", 1000, &ramp("value", 1, Some(2000)));
+    let mut model = Model::load(&path).unwrap();
+    model.simulation.clock = ClockMode::Real;
+    model.simulation.epoch_ms = Some(0);
+    let mut scheduler = Scheduler::new(Runtime::new(Arc::new(model)).unwrap());
+    let mut last = 0.0f64;
+    let mut refreshes = 0usize;
+    for _ in 1..=20 {
+        scheduler.step_real(0.999993).unwrap();
+        let value = float_of(&scheduler, "dev1", "value");
+        if value != last {
+            refreshes += 1;
+            last = value;
+        }
+    }
+    assert_eq!(
+        refreshes, 10,
+        "interval_ms 2000 on a 1000 ms tick must refresh every second tick"
+    );
+    assert_eq!(last, 10.0, "20 jittered ticks = 10 refreshes of step 1");
+
+    fs::remove_file(path).ok();
+}
+
+#[test]
 fn devices_with_different_ticks_run_at_their_own_rate() {
     // Two devices, 10 ms and 100 ms ticks -> the shared loop runs at their gcd
     // (10 ms) and each device keeps its own beat. This is the shape v1 checked
@@ -277,34 +333,22 @@ devices:
         }
     }
 
-    // Steady state is exact: once the slow device is running it advances on
-    // every tenth loop step, i.e. precisely one 100 ms device tick, and holds
-    // its value in between.
+    // The slow device advances on every one of its own 100 ms ticks. The loop
+    // runs at the 10 ms gcd, so after the first tick (t=0.01) the slow device
+    // is next due at t=0.10 — nine loop steps later, not ten, because its grid
+    // starts at t=0 while the loop's first step lands at t=0.01. That one-off
+    // 90 ms first interval is the only startup artifact; every later interval
+    // is exactly 100 ms. Before D112 the source gate compared wall time against
+    // the interval, so this 0.09 s gap failed `>= 0.1 - 1e-9` and the beat at
+    // step 9 was lost entirely (the second advance only came at step 19).
     assert_eq!(
-        &advances[1..],
-        &[19, 29, 39, 49, 59, 69, 79, 89, 99],
-        "the 100 ms device must advance exactly once per 10 loop steps"
-    );
-    assert_eq!(advances[0], 0, "the first loop step seeds the slow device");
-
-    // Known startup artifact, pinned here so a change is a decision and not a
-    // surprise: the *first* interval is 19 loop steps, not 10. `Scheduler`
-    // tracks when a device is due from t=0 (`next_due_s`), while
-    // `SourceRuntime` measures its interval from the first tick it actually saw
-    // — which happens at one loop step, the first moment the clock advances.
-    // When the loop period (gcd) is finer than the device tick, those two grids
-    // are a loop step apart, so the second device invocation finds the source
-    // 10 ms short of its interval and the beat is lost once. A single-device
-    // plant cannot show this (loop period == device tick), which is why
-    // `interval_ms_gives_two_points_on_one_device_independent_cadence` above is
-    // exact. The value is never wrong, only up to one device tick late at start.
-    assert!(
-        advances[1] - advances[0] <= 20,
-        "the startup beat must not exceed two device ticks: {advances:?}"
+        advances,
+        vec![0, 9, 19, 29, 39, 49, 59, 69, 79, 89, 99],
+        "the 100 ms device advances on every one of its ticks after the first"
     );
     assert_eq!(
-        slow, 1_000.0,
-        "101 loop steps = 10 slow refreshes of step 100"
+        slow, 1_100.0,
+        "101 loop steps = 11 slow refreshes of step 100"
     );
 
     fs::remove_file(path).ok();
