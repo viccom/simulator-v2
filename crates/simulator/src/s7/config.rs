@@ -8,7 +8,7 @@
 //! overlap at load time; point existence is deliberately *not* checked
 //! because REST CRUD can add/remove points while the server runs.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,7 @@ pub enum S7CpuState {
     Stop,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum S7Area {
     Db,
@@ -147,7 +147,7 @@ struct Claim<'a> {
 }
 
 impl<'a> Claim<'a> {
-    fn of(map: &'a S7Map) -> Self {
+    fn new(map: &'a S7Map) -> Self {
         Self {
             map,
             start: map.byte,
@@ -155,34 +155,24 @@ impl<'a> Claim<'a> {
             bit: map.bit,
         }
     }
-
-    fn overlaps(&self, other: &Self) -> bool {
-        if self.map.area != other.map.area || self.map.db != other.map.db {
-            return false;
-        }
-        match (self.bit, other.bit) {
-            (Some(a), Some(b)) => self.start == other.start && a == b,
-            (Some(_), None) => {
-                other.start <= self.start && self.start < other.start.saturating_add(other.len)
-            }
-            (None, Some(_)) => {
-                self.start <= other.start && other.start < self.start.saturating_add(self.len)
-            }
-            (None, None) => {
-                self.start < other.start.saturating_add(other.len)
-                    && other.start < self.start.saturating_add(self.len)
-            }
-        }
-    }
 }
+
+/// One mapping's byte/bit footprint, keyed by its area and DB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct AreaKey(S7Area, u16);
 
 /// Validate a mapping set: unique points, db only on area db, bool⇔bit
 /// pairing, address space bound, and pairwise non-overlap. Returns the
 /// first error with the offending point named, so the driver-level config
 /// error can point at `options.mappings`.
+///
+/// Overlap detection is O(n log n): claims are bucketed per `(area, db)`
+/// and compared only against their immediate neighbours after a sort,
+/// instead of the former all-pairs scan that made a 100k-point mapping
+/// table take ~12 s to validate (T8.2).
 pub fn validate_maps(maps: &[S7Map]) -> Result<(), String> {
     let mut seen: HashSet<&str> = HashSet::new();
-    let mut claims: Vec<Claim<'_>> = Vec::with_capacity(maps.len());
+    let mut claims: BTreeMap<AreaKey, Vec<Claim<'_>>> = BTreeMap::new();
     for map in maps {
         if map.point.trim().is_empty() {
             return Err("s7 mapping point must not be empty".to_string());
@@ -237,23 +227,45 @@ pub fn validate_maps(maps: &[S7Map]) -> Result<(), String> {
                 MAX_BYTE_ADDRESS
             ));
         }
-        claims.push(Claim::of(map));
+        claims
+            .entry(AreaKey(map.area, map.db))
+            .or_default()
+            .push(Claim::new(map));
     }
-    for i in 0..claims.len() {
-        for j in (i + 1)..claims.len() {
-            if claims[i].overlaps(&claims[j]) {
+    for (key, bucket) in &mut claims {
+        bucket.sort_by_key(|claim| (claim.start, claim.bit));
+        for pair in bucket.windows(2) {
+            if pair[0].overlaps(&pair[1]) {
                 return Err(format!(
                     "s7: points {:?} and {:?} overlap at area {} db {} byte {}",
-                    claims[i].map.point,
-                    claims[j].map.point,
-                    claims[i].map.area.as_str(),
-                    claims[i].map.db,
-                    claims[i].map.byte
+                    pair[0].map.point,
+                    pair[1].map.point,
+                    key.0.as_str(),
+                    key.1,
+                    pair[1].map.byte
                 ));
             }
         }
     }
     Ok(())
+}
+
+impl Claim<'_> {
+    fn overlaps(&self, other: &Self) -> bool {
+        match (self.bit, other.bit) {
+            (Some(a), Some(b)) => self.start == other.start && a == b,
+            (Some(_), None) => {
+                other.start <= self.start && self.start < other.start.saturating_add(other.len)
+            }
+            (None, Some(_)) => {
+                self.start <= other.start && other.start < self.start.saturating_add(self.len)
+            }
+            (None, None) => {
+                self.start < other.start.saturating_add(other.len)
+                    && other.start < self.start.saturating_add(self.len)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

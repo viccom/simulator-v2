@@ -12,14 +12,14 @@
 //! a configuration error, and catching it here is what makes the face usable as
 //! a conformance oracle for a real client.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::plc_common::NumType;
 
 /// S7-200 PPI memory area, with its wire area code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PpiArea {
     /// Sequence-state memory (0x03). Bytes.
@@ -229,7 +229,7 @@ pub(crate) fn wire_span(map: &PpiMap) -> (u32, usize) {
 /// A human-readable message naming the point and the rule it broke.
 pub fn validate_maps(maps: &[PpiMap]) -> Result<(), String> {
     let mut seen: HashSet<&str> = HashSet::new();
-    let mut spans: Vec<(PpiArea, u32, usize, &str)> = Vec::with_capacity(maps.len());
+    let mut spans: BTreeMap<PpiArea, Vec<(u32, usize, &str)>> = BTreeMap::new();
     for map in maps {
         if map.point.trim().is_empty() {
             return Err("s7ppi mapping point must not be empty".to_string());
@@ -282,21 +282,22 @@ pub fn validate_maps(maps: &[PpiMap]) -> Result<(), String> {
                 map.area.max_byte() - 1
             ));
         }
-        spans.push((map.area, start, len, map.point.as_str()));
+        spans
+            .entry(map.area)
+            .or_default()
+            .push((start, len, map.point.as_str()));
     }
-    for i in 0..spans.len() {
-        for j in (i + 1)..spans.len() {
-            let (area_a, start_a, len_a, point_a) = spans[i];
-            let (area_b, start_b, len_b, point_b) = spans[j];
-            if area_a != area_b {
-                continue;
-            }
+    for (area, bucket) in &mut spans {
+        bucket.sort();
+        for pair in bucket.windows(2) {
+            let (start_a, len_a, point_a) = pair[0];
+            let (start_b, len_b, point_b) = pair[1];
             if start_a < start_b.saturating_add(len_b as u32)
                 && start_b < start_a.saturating_add(len_a as u32)
             {
                 return Err(format!(
                     "s7ppi: points {point_a:?} and {point_b:?} overlap in area {} at byte {}",
-                    area_a.as_str(),
+                    area.as_str(),
                     start_a.max(start_b)
                 ));
             }

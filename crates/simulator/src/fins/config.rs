@@ -5,7 +5,7 @@
 //! FINS memory addresses are `(area, word, bit)`; DM has no bit access.
 //! The same point table is exposed over FINS/UDP and FINS/TCP.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +18,7 @@ pub enum FinsWordOrder {
 }
 
 #[allow(clippy::upper_case_acronyms)] // protocol spelling: CIO/WR/HR/DM/AR
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum FinsArea {
     CIO,
@@ -119,47 +119,17 @@ pub struct FinsMap {
     pub ty: FinsType,
 }
 
-struct Claim<'a> {
-    map: &'a FinsMap,
-    len: u16,
-}
-
-impl<'a> Claim<'a> {
-    fn of(map: &'a FinsMap) -> Self {
-        Self {
-            map,
-            len: map.ty.width_words() as u16,
-        }
-    }
-
-    fn overlaps(&self, other: &Self) -> bool {
-        if self.map.area != other.map.area {
-            return false;
-        }
-        match (self.map.bit, other.map.bit) {
-            (Some(a), Some(b)) => self.map.address == other.map.address && a == b,
-            (Some(_), None) => {
-                other.map.address <= self.map.address
-                    && self.map.address < other.map.address.saturating_add(other.len)
-            }
-            (None, Some(_)) => {
-                self.map.address <= other.map.address
-                    && other.map.address < self.map.address.saturating_add(self.len)
-            }
-            (None, None) => {
-                self.map.address < other.map.address.saturating_add(other.len)
-                    && other.map.address < self.map.address.saturating_add(self.len)
-            }
-        }
-    }
-}
-
 /// Validate a mapping set: unique points, DM-has-no-bit, bool⇔bit pairing,
 /// area capacity, and pairwise overlap. Returns the first error with the
 /// offending mapping named.
+///
+/// Overlap detection is O(n log n): claims are bucketed per area, sorted by
+/// `(address, bit)` and compared only against their immediate neighbour. The
+/// former all-pairs scan made a 100k-point mapping table take seconds to
+/// validate (T8.2).
 pub fn validate_maps(maps: &[FinsMap]) -> Result<(), String> {
     let mut seen: HashSet<&str> = HashSet::new();
-    let mut claims: Vec<Claim<'_>> = Vec::with_capacity(maps.len());
+    let mut claims: BTreeMap<FinsArea, Vec<Claim<'_>>> = BTreeMap::new();
     for map in maps {
         if map.point.trim().is_empty() {
             return Err("fins mapping point must not be empty".to_string());
@@ -202,19 +172,52 @@ pub fn validate_maps(maps: &[FinsMap]) -> Result<(), String> {
                 map.area.max_words()
             ));
         }
-        claims.push(Claim::of(map));
+        claims.entry(map.area).or_default().push(Claim::of(map));
     }
-    for i in 0..claims.len() {
-        for j in (i + 1)..claims.len() {
-            if claims[i].overlaps(&claims[j]) {
+    for (area, bucket) in &mut claims {
+        bucket.sort_by_key(|claim| (claim.map.address, claim.map.bit));
+        for pair in bucket.windows(2) {
+            if pair[0].overlaps(&pair[1]) {
                 return Err(format!(
                     "fins: points {:?} and {:?} overlap in {}",
-                    claims[i].map.point,
-                    claims[j].map.point,
-                    claims[i].map.area.as_str()
+                    pair[0].map.point,
+                    pair[1].map.point,
+                    area.as_str()
                 ));
             }
         }
     }
     Ok(())
+}
+
+struct Claim<'a> {
+    map: &'a FinsMap,
+    len: u16,
+}
+
+impl<'a> Claim<'a> {
+    fn of(map: &'a FinsMap) -> Self {
+        Self {
+            map,
+            len: map.ty.width_words() as u16,
+        }
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        match (self.map.bit, other.map.bit) {
+            (Some(a), Some(b)) => self.map.address == other.map.address && a == b,
+            (Some(_), None) => {
+                other.map.address <= self.map.address
+                    && self.map.address < other.map.address.saturating_add(other.len)
+            }
+            (None, Some(_)) => {
+                self.map.address <= other.map.address
+                    && other.map.address < self.map.address.saturating_add(self.len)
+            }
+            (None, None) => {
+                self.map.address < other.map.address.saturating_add(other.len)
+                    && other.map.address < self.map.address.saturating_add(self.len)
+            }
+        }
+    }
 }

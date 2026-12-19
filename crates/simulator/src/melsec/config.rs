@@ -7,7 +7,7 @@
 //! extents are derived from the mappings and bound the sparse request
 //! surface.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ pub enum MelsecWordOrder {
     HighLow,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum MelsecDevice {
     D,
@@ -121,37 +121,16 @@ pub struct MelsecMap {
     pub ty: MelsecType,
 }
 
-struct Claim<'a> {
-    map: &'a MelsecMap,
-    len: u32,
-}
-
-impl<'a> Claim<'a> {
-    fn of(map: &'a MelsecMap) -> Self {
-        Self {
-            map,
-            len: map.ty.width_words().max(1) as u32,
-        }
-    }
-
-    fn overlaps(&self, other: &Self) -> bool {
-        if self.map.device != other.map.device {
-            return false;
-        }
-        if self.map.ty.is_bool() && other.map.ty.is_bool() {
-            return self.map.address == other.map.address;
-        }
-        self.map.address < other.map.address.saturating_add(other.len)
-            && other.map.address < self.map.address.saturating_add(self.len)
-    }
-}
-
 /// Validate a mapping set: unique points, bit⇔bool agreement, the 24-bit
 /// device-space bound, and pairwise non-overlap. Returns the first error
 /// with the offending mapping named.
+///
+/// Overlap detection is O(n log n): claims are bucketed per device, sorted by
+/// address and compared only against their immediate neighbour. The former
+/// all-pairs scan made a 100k-point mapping table take ~11 s to validate.
 pub fn validate_maps(maps: &[MelsecMap]) -> Result<(), String> {
     let mut seen: HashSet<&str> = HashSet::new();
-    let mut claims: Vec<Claim<'_>> = Vec::with_capacity(maps.len());
+    let mut claims: BTreeMap<MelsecDevice, Vec<Claim<'_>>> = BTreeMap::new();
     for map in maps {
         if map.point.trim().is_empty() {
             return Err("melsec mapping point must not be empty".to_string());
@@ -182,20 +161,43 @@ pub fn validate_maps(maps: &[MelsecMap]) -> Result<(), String> {
                 map.ty.width_words()
             ));
         }
-        claims.push(Claim::of(map));
+        claims.entry(map.device).or_default().push(Claim::of(map));
     }
-    for i in 0..claims.len() {
-        for j in (i + 1)..claims.len() {
-            if claims[i].overlaps(&claims[j]) {
+    for (device, bucket) in &mut claims {
+        bucket.sort_by_key(|claim| claim.map.address);
+        for pair in bucket.windows(2) {
+            if pair[0].overlaps(&pair[1]) {
                 return Err(format!(
                     "melsec: points {:?} and {:?} overlap on device {} address {}",
-                    claims[i].map.point,
-                    claims[j].map.point,
-                    claims[i].map.device.as_str(),
-                    claims[i].map.address
+                    pair[0].map.point,
+                    pair[1].map.point,
+                    device.as_str(),
+                    pair[1].map.address
                 ));
             }
         }
     }
     Ok(())
+}
+
+struct Claim<'a> {
+    map: &'a MelsecMap,
+    len: u32,
+}
+
+impl<'a> Claim<'a> {
+    fn of(map: &'a MelsecMap) -> Self {
+        Self {
+            map,
+            len: map.ty.width_words().max(1) as u32,
+        }
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        if self.map.ty.is_bool() && other.map.ty.is_bool() {
+            return self.map.address == other.map.address;
+        }
+        self.map.address < other.map.address.saturating_add(other.len)
+            && other.map.address < self.map.address.saturating_add(self.len)
+    }
 }

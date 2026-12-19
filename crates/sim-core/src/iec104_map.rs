@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result, ValidationError};
+use crate::interval_set::IntervalSet;
 use crate::model::Device;
 use crate::value::DataType;
 
@@ -78,7 +79,7 @@ impl Iec104Map {
         devices: &BTreeMap<String, Device>,
         selected: Option<&BTreeSet<String>>,
     ) -> Result<Self> {
-        let mut used: BTreeMap<u16, Vec<(u32, u32)>> = BTreeMap::new();
+        let mut used: BTreeMap<u16, IntervalSet> = BTreeMap::new();
         let mut next_auto: BTreeMap<u16, u32> = BTreeMap::new();
         let mut points = Vec::new();
         for device in devices.values().filter(|device| {
@@ -239,47 +240,30 @@ fn validate_ti(ti: u8, data_type: DataType, pointer: &str) -> Result<()> {
     }
 }
 
-fn reserve(
-    used: &mut BTreeMap<u16, Vec<(u32, u32)>>,
-    ca: u16,
-    ioa: u32,
-    pointer: &str,
-) -> Result<()> {
-    let ranges = used.entry(ca).or_default();
-    if ranges
-        .iter()
-        .any(|(start, end)| *start <= ioa && ioa < *end)
-    {
+fn reserve(used: &mut BTreeMap<u16, IntervalSet>, ca: u16, ioa: u32, pointer: &str) -> Result<()> {
+    let set = used.entry(ca).or_default();
+    if !set.reserve(ioa, 1) {
         return Err(ValidationError::new(pointer.to_string(), "duplicate iec104 ioa").into());
     }
-    ranges.push((ioa, ioa + 1));
-    ranges.sort_by_key(|range| range.0);
     Ok(())
 }
 
 fn allocate(
-    used: &mut BTreeMap<u16, Vec<(u32, u32)>>,
+    used: &mut BTreeMap<u16, IntervalSet>,
     next_auto: &mut BTreeMap<u16, u32>,
     ca: u16,
     base: u32,
     pointer: &str,
 ) -> Result<u32> {
     let mut candidate = (*next_auto.get(&ca).unwrap_or(&base)).max(base);
-    loop {
-        if candidate == 0 || candidate > 0x00FF_FFFF {
-            return Err(ValidationError::new(pointer.to_string(), "no free iec104 ioa").into());
-        }
-        let occupied = used.get(&ca).is_some_and(|ranges| {
-            ranges
-                .iter()
-                .any(|(start, end)| *start <= candidate && candidate < *end)
-        });
-        if !occupied {
-            next_auto.insert(ca, candidate + 1);
-            return Ok(candidate);
-        }
-        candidate += 1;
+    if let Some(set) = used.get(&ca) {
+        candidate = set.first_free(candidate);
     }
+    if candidate == 0 || candidate > 0x00FF_FFFF {
+        return Err(ValidationError::new(pointer.to_string(), "no free iec104 ioa").into());
+    }
+    next_auto.insert(ca, candidate + 1);
+    Ok(candidate)
 }
 
 #[cfg(test)]

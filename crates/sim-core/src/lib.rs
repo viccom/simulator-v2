@@ -8,6 +8,7 @@ pub mod error;
 pub mod iec101_map;
 pub mod iec104_flow;
 pub mod iec104_map;
+pub mod interval_set;
 pub mod modbus_map;
 pub mod model;
 pub mod opcua_security;
