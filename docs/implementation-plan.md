@@ -1178,7 +1178,7 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 |---|---|---|---|
 | T8.1 | 安装 tracing subscriber，让 `log.level` / `log.format` 真正生效 | **P0** | done |
 | T8.2 | 其余协议从站的 100K 量级压测与结论落表（**D115 done：7 面吞吐 + IEC104 自发上送 + 4 面加载期 O(n²) 修复**） | P1 | done |
-| T8.3 | OPC UA 订阅通知速率的剩余差额归因与修复（**D113 归因；D114 更正为 SyncSampler 100 ms 滑拍并 vendor 修复：reads 100% / 通知 99.8% @ queue_size=10**） | P2 | done |
+| T8.3 | OPC UA 订阅通知速率的剩余差额归因与修复（**D113 归因；D114 更正为 SyncSampler 100 ms 滑拍；D116 补上发布节拍同源滑拍并跨仓实测 1K/10K/100K 全部 100.0000%**） | P2 | done |
 | T8.4 | 压低 Lua 每设备每轮 ≈68 µs 的调用固定开销（**D104 剖析 + D105 实施完成**） | **P1** | done |
 | T8.5 | Lua 因果的**设备分片多 worker**（未来扩展；默认仍单线程，未排期） | P3 | pending |
 | T8.6 | **Modbus 地址表构建超线性**：`ModbusMap::build` 每点 sort + 线性扫，100K 点无法加载（**D109 已修：有序区间表 + 二分，100K 加载 1.06s**） | **P1** | done |
@@ -1329,9 +1329,16 @@ read 回调计数器，`opcua_capacity` 探针同时统计读取率与通知率�
 都存在）；已 vendor `async-opcua-server 0.19.0` 并用一行修复（`tick.tick().await.into_std()`），
 新增回归测试 `opcua_sampler_cadence`（未修 180/250 红 → 修复 250/250 绿）。修复后 100K、1s、
 30s：reads 100,002/s（100%），`queue_size=10` 通知 99,819/s（99.8%）、首 item `source_ts`
-全部 1000ms；`queue_size=1` 通知 93.3% 为客户端发布队列覆盖。详见 `decisions.md` D114、
-`verification.md` D114 与 `vendor/async-opcua-server/PATCH.md`。
-**实践建议**：1 Hz 数据用 1 s 采样；需要每个变化都送达时客户端用 `queue_size>1`；不要在
+全部 1000ms。详见 `decisions.md` D114、`verification.md` D114 与 `vendor/async-opcua-server/PATCH.md`。
+**D116 订正（2026-12-19）**：D114 把 `queue_size=1` 的 93.3% 归因为「客户端发布队列覆盖」是错的——
+真因在服务端**发布节拍**：`run_subscription_ticks` 丢弃 `tick.tick().await` 的调度时刻，
+`periodic_tick` 用唤醒时刻判 `elapsed >= publishing_interval`，100 ms tick 早醒几微秒就跳过本拍，
+发布周期 1000/1100 ms 交替，60 s 只发 56 拍（到达直方图 `{999:4, 1000:21, 1099:19, 1100:10}`）。
+跨仓实测（rs-iot `opcuaClient` 订阅本仓，`publishing_interval=1000`、q=1、60 s）：修复前 1K/10K
+93.33%、100K 92.84%；vendor 第二处修复（同一 `into_std()` 手法传给 `periodic_tick`）后
+**1K/10K/100K 全部 100.0000%**（回归测试 `opcua_publish_cadence` 未修 190/250 → 修复 250/250）。
+**实践建议**：1 Hz 数据用 1 s 采样；丢拍问题已由 vendor 修复，`queue_size` 只用于吸收发布周期内的
+突发（`sampling_interval=0` 最快采样时 q=10 仍会在滑拍处溢出，不能靠它避丢）；不要在
 10 万点规模下把采样间隔缩到 100 ms（采样器饱和）。
 
 ### T8.4 Lua 每设备每轮固定开销（P1，2026-12-17 依 D103 立项；**D104 剖析 + D105 实施完成**）

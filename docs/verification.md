@@ -3531,3 +3531,82 @@ IEC104 spontaneous: objects=7200000 frames=431292 in 15.0s = 479575 obj/s;
 - 未验证：EIP / DLMS / DLT645 的**批量读**上限（客户端库无此 API）；多客户端并发；除 S7 外各面
   的 10 分钟 RSS soak；串口面真机线速。
 - 不可达：物理串口电气与时序。
+
+## D116 OPC UA 发布节拍修复：跨仓订阅守恒 100%（2026-12-19）
+
+**触发**：用户质疑「rs-iot 的采集插件用了和 simulator 相同的上游库吧？是不是也有类似问题？
+用 simulator 当从站、rs-iot 采集插件当主站，跟踪源头每秒数据变化到 rs-iot 后丢了多少？」
+
+**一、同库确认**
+
+- rs-iot `opcuaClient` 用 `async-opcua 0.19.0`（client，`rs-iot/Cargo.toml`），simulator-v2 用
+  同版本 `async-opcua-server`（vendor）。rs-iot 侧的 `async-opcua-server` 只由 `opcua-e2e`
+  测试 feature 引入，生产构建不编译、不引用；若日后 rs-iot 做 OPC UA 北向 Server 会踩同一个坑。
+
+**二、修复前实测（跨仓 e2e：`rs-iot/tests/opcua_client_sim2_e2e.rs`，simulator-v2 作从站，
+`tick_ms: 1000`，rs-iot `opcuaClient` 以生产默认 `publishing_interval_ms=1000`、`queue_size=1`
+订阅，60 s）**
+
+| 订阅规模 | 到达 / 预期 | 丢失 |
+|---|---:|---:|
+| 10 设备 / 1K 点 | 56,000 / 60,000 | **6.67%**（恰 4 拍） |
+| 100 设备 / 10K 点 | 560,000 / 600,000 | **6.67%** |
+| 1000 设备 / 100K 点 | 5,570,220 / 6,000,000 | **7.16%** |
+
+排除项（均不影响 6.67%）：`queue_size` 1/10、`sampling_interval` 0/100/1000、hub 容量 8192/65536、
+`max_notifications_per_publish` 100/0、服务端 `Maximum number of queued notifications exceeded` 告警
+（未出现）。决定性对照：`publishing_interval=100 ms` 时 10K/100K 均 **100%**——丢失只随发布周期走。
+
+**三、根因（与 D114 同源，但在订阅发布节拍层）**
+
+- `vendor/async-opcua-server/src/server.rs` `run_subscription_ticks`：100 ms 轮询循环
+  **丢弃 `tick.tick().await` 返回的调度时刻**；
+- `src/subscriptions/mod.rs` `periodic_tick` 用唤醒时刻 `Instant::now()` 作 `now_instant`；
+- `src/subscriptions/subscription.rs` `test_and_set_publishing_interval_elapsed`：
+  `elapsed = now - last; if elapsed >= publishing_interval { last = now; true }`，
+  字段初值也是 `Instant::now()`。
+- 100 ms tick 偶发早醒几微秒 → `elapsed < 1000 ms` → 本拍跳过、延后一个 tick → 发布周期
+  1000/1100 ms 交替（订阅侧首 item 到达间隔直方图 `{999: 4, 1000: 21, 1098: 2, 1099: 19, 1100: 10}`），
+  60 s 只发 56 拍；`queue_size=1` 每拍只带最新值，被跳过那拍的源变化被覆盖 → 固定丢 4/60。
+- rs-iot 本地链路不丢：回调 → 无界 channel → `aggregate_notifications` → hub → pipeline，
+  100 ms 发布下 10K/100K 都 100% 送达。
+
+**四、修复（vendor `async-opcua-server` 变更 2，见 `PATCH.md`）**
+
+- `run_subscription_ticks`：`let now_instant = tick.tick().await.into_std();`
+  → `periodic_tick(now_instant, &context)`；`periodic_tick` 删除内部 `Instant::now()`。
+- 回归测试 `crates/simulator/tests/opcua_publish_cadence.rs`（200 ms 发布、100 ms 采样、
+  `queue_size=1`、10 项、5 s；源每 50 ms 变，保证每次采样都是新值，计数只跟发布拍走）：
+  - 未修：**190/250（76%）**，首 item 间隔 `{200: 7, 299: 9, 300: 2}`（200/300 ms 交替）→ FAIL；
+  - 修复后：**250/250（100%）**，间隔 `{198: 1, 199: 10, 200: 12, 201: 1}` → PASS。
+- 上游 PR #336 追加同一修复（`src/server.rs` + `src/subscriptions/mod.rs`）。
+
+**五、修复后跨仓验证（同夹具同参数，60 s，守恒口径见测试注释）**
+
+| 订阅规模 | delivered / expected | 比例 |
+|---|---:|---:|
+| 10 设备 / 1K 点 | 60,000 / 60,000 | **100.0000%** |
+| 100 设备 / 10K 点 | 600,000 / 600,000 | **100.0000%** |
+| 1000 设备 / 100K 点 | 6,000,000 / 6,000,000 | **100.0000%** |
+
+守恒口径：`expected = 探针点（dev_00000.p0000）的值跨度 × 订阅点数`（ramp 每 tick +1），
+不依赖墙钟窗口与 tick 边界对齐，边界误差为 0。
+
+**六、订正 D114 的两处口径**
+
+1. D114 把 `queue_size=1` 的 93.3% 归因为「客户端发布队列覆盖」——**错**。真因是本条的
+   服务端发布节拍滑拍；修复后 `queue_size=1` 也 100%。
+2. D114 的实践建议「需要每个变化都送达时客户端用 `queue_size>1`」只在**采样间隔 = 发布间隔**
+   （每拍 1 个样本）时成立：此时滑拍只是把样本推到下一拍补发，值不丢。`sampling_interval=0`
+   （最快采样，推断为 100 ms，未单独验证 revised 值）时一个滑拍周期会攒 11 个样本，
+   `queue_size=10` 照样溢出丢 1 个——实测 560,001/600,000 = 93.33%，与 q=1 相同。
+   **正确的做法是修发布节拍**（本条），`queue_size` 只用于吸收发布周期内的突发。
+
+**门禁**：`just gate` EXIT=0（见 `docs/status.md`）。
+
+**证据三态**
+- 已验证：上表全部数字（`/tmp/sim2-loss-verify.log`、`opcua_publish_cadence`、跨仓 e2e）；
+  修复前后直方图；排除项对照。
+- 未验证：`sampling_interval=0` 的 revised 值（机制为推断）；多客户端并发订阅；真实 OPC UA
+  客户端栈（UaExpert 等）；上游 PR 合并/发版时间。
+- 不可达：无。

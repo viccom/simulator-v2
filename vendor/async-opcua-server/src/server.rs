@@ -496,9 +496,16 @@ impl Server {
             let mut tick = tokio::time::interval(Duration::from_millis(interval));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                tick.tick().await;
+                // Local patch (vendor/async-opcua-server/PATCH.md): use the
+                // scheduled tick instant, not the wake time. `periodic_tick`
+                // compares it against the last publishing tick; a wake time
+                // lands a few microseconds after the scheduled tick, so a
+                // later tick that wakes slightly earlier misses the publishing
+                // interval by a few microseconds and slips a whole poll period
+                // (1000 ms -> 1100 ms, i.e. 56 publishes per 60 s).
+                let now_instant = tick.tick().await.into_std();
 
-                context.subscriptions.periodic_tick(&context).await;
+                context.subscriptions.periodic_tick(now_instant, &context).await;
             }
         }
     }
