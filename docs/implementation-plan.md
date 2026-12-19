@@ -1178,7 +1178,7 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 |---|---|---|---|
 | T8.1 | 安装 tracing subscriber，让 `log.level` / `log.format` 真正生效 | **P0** | done |
 | T8.2 | 其余协议从站的 100K 量级压测与结论落表 | P1 | pending |
-| T8.3 | OPC UA 订阅通知速率的剩余差额归因（**D113 已归因：采样混叠 + 饱和，记为已知边界**） | P2 | done |
+| T8.3 | OPC UA 订阅通知速率的剩余差额归因与修复（**D113 归因；D114 更正为 SyncSampler 100 ms 滑拍并 vendor 修复：reads 100% / 通知 99.8% @ queue_size=10**） | P2 | done |
 | T8.4 | 压低 Lua 每设备每轮 ≈68 µs 的调用固定开销（**D104 剖析 + D105 实施完成**） | **P1** | done |
 | T8.5 | Lua 因果的**设备分片多 worker**（未来扩展；默认仍单线程，未排期） | P3 | pending |
 | T8.6 | **Modbus 地址表构建超线性**：`ModbusMap::build` 每点 sort + 线性扫，100K 点无法加载（**D109 已修：有序区间表 + 二分，100K 加载 1.06s**） | **P1** | done |
@@ -1305,9 +1305,15 @@ read 回调计数器，`opcua_capacity` 探针同时统计读取率与通知率�
 - **缩短采样间隔不可行**：500 ms 反而降到 91.4K/s；100 ms 下采样器饱和（reads 49.5 万/秒 vs
   100 万 nominal，创建 10 万项要 25–32 秒），投递率跌到 85.6%，首 item 出现 11–12 秒饥饿间隔。
 
-**结论**：剩余 5–8% 是轮询式采样器在 10 万点规模下的固有损耗；要做到 ~100% 必须改成服务端
-变化驱动的推送（自定义 node manager / sampler），为 5% 不值得，记为已知边界。
-**实践建议**：1 Hz 数据用 1 s 采样、预期 92–95% 投递；不要在 10 万点规模下把采样间隔缩到 100 ms。
+**D114 订正（2026-12-19）**：D113 的「10 万点规模固有损耗」不准确——1K/10K/100K 都掉同样的
+~3–5%，真因是 async-opcua `SyncSampler` 把唤醒时刻当采样时刻造成的 100 ms 滑拍（任意规模
+都存在）；已 vendor `async-opcua-server 0.19.0` 并用一行修复（`tick.tick().await.into_std()`），
+新增回归测试 `opcua_sampler_cadence`（未修 180/250 红 → 修复 250/250 绿）。修复后 100K、1s、
+30s：reads 100,002/s（100%），`queue_size=10` 通知 99,819/s（99.8%）、首 item `source_ts`
+全部 1000ms；`queue_size=1` 通知 93.3% 为客户端发布队列覆盖。详见 `decisions.md` D114、
+`verification.md` D114 与 `vendor/async-opcua-server/PATCH.md`。
+**实践建议**：1 Hz 数据用 1 s 采样；需要每个变化都送达时客户端用 `queue_size>1`；不要在
+10 万点规模下把采样间隔缩到 100 ms（采样器饱和）。
 
 ### T8.4 Lua 每设备每轮固定开销（P1，2026-12-17 依 D103 立项；**D104 剖析 + D105 实施完成**）
 

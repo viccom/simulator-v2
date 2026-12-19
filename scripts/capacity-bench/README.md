@@ -144,8 +144,9 @@ simulator_writes_total 由 0 变 1，说明字段解析无误。
 | just gate / just gate-full | 正确性（e2e / 单测 / feature matrix） | 压测**不替代**门禁；改核心后两者都要跑 |
 | tests/iec104_flow.rs（#[ignore] 容量钩子） | IEC104 100K GI 吞吐 | bench.py fixture 为其生成夹具 |
 | tests/opcua_subscription_limits.rs | OPC UA 订阅/解码上限（回归守卫） | 量级压测结论见 D102；守卫项进 gate |
+| tests/opcua_sampler_cadence.rs（D114） | OPC UA 采样器 200 ms 节拍回归（100 ms 滑拍） | 守卫项进 gate |
 | bench.py run（本工具） | 内核 / Lua 因果的轮速、点变化率、CPU、RSS、泄漏 | §7.5 内核与 Lua 各档的复现入口；协议面吞吐走 fixture + 仓内主站，不经 run |
-| tests/opcua_capacity.rs（#[ignore] 容量探针，D111） | OPC UA 100K 读扫描 + 100K monitored items 订阅 | bench.py fixture 为其生成夹具；订阅要对照 D102 口径时夹具用 `--tick-ms 100` |
+| tests/opcua_capacity.rs（#[ignore] 容量探针，D111） | OPC UA 100K 读扫描 + 100K monitored items 订阅 | bench.py fixture 为其生成夹具；订阅要对照 D102 口径时夹具用 `--tick-ms 100`；`SIM_OPCUA_CAP_QUEUE_SIZE` 设客户端队列（默认 1，测全量投递用 10） |
 
 ## 八、尚未覆盖（不得当作已压测）
 
@@ -156,12 +157,14 @@ simulator_writes_total 由 0 变 1，说明字段解析无误。
   写成四面含 iec101，与生成器不一致，直到子进程报错才暴露）：
   · iec104：已用仓内主站测得 100K GI，best 28.080 ms / 3,561,199 obj/s（见 D108）；
   · opcua：已用仓内容量探针测得读全表 542,352 reads/s / 热批 758,326 reads/s；
-    订阅 100K 项 94,614 通知/秒（60s，`tick_ms: 1000`，D112）/ 90,469（`tick_ms: 100`，D111）；
+    订阅 100K 项在 D114 采样器修复后：reads 100,002/s（100%）、`queue_size=10` 通知
+    99,819/s（99.8%，首 item `source_ts` 全部 1000 ms）；`queue_size=1` 通知 93.3%
+    （客户端队列覆盖）；修复前 D112 94,614 通知/秒（60s，`tick_ms: 1000`）/ D111 90,469（`tick_ms: 100`）；
   · modbus：100K 点夹具已可生成，`simulator check` 1.05–1.08s（T8.6/D109 修复后）。
   其余九面的 options 形态各不相同（mappings / tags / channels / assembly_points /
   串口 bind），**不用假夹具冒充支持**；需要时按 examples/faces 下的真实形态扩展生成器。
 - 100K 点 + Lua + 多协议面**同时在线**的复合场景未测。
-- OPC UA 订阅速率剩余约 6% 差额未归因 -> T8.3。
+- OPC UA 多客户端并发订阅未测（当前全部为本机单客户端）。
 - 高刷档每轮墙钟比 CPU 多约 53 ms 的自愿阻塞未定位（需 root）-> T8.4 第二阶段。
 - 全部结论为**本机 loopback、单客户端**，不可外推到公网/高 RTT/多客户端；
   串口类受 pty 限制（不承载校验位），不可外推到真机电气。

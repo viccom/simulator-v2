@@ -3299,6 +3299,12 @@ artifact 消失——慢设备第二拍从 loop step 19 提前到 step 9，101 �
 
 ## D113 T8.3 归因：OPC UA 订阅剩余 5–8% 来自采样混叠与饱和（2026-12-18）
 
+> **D114 订正（2026-12-19）**：本节把剩余 5–8% 归为「10 万点规模下的固有损耗」不准确。
+> 后续实测证明 1K/10K/100K 都掉同样的 ~3–5%；真实根因是 async-opcua `SyncSampler`
+> 用 `Instant::now()` 记录 `last_sample`（而不是 `tick.tick().await` 返回的调度时刻）
+> 造成的 100 ms 滑拍，任意规模都存在。已通过 vendor `async-opcua-server` 修复，
+> `reads` 实测 100%。详见下文 D114。
+
 **触发**：D112 把 `tick_ms: 1000` 的 100K 订阅从 62,279 提到 94,614 通知/秒后，用户问
 「仿真数据定时 1s，实际中是否无法保证 1000ms 内 10 万个变量都发生变化？」以及要求把剩余差额归因。
 
@@ -3350,4 +3356,78 @@ artifact 消失——慢设备第二拍从 loop step 19 提前到 step 9，101 �
 - 已验证：上表全部数字（`SIM_OPCUA_CAP_SAMPLING_MS=1000/500/100`，`opcua_capacity` 探针，
   结果在 `/tmp/simcap` 与会话输出）；无队列溢出告警。
 - 未验证：多会话并发订阅、非 async-opcua 客户端栈；服务端推送式通知的改造收益（未实施）。
+- 不可达：无。
+
+## D114 OPC UA 采样节拍修复与 D113 订正（2026-12-19）
+
+**触发**：用户质疑「订阅点位很低也无法达到 100%，是不是数据源本身没全变？让仿真器每
+500 ms 变化，1 s 订阅应该能收到 1k 数据」。
+
+**一、数据源排除（虚拟时钟直读快照；临时测试跑完后已删除）**
+
+| 夹具 | 观察 | 结果 |
+|---|---|---|
+| 100K 夹具，`tick_ms: 1000` | 虚拟时钟 tick 1..6 逐点比较值 | **每拍 100000/100000 全变**（`same=[]`） |
+| 1K 夹具，`tick_ms: 500`，sine `period_s: 7` | tick 4（t=2.0 对 t=1.5）0/1000，其余 1000/1000 | 正弦峰值对称导致个别 tick 同值（夹具形状，不是仿真器） |
+| 1K 夹具，`tick_ms: 500`，ramp | 每拍 1000/1000 | 每拍全变 |
+
+**二、修复前实测（async-opcua 0.19.0 原版，100 ms sampler loop）**
+
+| 场景 | reads | notifications | 首 item `source_ts` 间隔 | 采样回调间隔直方图 |
+|---|---:|---:|---|---|
+| 1K 订阅（100K 夹具），1 s 采样，60s | 57,000（950/s） | 55,000（917/s） | `{1000: 50, 2000: 6}` | — |
+| 10K 订阅（100K 夹具），1 s 采样，60s | 570,000（9,499/s） | 570,000（9,500/s） | `{1000: 55, 2000: 3}` | — |
+| 100K 订阅，1 s 采样，60s | 5,624,321（93,727/s） | 5,595,225（93,242/s） | `{1000: 54, 2000: 4}` | — |
+| 1K 夹具，sine `tick_ms: 1000`，1 s 采样，30s | 29,000（967/s） | 29,000（967/s） | `{1000: 28, 2000: 2}` | `{1000: 13, 1034: 1, 1099: 12, 1100: 5}` |
+| 1K 夹具，sine `tick_ms: 500`，1 s 采样，60s | 57,000（950/s） | 54,000（900/s） | `{1000: 46, 1500: 4, ...}` | `{1000: 23, 1099: 20, 1100: 13, ...}` |
+| 1K 夹具，ramp `tick_ms: 500`，1 s 采样，30s | 29,000（967/s） | 28,000（933/s） | `{1000: 26, 1500: 4}` | `{1000: 14, 1099: 11, 1100: 5, ...}` |
+
+**三、根因：`SyncSampler::run_internal` 用唤醒时刻当采样时刻**
+
+```rust
+loop {
+    tick.tick().await;          // 返回的是调度时刻，但被丢弃
+    let now = Instant::now();   // 实际唤醒时刻，比调度时刻晚几微秒
+    ...
+    if sampler.last_sample.checked_add(sampler.sampling_interval).is_none_or(|v| v > now) {
+        return None;
+    }
+    let value = (sampler.sampler)()?;
+    sampler.last_sample = now;
+}
+```
+
+- 1000 ms 采样 = 10 个 100 ms tick。10 个 tick 后若本次唤醒延迟比上次小几微秒，
+  `last_sample + 1000ms > now`，就错过本 tick、再等 100 ms → 采样周期 1000/1100 ms 交替
+  （实测 50–60% 的间隔落到 1099/1100 ms），平均 ~1035–1060 ms。
+- `SimpleNodeManagerImpl::init` 把 sampler 循环硬夹到 `min_sampling_interval_ms.max(100.0)`；
+  实测把 `min_sampling_interval_ms` 调到 10 ms 后，采样回调仍是 `{1000: 13, 1099: 16}`，无变化。
+- 上游 `master`（2026-12-19 检查）同一段仍是 `let now = Instant::now(); ... sampler.last_sample = now;`
+  （该文件最后一次提交 2025-09-10），0.19.0 是 crates.io 最新发布版本。
+
+**四、修复与验证**
+
+- `vendor/async-opcua-server`（0.19.0，commit `9ad28fc011002398f2e8a95696a50408a14531d9`）
+  只改一行：`let now = tick.tick().await.into_std();`（到期判断与 `last_sample` 都用调度时刻）。
+- 上游 PR：<https://github.com/FreeOpcUa/async-opcua/pull/336>（2026-12-19 提交，待合并/发版）。
+- `async-opcua = "=0.19.0"`、dev-deps `async-opcua-client`/`async-opcua-types = "=0.19.0"`，
+  vendored crate 的 `async-opcua-*` 依赖也 pin `=0.19.0`；根 `Cargo.toml` 加
+  `[patch.crates-io] async-opcua-server = { path = "vendor/async-opcua-server" }`。
+- 回归测试（先红后绿）：`crates/simulator/tests/opcua_sampler_cadence.rs`，200 ms 采样、10 项、5 s：
+  - 未修：**180 reads**（期望 250，72%）→ FAIL；
+  - 修复后：**250 reads**（期望 250，100%）→ PASS。
+- 修复后容量探针（release，100K 项，`tick_ms: 1000`，1 s 采样，30 s）：
+  - `queue_size=1`（默认）：reads **3,000,000（99,984/s，100%）**，notifications 2,799,609（93.3%）；
+    首 item `{1000: 27, 2000: 3}`。剩余 6.7% 是 `queue_size=1, discard_oldest` 的客户端发布队列覆盖。
+  - `queue_size=10`（`SIM_OPCUA_CAP_QUEUE_SIZE=10`）：reads **3,000,507（100,002/s，100%）**，
+    notifications **2,995,000（99,819/s，99.8%）**，首 item `{1000: 32}` 全部 1000 ms；
+    ticks 30/30，CPU 0.4%，RSS 990 MiB，threads 7 / fds 17 零增长。
+  - 对照修复前：reads 93.7%、notifications 93.2%（同一探针 60 s）。
+- 1K/500 ms ramp 修复后（PoC，同一行修复）：30 s reads 30,000（1000/s，100%），每拍都通知。
+
+**门禁**：`just gate` EXIT=0（见 `docs/status.md`）。
+
+**证据三态**
+- 已验证：上表全部数字（`/tmp/simcap/sub-*.log`、`opcua_sampler_cadence`、`just gate`）。
+- 未验证：多客户端并发订阅、真实 OPC UA 客户端栈（UaExpert 等）；上游 PR 合并/发版时间。
 - 不可达：无。
