@@ -3431,3 +3431,103 @@ loop {
 - 已验证：上表全部数字（`/tmp/simcap/sub-*.log`、`opcua_sampler_cadence`、`just gate`）。
 - 未验证：多客户端并发订阅、真实 OPC UA 客户端栈（UaExpert 等）；上游 PR 合并/发版时间。
 - 不可达：无。
+
+## D115 T8.2 其余协议面的 100K 量级压测与加载期修复（2026-12-19）
+
+**触发**：T8.2 自 D108 起一直 pending——九个面（S7 / EtherNet/IP / MELSEC / FINS / DLMS / PMU /
+IEC 101 / S7-200 PPI / DL/T 645）只有功能 e2e，没有「1000 设备 × 100 点」下的 CPU/RSS/吞吐数字；
+IEC104 自发上送也还是 D101 的旧值。
+
+### 一、先修加载期：四个面的 100K 夹具根本加载不动
+
+生成 1000×100 夹具后 `simulator check` 实测（release）：
+
+| 面 | 修复前 | 根因 | 修复后 |
+|---|---:|---|---:|
+| S7comm | **13.43 s** | `validate_maps` 两两比较重叠 O(n²) | **1.92 s** |
+| MELSEC MC | **10.75 s** | 同上 | **1.88 s** |
+| IEC 101 | **20.58 s** | `Iec101Map::build` 每点对 `Vec<(start,end)>` 线性判重 + 全量 sort | **0.57 s** |
+| IEC 104 | **19.20 s** | 同上（`Iec104Map`） | **0.56 s** |
+| FINS（5 节点） | — | 校验原本就过（每节点 2 万点） | 2.79 s |
+| EtherNet/IP / DLMS / PMU / DLT645 / PPI | — | 校验无两两扫描 | 1.47 / 1.33 / 0.21 / 0.29 / 0.49 s |
+
+**修法（TDD，先红后绿）**
+- `sim-core/src/interval_set.rs`：新增 `IntervalSet`（`BTreeMap<start, end>` 的合并半开区间，
+  `reserve` / `overlaps` / `first_free` 二分），IEC 101/104 的 `reserve`/`allocate` 改用它：
+  自动分配直接跳到首个空闲 IOA，不再逐个 +1 试探。
+- S7 / MELSEC / FINS / S7-200 PPI 的 `validate_maps`：按 `(area, db)` / device / area 分桶，
+  桶内按 `(start, bit)` 排序后只比较相邻两项；错误消息不变，同一字节的不同 bit 仍判不重叠。
+- 守卫：`crates/sim-core/tests/iec_map_scale.rs`（100K 点 < 5 s）与
+  `crates/simulator/tests/protocol_map_scale.rs`（100K S7 / 100K MELSEC / 5×20K FINS / 16K PPI
+  各 < 5 s，并各自带「重叠必须拒绝」负例）。**红**：IEC 两档 20 s 超时被 kill；release 下
+  S7 **12.04 s**、MELSEC 同样超 5 s。**绿**：S7/MELSEC/FINS/PPI 四项合计 0.04 s。
+
+### 二、吞吐（release，15 s/面，客户端与服务端同进程，CPU 为**全进程线程 schedstat 求和**）
+
+探针：`crates/simulator/tests/protocol_capacity.rs`（默认 `#[ignore]`），复用 e2e 同款第三方
+客户端；夹具由 `scripts/capacity-bench/gen_fixture.py --kind protocol --protocol <面>` 生成。
+
+| 面 | 客户端读法 | 读吞吐 | 10 万点全表 | 进程 CPU（单核%） | RSS | threads/fds |
+|---|---|---:|---:|---:|---|---|
+| S7comm | snap7-client `read_multi_vars`：每 PDU 20 个 DB × 400 B | **979,942 reads/s** | **102 ms** | 146% | 583→610 MiB* | 7 / 17 恒定 |
+| MELSEC MC 3E | plc-comm-slmp `read_words` 960 字/请求 | **2,325,351 reads/s** | **43 ms** | 97% | 581→593 MiB | 8→7 / 17 |
+| FINS（node 1，2 万点） | omron-fins `read_multiple` 每设备 100 项 | **3,236,624 reads/s** | 9.3 ms（2 万点） | 96% | 456→464 MiB | 7 / 16 |
+| EtherNet/IP | rust-ethernet-ip `read_tag`（**无批量读 API**，一请求一点） | **15,634 reads/s** | 6.4 s | 176% | 431 MiB 恒定 | 7 / 17 |
+| DLMS/COSEM | dlms-cosem-kit `get` 单寄存器 | **25,005 reads/s** | 4.0 s | 90% | 405 MiB 恒定 | 7 / 17 |
+| DL/T 645-2007 | 自构 TCP 主站，读 9,152 个 DI | **29,841 reads/s** | 307 ms（9,152 DI） | 92% | 173 MiB 恒定 | 7 / 13 |
+| PMU（2000 相量） | 自构主站，CFG-2 + OpenData，25 fps | **25.0 fps × 4019 值 = 100,604 值/s** | 固定流，8028 B/帧 | 3.4% | 149→157 MiB | 5 / 16 |
+
+\* S7 的 RSS 在 15 s 内涨 27 MiB；120 s soak 为 **583→620 MiB**（后 105 s 只再涨 10 MiB，
+  趋于分配器平台），reads 1,041,391/s、全表 96 ms、threads/fds 7/17 恒定——不是线性泄漏。
+
+**读法**：EIP / DLMS / DLT645 的数字是**单请求一点**的请求率——受客户端 API 形态限制
+（这三个客户端库没有批量读），不是服务端上限；S7/MELSEC/FINS 的批量读在 10 万点上
+全表 9–102 ms，全部远低于 1 s 的目标节拍。PMU 是固定速率的流协议，容量由
+`PMU_MAX_CHANNELS = 2000` 相量 × 25 fps 决定（≈10 万值/秒），3.4% CPU 说明余量很大。
+
+### 三、IEC104 自发上送（D101 旧值的复测）
+
+探针：`crates/simulator/tests/iec104_flow.rs::capacity_spontaneous_push_keeps_up_with_the_tick`
+（复用同一文件已验证的 `Master`）。夹具 `tick_ms: 100`、`push_ms: 200`：
+
+```
+IEC104 spontaneous: objects=7200000 frames=431292 in 15.0s = 479575 obj/s;
+  ticks=150 (tick 100 ms, push 200 ms => 75 pushes, ceiling 100k/push = 500000 obj/s) delivered 7500000 (96.0%)
+```
+
+**口径钉死**：diff 推送把两次 push 之间的所有变化**合并**成每点一个最新值，所以供给上限是
+`100K / push_ms`（200 ms → 500K obj/s），与 tick 多快无关；实测 **479,575 obj/s = 上限的 96%**，
+与 D101 的 491,356 obj/s 一致（同口径）。GI 仍是 D110 的 28.067 ms / 3,562,935 obj/s。
+
+**顺带修掉一个测试主站 bug**：`Master::next_nr` 用 `ns * 2 + 2` 不取模，第 32,766 帧后 N(R)
+溢出回绕，服务端窗口再也打不开——这正是首跑「drain 收到 754K 对象后归零」的原因，不是
+从站问题。改为用 `link::SeqState` 的移位表示（`observe_recv_iframe` + `rsn`）后 43 万帧不断流。
+既有 `iec104_flow` 11 项（k 窗口 / t1 / t3 / 乱序 / GI 容量）全部仍绿。
+
+### 四、串口面（IEC 101 / S7-200 PPI / Modbus RTU / DLT645 RTU）
+
+**不报 100K 吞吐**：pty 没有真实波特率，`socat` 的回环速度由内核决定，测出来的数字既不代表
+9600/115200 的线速，也不代表真机 RS-485 的帧间隔与校验位——不可外推。已测的只有**加载期**
+（IEC101 0.57 s / 100K 点，PPI 0.49 s / 16K 点，V 区 64 KiB 上限）。线速上限本身可以算：
+115200 8E1 ≈ 11.5 KB/s，一帧 256 B 的 101 GI 要 ~20 分钟才能拉完 10 万点。
+
+### 五、门禁与复现
+
+- `just gate` **EXIT=0**（含 `iec_map_scale` 2 项、`protocol_map_scale` 4 项、`iec104_flow` 12 项）。
+- `python3 scripts/capacity-bench/bench.py smoke` **18 种夹具 check 通过**（含 9 个新协议面）。
+- 复现：
+  ```bash
+  ./bench.py fixture --protocol s7 --out /tmp/simcap/s7.yaml     # 打印探针命令
+  SIM_CAP_FIXTURE=/tmp/simcap/s7.yaml SIM_CAP_SECONDS=15 cargo test -j 2 --release -p simulator \
+    --features full --test protocol_capacity -- --ignored --nocapture s7_100k_sweep
+  ./bench.py fixture --protocol iec104 --tick-ms 100 --push-ms 200 --out /tmp/simcap/104.yaml
+  SIM_IEC104_CAP_FIXTURE=/tmp/simcap/104.yaml cargo test -j 2 --release -p simulator --features full \
+    --test iec104_flow -- --ignored --nocapture capacity_spontaneous_push_keeps_up_with_the_tick
+  ```
+
+**证据三态**
+- 已验证：上表全部数字（`/tmp/simcap/t82-probes.log` 与会话输出）；加载期修复前后的 check 时间；
+  `just gate`、`bench.py smoke`；S7 120 s soak。
+- 未验证：EIP / DLMS / DLT645 的**批量读**上限（客户端库无此 API）；多客户端并发；除 S7 外各面
+  的 10 分钟 RSS soak；串口面真机线速。
+- 不可达：物理串口电气与时序。

@@ -1177,7 +1177,7 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 | 任务 | 内容 | 优先级 | 状态 |
 |---|---|---|---|
 | T8.1 | 安装 tracing subscriber，让 `log.level` / `log.format` 真正生效 | **P0** | done |
-| T8.2 | 其余协议从站的 100K 量级压测与结论落表 | P1 | pending |
+| T8.2 | 其余协议从站的 100K 量级压测与结论落表（**D115 done：7 面吞吐 + IEC104 自发上送 + 4 面加载期 O(n²) 修复**） | P1 | done |
 | T8.3 | OPC UA 订阅通知速率的剩余差额归因与修复（**D113 归因；D114 更正为 SyncSampler 100 ms 滑拍并 vendor 修复：reads 100% / 通知 99.8% @ queue_size=10**） | P2 | done |
 | T8.4 | 压低 Lua 每设备每轮 ≈68 µs 的调用固定开销（**D104 剖析 + D105 实施完成**） | **P1** | done |
 | T8.5 | Lua 因果的**设备分片多 worker**（未来扩展；默认仍单线程，未排期） | P3 | pending |
@@ -1226,6 +1226,25 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 **不做**：日志文件轮转、按设备采样、日志 SSE（那是 T7.8 Phase 2 的另一件事）。
 
 ### T8.2 其余协议从站的量级压测（P1）
+
+**实施结果（D115，2026-12-19，done）**：详见 `decisions.md` D115、`verification.md` D115、
+`architecture.md` §7.5。要点：
+
+- **先修加载期**：1000×100 夹具下 S7 13.43 s / MELSEC 10.75 s / IEC101 20.58 s / IEC104 19.20 s
+  才能通过 `simulator check`（O(n²) 的映射重叠校验与 IOA 分配）。新增 `sim-core::IntervalSet`
+  给 IEC 101/104；S7/MELSEC/FINS/PPI 的 `validate_maps` 改为分桶排序只比相邻项。修后
+  **0.56–1.92 s**。守卫：`iec_map_scale`（2 项）、`protocol_map_scale`（4 项），先红后绿。
+- **吞吐（release，15 s/面）**：S7 **979,942 reads/s**（全表 102 ms，146%）；MELSEC **2,325,351
+  reads/s**（43 ms，97%）；FINS node-1 **3,236,624 reads/s**（2 万点 9.3 ms，96%）；EIP 单 tag
+  15,634 reads/s（客户端无批量读）；DLMS 25,005 reads/s；DLT645 29,841 reads/s；PMU 2000 相量
+  25 fps = **100,604 值/s**（3.4%）。探针 `crates/simulator/tests/protocol_capacity.rs`（默认 ignored）。
+- **IEC104 自发上送复测**：**479,575 obj/s = 上限（100K/push = 500K/s）的 96%**，与 D101 同口径；
+  口径钉死：diff 推送合并两次 push 间的变化，供给上限由 `push_ms` 决定。顺带修掉测试主站
+  `Master::next_nr` 的 N(R) 溢出（32,766 帧后窗口卡死）。
+- **串口面不报 100K 吞吐**（pty 无真实线速，不可外推），只报加载期。
+- **工具箱**：`gen_fixture.py` 扩到 12 个协议面（含 FINS 5 节点、`--push-ms`、`--serial-bind`），
+  `bench.py fixture` 直接打印各面探针命令，`smoke` 覆盖 18 种夹具。
+- `just gate` EXIT=0。**未覆盖**：EIP/DLMS/DLT645 批量读上限、多客户端并发、除 S7 外的 10 分钟 soak。
 
 **口径先钉住（2026-12-17 复核，见 `verification.md` D103）**：目标是
 **1000 设备 × 100 点、每秒每个点都变化 = 100,000 点·变化/秒 = 1 轮/秒**（`tick_ms: 1000`）。

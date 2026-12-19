@@ -33,7 +33,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| gen_fixture.py | 数据集生成器：core / lua / protocol 三类 plant.yaml（lua 档同时写同级 scripts/tank.lua） |
+| gen_fixture.py | 数据集生成器：core / lua / protocol 三类 plant.yaml（lua 档同时写同级 scripts/tank.lua）；protocol 档覆盖全部 12 个协议面（D115） |
 | bench.py | 主工装：起进程 -> 等 ready -> 解析动态 REST 端口 -> 预热 -> 按秒采样 -> 优雅停止 -> 写 result.json |
 | scenarios.json | 场景矩阵：目标档 + D103/D104 的五档成本阶梯，每档带 expect 判据 |
 
@@ -49,7 +49,7 @@
 cargo build -j 2 --release
 
 ./bench.py list                        # 看场景矩阵
-./bench.py smoke                       # 8 种夹具 check + core/lua 两档运行自检（实测约 15s）
+./bench.py smoke                       # 18 种夹具 check + core/lua 两档运行自检（实测约 15s）
 ./bench.py run --group core            # 达标判据两档（约 2 分钟）
 ./bench.py run --group extended        # 内核压力档 + 8 个 Lua 阶梯/soak（约 9 分钟）
 ./bench.py run --scene lua-full-target # 只跑某一档
@@ -60,7 +60,26 @@ cargo build -j 2 --release
 ```bash
 ./bench.py fixture --protocol iec104 --out /tmp/simcap/iec104-100k.yaml
 # 该命令会直接打印可执行命令 —— 复用仓内已被测试证明可用的 IEC104 主站
+./bench.py fixture --protocol s7 --out /tmp/simcap/s7-100k.yaml          # 其余面同此，打印 protocol_capacity 探针命令
+./bench.py fixture --protocol iec104 --tick-ms 100 --push-ms 200 --out /tmp/x.yaml   # 自发上送夹具
 ```
+
+**协议面的夹具形态（D115 起全部走生成器，不再手写 /tmp 夹具）**：
+
+| 面 | 驱动 id | 映射形态 | 规模上限 |
+|---|---|---|---|
+| s7 | `s7_1` | 每设备一个 DB，点按 4 字节步长 | 10 万点 |
+| melsec | `melsec_1` | D 区按 `index*2` 字排布 | 10 万点 |
+| fins | `fins_1..5` | 每节点 200 设备，先 DM 后 CIO | 每节点 DM 32K 字 + CIO 6K 字 |
+| eip | `eip_1` | `tags` 一点一 tag | 10 万点 |
+| dlms | `dlms_1` | `objects` 一点一 Register，OBIS `0-0:C.D.E*255` | 10 万点 |
+| pmu | `pmu_1` | 2000 相量（re/im 配对）+ freq/dfreq | 2000 相量 = 4000 点（`PMU_MAX_CHANNELS`） |
+| dlt645 | `dlt645_1` | 2007 能量块 9,152 个 DI | 9,152 点（DI 表上限） |
+| s7ppi | `ppi_1` | V 区 4 字节步长 | 16,000 点（V 区 64 KiB） |
+| iec101 | `iec101_1` | 变量级 `bindings.iec101` 自动 IOA | 10 万点（需 `--serial-bind` pty） |
+
+注意：映射驱动不能共用设备（`devices: ['*']` 两个驱动会报 `already selected`），FINS 因此每节点
+显式列出自己的设备；`options` 带映射表时必须用块风格（行内 `{ ... }` 后不能再缩进 `mappings:`）。
 
 REST 与协议 bind 一律 127.0.0.1:0（动态端口），工装从 [simulator] rest listening on ...
 行读实际端口 —— 符合 AGENTS.md 6「不引入固定端口表」，且可与演示实例并发跑。
@@ -147,11 +166,18 @@ simulator_writes_total 由 0 变 1，说明字段解析无误。
 | tests/opcua_sampler_cadence.rs（D114） | OPC UA 采样器 200 ms 节拍回归（100 ms 滑拍） | 守卫项进 gate |
 | bench.py run（本工具） | 内核 / Lua 因果的轮速、点变化率、CPU、RSS、泄漏 | §7.5 内核与 Lua 各档的复现入口；协议面吞吐走 fixture + 仓内主站，不经 run |
 | tests/opcua_capacity.rs（#[ignore] 容量探针，D111） | OPC UA 100K 读扫描 + 100K monitored items 订阅 | bench.py fixture 为其生成夹具；订阅要对照 D102 口径时夹具用 `--tick-ms 100`；`SIM_OPCUA_CAP_QUEUE_SIZE` 设客户端队列（默认 1，测全量投递用 10） |
+| tests/protocol_capacity.rs（#[ignore] 容量探针，D115） | S7 / MELSEC / FINS / EIP / DLMS / DLT645 / PMU 的 100K 读吞吐 + 全进程 CPU/RSS | bench.py fixture 为其生成夹具并打印命令 |
+| tests/iec104_flow.rs::capacity_spontaneous_push_keeps_up_with_the_tick（D115） | IEC104 自发上送 obj/s（口径：100K/push_ms 上限） | 夹具 `--tick-ms 100 --push-ms 200` |
 
 ## 八、尚未覆盖（不得当作已压测）
 
+- **D115 后的剩余缺口**：EIP / DLMS / DLT645 的**批量读**上限（第三方客户端库没有批量 API，
+  现有数字是单请求一点的请求率）；多客户端并发订阅/读取；除 S7（120 s 趋平台）外各面的
+  10 分钟 RSS soak；串口面（IEC101 / PPI / Modbus RTU / DLT645 RTU）只有加载期数字——pty 没有
+  真实线速，**不可外推到真机**。
 - **9 个协议从站面**（S7 / EtherNet-IP / MELSEC / FINS / DLMS / PMU / IEC101 /
-  S7-200 PPI / DL/T 645）只有功能 e2e，**没有** 100K 量级的吞吐/RSS/泄漏数据 -> T8.2。
+  S7-200 PPI / DL/T 645）的 100K 量级吞吐已于 D115 落表（`architecture.md` §7.5）；
+  以下为落表过程中的历史记录：
   gen_fixture.py 的 protocol 模式只覆盖 iec104 / modbus / opcua 三面；清单的唯一事实源是
   生成器的 DRIVER_OPTIONS，bench.py 直接从它取 protocol 合法值（此前在本 README 另抄一份、
   写成四面含 iec101，与生成器不一致，直到子进程报错才暴露）：
@@ -160,11 +186,13 @@ simulator_writes_total 由 0 变 1，说明字段解析无误。
     订阅 100K 项在 D114 采样器修复后：reads 100,002/s（100%）、`queue_size=10` 通知
     99,819/s（99.8%，首 item `source_ts` 全部 1000 ms）；`queue_size=1` 通知 93.3%
     （客户端队列覆盖）；修复前 D112 94,614 通知/秒（60s，`tick_ms: 1000`）/ D111 90,469（`tick_ms: 100`）；
+  · s7 / melsec / fins / eip / dlms / dlt645 / pmu：D115 实测见 `architecture.md` §7.5；
+    iec104 自发上送 479,575 obj/s（= 100K/push 上限的 96%）。
   · modbus：100K 点夹具已可生成，`simulator check` 1.05–1.08s（T8.6/D109 修复后）。
   其余九面的 options 形态各不相同（mappings / tags / channels / assembly_points /
   串口 bind），**不用假夹具冒充支持**；需要时按 examples/faces 下的真实形态扩展生成器。
 - 100K 点 + Lua + 多协议面**同时在线**的复合场景未测。
-- OPC UA 多客户端并发订阅未测（当前全部为本机单客户端）。
+- 多客户端并发（订阅/读取）未测（当前全部为本机单客户端）。
 - 高刷档每轮墙钟比 CPU 多约 53 ms 的自愿阻塞未定位（需 root）-> T8.4 第二阶段。
 - 全部结论为**本机 loopback、单客户端**，不可外推到公网/高 RTT/多客户端；
   串口类受 pty 限制（不承载校验位），不可外推到真机电气。
