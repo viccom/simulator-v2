@@ -132,8 +132,11 @@ struct Master {
     stream: TcpStream,
     /// Our sequence state, used to stamp outbound I-frames.
     send: link::SeqState,
-    /// Highest N(S) received from the slave, unshifted; None until one arrives.
-    peer_ns: Option<u16>,
+    /// Receive-side sequence state: the next N(S) we expect from the slave,
+    /// kept in the shifted (wire) representation so it wraps like the
+    /// protocol counters. The former `Option<u16>` N(S) high-water mark
+    /// overflowed after 32,766 frames and stalled the capacity probe.
+    recv: link::SeqState,
 }
 
 impl Master {
@@ -145,7 +148,7 @@ impl Master {
         let mut master = Self {
             stream,
             send: link::SeqState::default(),
-            peer_ns: None,
+            recv: link::SeqState::default(),
         };
         master.start_dt();
         master
@@ -188,7 +191,13 @@ impl Master {
             return Apdu::Closed;
         }
         if let Ok(link::FrameType::I { send_seq, .. }) = link::parse_apci(&frame) {
-            self.peer_ns = Some(self.peer_ns.map_or(send_seq, |low| low.max(send_seq)));
+            let _ = send_seq;
+            // Track the peer's N(S) without validating it: several cases
+            // below deliberately feed the slave a bad sequence and assert on
+            // the *slave's* reaction, so the master must not cut first.
+            // `observe_recv_iframe` only advances on an in-order frame; a
+            // gap leaves `rsn` where it was, which is the right N(R) to send.
+            let _ = self.recv.observe_recv_iframe(&frame);
         }
         Apdu::Frame(frame)
     }
@@ -230,7 +239,7 @@ impl Master {
 
     /// Our N(R) = the next N(S) we expect from the slave, in shifted form.
     fn next_nr(&self) -> u16 {
-        self.peer_ns.map_or(0, |ns| ns * 2 + 2)
+        self.recv.rsn
     }
 
     /// S-frame acknowledging everything received so far.
@@ -505,6 +514,134 @@ async fn capacity_gi_returns_all_100k_objects() {
         median.as_secs_f64() * 1e3,
         100_000.0 / median.as_secs_f64()
     );
+}
+
+/// t3 idle: with no inbound byte for t3 the slave sends TESTFR ACT itself, and
+/// a TESTFR CON is what clears the outstanding heartbeat.
+///
+/// Capacity probe (T8.2): the same 100K fixture with a short `push_ms` and a
+/// fast tick must stream every change as COT=3 spontaneous data. Ignored by
+/// default; run with `SIM_IEC104_CAP_FIXTURE` pointing at a plant whose
+/// simulation ticks faster than `push_ms` (e.g. `tick_ms: 100`,
+/// `push_ms: 200`, so one push cycle sees ~100k changed objects) and
+/// `SIM_IEC104_PUSH_SECS` (default 20).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs SIM_IEC104_CAP_FIXTURE pointing at a fast-ticking 100k plant"]
+async fn capacity_spontaneous_push_keeps_up_with_the_tick() {
+    let seconds: u64 = std::env::var("SIM_IEC104_PUSH_SECS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(20);
+    let path = std::env::var("SIM_IEC104_CAP_FIXTURE")
+        .expect("set SIM_IEC104_CAP_FIXTURE to the 100k-point plant.yaml");
+    let model = Arc::new(
+        Model::load(PathBuf::from(&path).as_path())
+            .unwrap_or_else(|error| panic!("fixture {path} must load: {error}")),
+    );
+    let tick_ms = model.simulation.tick_ms;
+    let push_ms = model
+        .drivers
+        .get("i104")
+        .and_then(|driver| driver.options.get("push_ms"))
+        .and_then(serde_yaml::Value::as_u64)
+        .unwrap_or(200);
+    let mut sim = SimulationHandle::new(model.clone()).unwrap();
+    let mut server =
+        Iec104Server::bind(&model, "i104").expect("the capacity fixture must define driver `i104`");
+    let addr = server.bind_addr().to_string();
+    server.start(DriverCtx { state: sim.state() }).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut master = Master::connect(&addr);
+    // STARTDT is followed by a full COT=3 snapshot push, and the slave keeps
+    // pushing every `push_ms` afterwards, so "quiet" never arrives: drain for
+    // a fixed window instead and measure the steady state after it.
+    let (mut drained_frames, mut drained_objects, mut drain_closed) = (0usize, 0usize, false);
+    let drain_deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < drain_deadline {
+        match master.next_frame(Duration::from_millis(100)) {
+            Apdu::Frame(frame) => {
+                if Master::is_i_frame(&frame) {
+                    master.ack();
+                    drained_frames += 1;
+                    if let Ok(peeled) = asdu::peel(&frame) {
+                        drained_objects += usize::from(peeled.vsq & 0x7F);
+                    }
+                }
+            }
+            Apdu::Closed => {
+                drain_closed = true;
+                break;
+            }
+            Apdu::Quiet => {}
+        }
+    }
+    eprintln!(
+        "IEC104 drain after STARTDT: {drained_objects} objects in {drained_frames} frames, closed={drain_closed}"
+    );
+    assert!(
+        !drain_closed,
+        "link closed while draining the STARTDT snapshot"
+    );
+
+    let started = Instant::now();
+    let limit = Duration::from_secs(seconds);
+    let mut frames = 0usize;
+    let mut objects = 0usize;
+    let ticks0 = sim.state().counters().ticks;
+    while started.elapsed() < limit {
+        match master.next_frame(Duration::from_millis(200)) {
+            Apdu::Frame(frame) => {
+                if let Ok(link::FrameType::U(kind)) = link::parse_apci(&frame) {
+                    if kind == link::UKind::TestFrAct {
+                        master
+                            .stream
+                            .write_all(&link::build_u(link::UKind::TestFrCon))
+                            .unwrap();
+                    }
+                    continue;
+                }
+                if !Master::is_i_frame(&frame) {
+                    continue;
+                }
+                master.ack();
+                frames += 1;
+                let peeled = asdu::peel(&frame).expect("spontaneous I-frame must peel");
+                assert_eq!(
+                    peeled.cot,
+                    asdu::COT_SPONTANEOUS,
+                    "steady-state stream must be COT=3"
+                );
+                objects += usize::from(peeled.vsq & 0x7F);
+            }
+            Apdu::Closed => panic!("link closed after {frames} frames / {objects} objects"),
+            Apdu::Quiet => {}
+        }
+    }
+    let elapsed = started.elapsed().as_secs_f64();
+    let ticks = sim.state().counters().ticks - ticks0;
+    // The push diff coalesces every change between two pushes into one value
+    // per point, so the supply ceiling is one plant per `push_ms`, not one
+    // per tick: at tick 100 ms / push 200 ms the ceiling is 500k obj/s no
+    // matter how fast the plant ticks.
+    let pushes = (elapsed * 1000.0 / push_ms as f64).floor();
+    let supply = 100_000.0 * pushes;
+    eprintln!(
+        "IEC104 spontaneous: objects={objects} frames={frames} in {elapsed:.1}s = {:.0} obj/s; \
+         ticks={ticks} (tick {tick_ms} ms, push {push_ms} ms => {pushes:.0} pushes, \
+         ceiling 100k/push = {:.0} obj/s) delivered {supply:.0} ({:.1}%)",
+        objects as f64 / elapsed,
+        100_000.0 * 1000.0 / push_ms as f64,
+        objects as f64 / supply * 100.0
+    );
+    assert!(
+        objects as f64 >= supply * 0.9,
+        "spontaneous push delivered {objects} of ~{supply:.0} coalesced objects"
+    );
+
+    drop(master);
+    let _ = server.stop();
+    sim.stop();
 }
 
 /// t3 idle: with no inbound byte for t3 the slave sends TESTFR ACT itself, and

@@ -245,6 +245,11 @@ path = "tests/protocol_map_scale.rs"
 required-features = ["s7", "melsec", "fins", "s7-ppi"]
 
 [[test]]
+name = "protocol_capacity"
+path = "tests/protocol_capacity.rs"
+required-features = ["s7", "melsec", "fins", "eip", "dlms", "dlt645", "pmu"]
+
+[[test]]
 name = "opcua_capacity"
 path = "tests/opcua_capacity.rs"
 required-features = ["opcua"]

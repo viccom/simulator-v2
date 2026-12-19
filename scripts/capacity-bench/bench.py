@@ -329,8 +329,9 @@ def cmd_smoke(args) -> int:
     fixtures = [("core", [])]
     fixtures += [(f"lua-{v}", ["--lua-variant", v])
                  for v in ("full", "prenames", "light", "empty")]
-    fixtures += [(f"protocol-{p}", ["--protocol", p])
-                 for p in ("iec104", "modbus", "opcua")]
+    fixtures += [(f"protocol-{p}", ["--protocol", p]) for p in sorted(DRIVER_OPTIONS)]
+    fixtures += [("protocol-iec104-push",
+                  ["--protocol", "iec104", "--tick-ms", "100", "--push-ms", "200"])]
     fixture_root = out_root / "_fixtures"
     for name, extra in fixtures:
         plant = fixture_root / name / "plant.yaml"
@@ -362,6 +363,10 @@ def cmd_fixture(args) -> int:
     gen = [sys.executable, str(GEN), "--kind", scene["kind"], "--protocol", scene["protocol"],
            "--devices", str(scene["devices"]), "--points", str(scene["points"]),
            "--tick-ms", str(scene["tick_ms"]), "--out", str(out)]
+    if args.push_ms is not None:
+        gen += ["--push-ms", str(args.push_ms)]
+    if args.protocol in ("iec101", "s7ppi"):
+        gen += ["--serial-bind", args.serial_bind]
     subprocess.run(gen, check=True, capture_output=True, text=True)
     print(f"fixture: {out}")
     if args.protocol == "opcua":
@@ -378,8 +383,25 @@ def cmd_fixture(args) -> int:
         print(f"  SIM_IEC104_CAP_FIXTURE={out} cargo test -j 2 --release -p simulator "
               f"--features full --test iec104_flow -- --ignored --nocapture "
               f"capacity_gi_returns_all_100k_objects")
+        if args.push_ms is not None:
+            print("自发上送探针（夹具 tick 100ms / push 200ms，供给上限 100K/push = 500K obj/s）：")
+            print(f"  SIM_IEC104_CAP_FIXTURE={out} SIM_IEC104_PUSH_SECS=15 cargo test -j 2 "
+                  f"--release -p simulator --features full --test iec104_flow -- --ignored "
+                  f"--nocapture capacity_spontaneous_push_keeps_up_with_the_tick")
+    elif args.protocol in ("s7", "eip", "melsec", "fins", "dlms", "dlt645", "pmu"):
+        probes = {"s7": "s7_100k_sweep", "eip": "eip_100k_tag_reads",
+                  "melsec": "melsec_100k_sweep", "fins": "fins_100k_sweep",
+                  "dlms": "dlms_100k_register_reads", "dlt645": "dlt645_di_reads",
+                  "pmu": "pmu_2000_phasor_stream"}
+        print("复用仓内容量探针（第三方客户端 + 全进程 CPU 口径）：")
+        print(f"  SIM_CAP_FIXTURE={out} SIM_CAP_SECONDS=15 cargo test -j 2 --release -p simulator "
+              f"--features full --test protocol_capacity -- --ignored --nocapture "
+              f"{probes[args.protocol]}")
+        if args.protocol == "fins":
+            print("  夹具是 5 个 FINS 节点（每节点 200 设备）；探针只压 node 1 的 2 万点。")
     else:
-        print("该面的吞吐探针需对应客户端；就绪时间可直接用本工装测：")
+        print("串口面（pty）：没有 100K 量级吞吐口径，只能测加载/就绪；"
+              "线速与校验位由 socat pty 决定，不可外推到真机。就绪时间可直接用本工装测：")
         print(f"  启动 `simulator run {out}`，从 stdout 读 `[simulator] ready:` 行计时；"
               f"投影点数走 GET /api/v1/drivers 的 points 字段")
     return 0
@@ -406,8 +428,12 @@ def main() -> int:
     fix.add_argument("--devices", type=int, default=1000)
     fix.add_argument("--points", type=int, default=100)
     fix.add_argument("--tick-ms", type=int, default=1000)
+    fix.add_argument("--push-ms", type=int, default=None,
+                     help="iec104 自发上送探针用的 push_ms（配 --tick-ms 100）")
     fix.add_argument("--out", default="/tmp/simcap/protocol-100k.yaml")
     args = ap.parse_args()
+    if args.command == "fixture":
+        args.serial_bind = "/tmp/simcap-serial-pty"
     return {"list": cmd_list, "run": cmd_run, "smoke": cmd_smoke,
             "fixture": cmd_fixture}[args.command](args)
 
