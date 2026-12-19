@@ -341,6 +341,11 @@ async fn subscription_100k_items() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(1000.0);
+    let queue_size: u32 = std::env::var("SIM_OPCUA_CAP_QUEUE_SIZE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1);
+    println!("OPCUA SUB sampling_ms={sampling_ms} queue_size={queue_size}");
     let plant = fixture();
     let mut harness = Harness::start(&plant);
     let pid = std::process::id();
@@ -383,7 +388,7 @@ async fn subscription_100k_items() {
         requested_parameters: MonitoringParameters {
             client_handle: handle,
             sampling_interval: sampling_ms,
-            queue_size: 1,
+            queue_size,
             discard_oldest: true,
             filter: Default::default(),
         },
@@ -464,6 +469,14 @@ async fn subscription_100k_items() {
         rss_mib(pid),
         counts(pid)
     );
+    if sampling_ms >= 1000.0 {
+        let nominal = created as f64 * elapsed / (sampling_ms / 1000.0);
+        assert!(
+            reads as f64 >= nominal * 0.98,
+            "sampler cadence regression: {reads} reads in {elapsed:.0}s, expected ~{nominal:.0} (>=98%); \
+             the 100 ms sampler loop is slipping a tick per sample again"
+        );
+    }
 
     harness.stop();
     let _ = fs::remove_dir_all(std::env::temp_dir().join(format!(

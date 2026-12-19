@@ -235,6 +235,11 @@ path = "tests/opcua_subscription_limits.rs"
 required-features = ["opcua"]
 
 [[test]]
+name = "opcua_sampler_cadence"
+path = "tests/opcua_sampler_cadence.rs"
+required-features = ["opcua"]
+
+[[test]]
 name = "opcua_capacity"
 path = "tests/opcua_capacity.rs"
 required-features = ["opcua"]
@@ -299,8 +304,8 @@ omron-fins = { workspace = true }
 # Test-only client driver for the DLMS e2e (same crate; dev-deps may enable
 # additional features on top of the runtime dep).
 dlms-cosem-kit = { workspace = true, features = ["client"] }
-async-opcua-client = "0.19"
-async-opcua-types = "0.19"
+async-opcua-client = "=0.19.0"
+async-opcua-types = "=0.19.0"
 iec104sim-core = { path = "../../../IEC60870-5-104-Simulator/crates/iec104sim-core" }
 
 [[test]]
