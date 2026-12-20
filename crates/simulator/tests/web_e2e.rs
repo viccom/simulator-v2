@@ -114,6 +114,8 @@ async fn the_console_is_embedded_without_external_resources() {
         "id=\"view\"",
         "id=\"drawer\"",
         "id=\"modal\"",
+        "id=\"link-hmi\"",
+        "href=\"/hmi/\"",
     ] {
         assert!(body.contains(needle), "index.html must contain {needle}");
     }
@@ -180,6 +182,9 @@ async fn the_console_is_embedded_without_external_resources() {
         // cards became a stretched two-column pair, so the row stays flush
         // instead of leaving a gap where the removed card used to be.
         "overview-pair",
+        "syncDemoNavLinks",
+        "startsWith('/simulator/')",
+        "/hmi/",
     ] {
         assert!(js.contains(needle), "app.js must contain {needle}");
     }
@@ -213,6 +218,7 @@ async fn the_console_is_embedded_without_external_resources() {
         ".live-table-wrap",
         ".pager",
         ".overview-pair",
+        ".chip.link",
     ] {
         assert!(css.contains(needle), "app.css must contain {needle}");
     }

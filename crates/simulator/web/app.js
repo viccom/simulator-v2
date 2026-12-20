@@ -2303,6 +2303,14 @@ document.addEventListener('submit', (event) => {
   if (save) save(form).catch(fail);
 });
 
+function syncDemoNavLinks() {
+  const link = document.getElementById('link-hmi');
+  if (!link) return;
+  const inUnifiedHost = location.pathname === '/simulator' || location.pathname.startsWith('/simulator/');
+  link.hidden = !inUnifiedHost;
+  if (inUnifiedHost) link.href = '/hmi/';
+}
+
 $('#global-search').addEventListener('keydown', (event) => {
   if (event.key !== 'Enter') return;
   const needle = event.target.value.trim();
@@ -2318,6 +2326,7 @@ $('#global-search').addEventListener('keydown', (event) => {
 
 (async function boot() {
   try {
+    syncDemoNavLinks();
     await refreshStatus();
     await renderRoute();
     startSse('values', '/api/v1/values/stream', 'values', onValuesFrame);

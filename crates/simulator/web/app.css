@@ -143,6 +143,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .chip.warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
 .chip.bad { background: var(--bad-soft); border-color: var(--bad-line); color: var(--bad); }
 .chip.ok { background: var(--ok-soft); border-color: var(--ok-line); color: var(--ok); }
+.chip.link { color: var(--accent); text-decoration: none; }
+.chip.link:hover { background: var(--accent-soft); border-color: var(--accent); }
 .pulse-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: pulse 2.2s infinite; }
 .pulse-dot.ok { background: var(--ok); }
 .pulse-dot.warn { background: var(--warn); animation: none; }
