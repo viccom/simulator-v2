@@ -1,0 +1,56 @@
+# desktop-console 演示包配置（Windows / Linux 通用）
+#
+# 所有相对路径都相对于**本文件所在目录**解析，因此整包可以放在任意位置。
+# 需要写入 state_dir / log_dir，请解压到当前用户可写的目录。
+
+[app]
+title = "simulator-v2 + HMI 演示"
+auto_start = true
+auto_open = true
+close_behavior = "keep"     # keep: 关窗不停服务；stop: 关窗时停止全部服务
+state_dir = ".desktop-console"
+log_dir = "logs"
+
+# 依赖顺序由 depends_on 决定：simulator 先监听 28080，demo-host 才能反代。
+[[services]]
+id = "simulator"
+name = "Simulator 仿真内核"
+program = "bin/simulator"
+args = ["run", "plant.yaml"]
+health = "tcp://127.0.0.1:28080"
+start_timeout_ms = 30_000
+stop_timeout_ms = 5_000
+
+[[services]]
+id = "demo-host"
+name = "统一 Web 入口"
+program = "bin/demo-host"
+args = [
+  "--bind", "127.0.0.1:18080",
+  "--sim", "http://127.0.0.1:28080",
+  "--hmi-dir", "web/hmi",
+  "--seed-dir", "seed",
+]
+depends_on = ["simulator"]
+health = "http://127.0.0.1:18080/"
+start_timeout_ms = 30_000
+stop_timeout_ms = 5_000
+
+[[web_entries]]
+id = "landing"
+title = "演示首页"
+url = "http://127.0.0.1:18080/"
+service = "demo-host"
+default = true
+
+[[web_entries]]
+id = "hmi"
+title = "HMI 画面"
+url = "http://127.0.0.1:18080/hmi/"
+service = "demo-host"
+
+[[web_entries]]
+id = "simulator"
+title = "Simulator 控制台"
+url = "http://127.0.0.1:18080/simulator/"
+service = "demo-host"

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>桌面控制台</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title">桌面控制台</h1>
+  <p class="sub" id="sub">读取配置…</p>
+
+  <div class="err-banner" id="error" role="alert" hidden></div>
+
+  <div class="toolbar">
+    <button class="primary" id="start">启动全部</button>
+    <button class="danger" id="stop">停止全部</button>
+    <button id="refresh">刷新状态</button>
+  </div>
+
+  <div class="progress" id="progress" hidden>
+    <div class="pstep" id="pstep"></div>
+    <div class="pmsg" id="pmsg"></div>
+  </div>
+
+  <div class="panel">
+    <h2>后台服务</h2>
+    <div class="rows" id="services"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Web 入口 <span class="hint">· 共用一个窗口</span></h2>
+    <div style="padding:12px 14px"><div class="entries" id="entries"></div></div>
+  </div>
+
+  <p class="fine" id="close-note">关闭窗口不会停止服务；停止请点「停止全部」。</p>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

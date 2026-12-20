@@ -15,7 +15,14 @@ web-test:
 schema-check:
     python3 tools/check_schema.py
 
-gate: fmt clippy test web-test schema-check
+# apps/desktop-console is excluded from the workspace (Tauri must stay out of
+# the main lock file), so its tests have to be wired into the gate explicitly.
+desktop-console:
+    cargo fmt --manifest-path apps/desktop-console/core/Cargo.toml -- --check
+    cargo clippy -j 2 --manifest-path apps/desktop-console/core/Cargo.toml --all-targets -- -D warnings
+    cargo test -j 2 --manifest-path apps/desktop-console/core/Cargo.toml
+
+gate: fmt clippy test web-test schema-check desktop-console
 
 demo-package:
     ./scripts/build-demo-package.sh

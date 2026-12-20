@@ -109,9 +109,33 @@ PLATFORM=windows ./scripts/build-demo-package.sh
 # Windows 产物（需要 cargo-xwin）：demo-output/simulator-demo-windows.zip
 ```
 
-演示包结构：`bin/simulator` + `bin/demo-host` + `web/hmi/` + `seed/` + `plant.yaml` + `scripts/`。
-`demo-host` 在 `127.0.0.1:18080` 提供 `/hmi/`，并把设备/实时/命令转发到 simulator 的
-`127.0.0.1:28080/api/v1/hmi/*`；登录、画面、场景由 `demo-host` 本地提供。
+演示包结构：`bin/simulator` + `bin/demo-host` + `bin/consolectl` + `web/hmi/` + `seed/` +
+`plant.yaml` + `scripts/` + `console.toml`（Windows 包另带根 `desktop-console.exe`）。
+`demo-host` 在 `127.0.0.1:18080` 提供统一入口：`/` 是 HMI / Simulator 双入口页，`/hmi/` 提供
+HMI 页面，`/simulator/` 反向代理 simulator-v2 内嵌控制台；设备/实时/命令仍转发到 simulator 的
+`127.0.0.1:28080/api/v1/hmi/*`，登录、画面、场景由 `demo-host` 本地提供。
+HMI 顶栏的 `Simulator 控制台 ↗` 与控制台顶栏的 `HMI 演示 ↗` 互为直达入口。
+
+### 启动方式（同一时刻只用一种）
+
+| 方式 | 命令 | 说明 |
+|---|---|---|
+| **桌面控制台（推荐，Windows）** | 双击 `desktop-console.exe` | 按 `console.toml` 的依赖顺序拉起服务，就绪后在应用内窗口打开 Web 入口；关窗不停服务（`close_behavior = "keep"`） |
+| 命令行编排 | `consolectl [--config console.toml] status [--json] \| start [id...] \| stop [id...] \| snapshot` | Windows / Linux 通用，适合脚本与排障 |
+| 旧版脚本兜底 | `./run.sh` / `run.cmd` | 直接起两个进程并打开浏览器 |
+
+`console.toml` 是桌面薄客户端的唯一配置：`[[services]]` 声明后台程序、参数、
+`depends_on`、`health`（`tcp://` 或 `http://`），`[[web_entries]]` 声明要在窗口里打开的
+Web 入口；所有相对路径都相对于该文件所在目录。壳不含进程管理逻辑，`consolectl` 与
+GUI 调用同一份 `apps/desktop-console/core`。
+
+演示包只保留两幅**完整因果模型**画面：净水工艺 `plant-demo`（单设备 `plant_demo`，
+24 点位）与光伏光储 `solar-pv`（单设备 `pv_model`，100 点位）。两套因果都由
+`examples/scripts/*.lua` 推进，命令经 `on_write` 进入因果链，例如启泵 → 流量爬坡 →
+水箱液位积分；反洗 → 滤池出水归零、压差回落；光伏正午 → 8 台逆变器削顶 → 余电充电。
+净水画面上的六个位号只保留作图元/3D 投影 id，读值与命令统一绑定 `plant_demo`；`pump_run`
+和 `supply_speed` 保持 `owner: client` / `access: RW`，通过 `script_writable` 回写实际状态，
+让 2D 按钮与 3D 孪生运行位共用同一字段，不引入跨设备 Lua。
 
 只改前端页面时不需要重编 Rust：
 

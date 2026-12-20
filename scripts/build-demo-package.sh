@@ -5,15 +5,32 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HMI_ROOT="${HMI_ROOT:-$ROOT/../hmi-studio-v2}"
 PLATFORM="${PLATFORM:-linux}"
 JOBS="${JOBS:-2}"
+
+# Resolve cargo's output directory instead of hardcoding `target/`: a global
+# `CARGO_TARGET_DIR` (or a per-package one) would silently break the copy step.
+cargo_target_dir() {
+  local manifest="$1"
+  (cd "$(dirname "$manifest")" && cargo metadata --format-version 1 --no-deps 2>/dev/null \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+}
+
+WORKSPACE_TARGET="$(cargo_target_dir "$ROOT/Cargo.toml")"
+DESKTOP_CORE_TARGET="$(cargo_target_dir "$ROOT/apps/desktop-console/core/Cargo.toml")"
+DESKTOP_SHELL_TARGET="$(cargo_target_dir "$ROOT/apps/desktop-console/src-tauri/Cargo.toml")"
+if [[ -z "$WORKSPACE_TARGET" || -z "$DESKTOP_CORE_TARGET" || -z "$DESKTOP_SHELL_TARGET" ]]; then
+  echo "cargo metadata failed; cannot resolve target directories" >&2
+  exit 1
+fi
+
 case "$PLATFORM" in
   linux)
     OUT_ROOT="${OUT_ROOT:-$ROOT/demo-output/simulator-demo}"
-    BINARY_DIR="$ROOT/target/release"
+    BINARY_DIR="$WORKSPACE_TARGET/release"
     BIN_EXT=""
     ;;
   windows)
     OUT_ROOT="${OUT_ROOT:-$ROOT/demo-output/simulator-demo-windows}"
-    BINARY_DIR="$ROOT/target/x86_64-pc-windows-msvc/release"
+    BINARY_DIR="$WORKSPACE_TARGET/x86_64-pc-windows-msvc/release"
     BIN_EXT=".exe"
     ;;
   *)
@@ -22,6 +39,21 @@ case "$PLATFORM" in
     ;;
 esac
 ZIP="${ZIP:-$OUT_ROOT.zip}"
+
+# "Delivered bytes == tested bytes": every copied binary must match the file
+# cargo just produced.
+verify_copy() {
+  local src="$1" dst="$2"
+  if command -v sha256sum >/dev/null 2>&1; then
+    local a b
+    a="$(sha256sum "$src" | cut -d' ' -f1)"
+    b="$(sha256sum "$dst" | cut -d' ' -f1)"
+    if [[ "$a" != "$b" ]]; then
+      echo "sha256 mismatch after copy: $src != $dst" >&2
+      exit 1
+    fi
+  fi
+}
 
 if [[ ! -f "$HMI_ROOT/package.json" ]]; then
   echo "hmi-studio-v2 not found at $HMI_ROOT (set HMI_ROOT=...)" >&2
@@ -63,15 +95,35 @@ if [[ "$PLATFORM" == "windows" ]]; then
   fi
   cargo xwin build --release -j "$JOBS" --target x86_64-pc-windows-msvc -p simulator --no-default-features --features "rest,lua"
   cargo xwin build --release -j "$JOBS" --target x86_64-pc-windows-msvc -p demo-host
+  echo "[demo] build consolectl and the Tauri desktop shell for $PLATFORM"
+  (cd apps/desktop-console/core && cargo xwin build --release -j "$JOBS" --target x86_64-pc-windows-msvc --bin consolectl)
+  (cd apps/desktop-console/src-tauri && cargo xwin build --release -j "$JOBS" --target x86_64-pc-windows-msvc)
 else
   cargo build --release -j "$JOBS" -p simulator --no-default-features --features "rest,lua"
   cargo build --release -j "$JOBS" -p demo-host
+  # The Tauri shell needs webkit2gtk, which this build host does not have;
+  # Linux packages ship the CLI orchestrator only.
+  echo "[demo] build consolectl for $PLATFORM"
+  (cd apps/desktop-console/core && cargo build --release -j "$JOBS" --bin consolectl)
 fi
 
 cp "$BINARY_DIR/simulator$BIN_EXT" "$OUT_ROOT/bin/simulator$BIN_EXT"
+verify_copy "$BINARY_DIR/simulator$BIN_EXT" "$OUT_ROOT/bin/simulator$BIN_EXT"
 cp "$BINARY_DIR/demo-host$BIN_EXT" "$OUT_ROOT/bin/demo-host$BIN_EXT"
+verify_copy "$BINARY_DIR/demo-host$BIN_EXT" "$OUT_ROOT/bin/demo-host$BIN_EXT"
+if [[ "$PLATFORM" == "windows" ]]; then
+  cp "$DESKTOP_CORE_TARGET/x86_64-pc-windows-msvc/release/consolectl.exe" "$OUT_ROOT/bin/consolectl.exe"
+  verify_copy "$DESKTOP_CORE_TARGET/x86_64-pc-windows-msvc/release/consolectl.exe" "$OUT_ROOT/bin/consolectl.exe"
+  cp "$DESKTOP_SHELL_TARGET/x86_64-pc-windows-msvc/release/desktop-console.exe" \
+     "$OUT_ROOT/desktop-console.exe"
+  verify_copy "$DESKTOP_SHELL_TARGET/x86_64-pc-windows-msvc/release/desktop-console.exe" "$OUT_ROOT/desktop-console.exe"
+else
+  cp "$DESKTOP_CORE_TARGET/release/consolectl" "$OUT_ROOT/bin/consolectl"
+  verify_copy "$DESKTOP_CORE_TARGET/release/consolectl" "$OUT_ROOT/bin/consolectl"
+fi
+cp "$ROOT/apps/desktop-console/console.demo.toml" "$OUT_ROOT/console.toml"
 cp "$ROOT/examples/plant-demo.yaml" "$OUT_ROOT/plant.yaml"
-cp "$ROOT"/examples/scripts/plant_*.lua "$OUT_ROOT/scripts/"
+cp "$ROOT"/examples/scripts/plant_demo.lua "$ROOT"/examples/scripts/pv_model.lua "$OUT_ROOT/scripts/"
 
 cat > "$OUT_ROOT/run.sh" <<'RUNSH'
 #!/usr/bin/env bash
@@ -90,7 +142,7 @@ SIM_PID=$!
   --hmi-dir web/hmi --seed-dir seed > demo-host.log 2>&1 &
 HOST_PID=$!
 sleep 1
-echo "Open http://127.0.0.1:18080/hmi/ (Ctrl-C to stop)"
+echo "Open http://127.0.0.1:18080/ (HMI: /hmi/ · simulator console: /simulator/ · Ctrl-C to stop)"
 while kill -0 "$SIM_PID" 2>/dev/null && kill -0 "$HOST_PID" 2>/dev/null; do
   sleep 1
 done
@@ -103,7 +155,7 @@ cd /d "%~dp0"
 start "" /B cmd /C "bin\simulator.exe run plant.yaml > simulator.log 2>&1"
 start "" /B cmd /C "bin\demo-host.exe --bind 127.0.0.1:18080 --sim http://127.0.0.1:28080 --hmi-dir web\hmi --seed-dir seed > demo-host.log 2>&1"
 timeout /t 2 >nul
-start "" http://127.0.0.1:18080/hmi/
+start "" http://127.0.0.1:18080/
 RUNCMD
 
 cat > "$OUT_ROOT/README.txt" <<'DEMO_README_EOF'
@@ -113,16 +165,34 @@ simulator-v2 + hmi-studio-v2 演示包
 启动：
   Linux/macOS: ./run.sh
   Windows:     run.cmd
-  浏览器打开:  http://127.0.0.1:18080/hmi/
+  浏览器打开:  http://127.0.0.1:18080/
+  HMI 演示:    http://127.0.0.1:18080/hmi/
+  Simulator:   http://127.0.0.1:18080/simulator/
   演示登录:    用户名 admin，密码任意非空
 
 说明：
   - plant.yaml 和 scripts/*.lua 是因果模型；修改 Lua 后重启 simulator 即可，
     不需要重新编译 Rust。
+  - 演示包只保留两个因果画面：净水工艺 plant-demo、光伏光储 solar-pv。
   - web/hmi/ 是前端静态产物；替换该目录即可更新页面，不需要重新编译 Rust。
   - seed/ 是演示画面/场景数据；修改画面生成器后重新构建 HMI 并导出 seed 即可。
   - simulator 监听 127.0.0.1:28080，demo-host 监听 127.0.0.1:18080。
   - 仅用于演示，不包含认证、持久化和 AI 助手服务。
+
+桌面控制台（推荐，Windows）：
+  双击 desktop-console.exe。它会按 console.toml 的依赖顺序拉起后台服务，
+  就绪后在应用内窗口打开 Web 入口（不调用系统浏览器）。
+  - 关闭窗口不会停止服务（console.toml 的 close_behavior = "keep"），
+    需要停止请点窗口里的「停止全部」，或把 close_behavior 改成 "stop"。
+  - 同一时刻只用一种启动方式：desktop-console.exe 或 run.cmd，不要同时用。
+  - console.toml 里所有相对路径都相对于该文件所在目录，整包可任意搬动。
+
+命令行编排（Windows / Linux 通用，适合脚本和排障）：
+  consolectl [--config console.toml] status [--json] | start [id...] | stop [id...] | snapshot
+  Linux 包只带 consolectl（Tauri 壳需要 webkit2gtk-4.1，本构建机未安装）。
+
+系统要求：
+  Windows 10 1803+（WebView2 Runtime 系统自带）。更老的系统用 run.cmd + 浏览器。
 DEMO_README_EOF
 
 (

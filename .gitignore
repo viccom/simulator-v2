@@ -9,3 +9,4 @@ pki-*/
 __pycache__/
 *.pyc
 /demo-output/
+apps/desktop-console/src-tauri/gen/

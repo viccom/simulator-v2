@@ -1,0 +1,5 @@
+{
+  "identifier": "default",
+  "windows": ["main", "web"],
+  "permissions": ["core:default"]
+}

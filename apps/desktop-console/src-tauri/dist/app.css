@@ -1,0 +1,32 @@
+:root { --fg:#17212b; --mut:#5a6672; --acc:#1677ff; --bd:#d7dee7; --ok:#185748; --bad:#a4262c; }
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif; background:#f3f5f8; color:var(--fg); overflow:hidden; }
+.wrap { max-width:720px; margin:0 auto; padding:20px 22px; display:flex; flex-direction:column; gap:12px; height:100vh; }
+h1 { margin:0; font-size:18px; }
+.sub { margin:-6px 0 0; color:var(--mut); font-size:12px; word-break:break-all; }
+.toolbar { display:flex; gap:8px; flex-wrap:wrap; }
+button { min-height:38px; padding:0 14px; border-radius:8px; border:1px solid var(--bd); background:#fff; font:inherit; cursor:pointer; }
+button:disabled { opacity:.5; cursor:not-allowed; }
+button.primary { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
+button.danger { color:var(--bad); border-color:rgba(164,38,44,.35); }
+.panel { border:1px solid var(--bd); border-radius:10px; background:#fff; overflow:hidden; }
+.panel h2 .hint { font-weight:400; }
+.panel h2 { margin:0; padding:10px 14px; font-size:13px; color:var(--mut); border-bottom:1px solid var(--bd); background:#fafbfc; }
+.rows { max-height:260px; overflow:auto; }
+.row { display:flex; align-items:center; gap:10px; padding:9px 14px; border-bottom:1px solid #eef1f5; }
+.row:last-child { border-bottom:none; }
+.dot { width:8px; height:8px; border-radius:50%; background:#c2c9d2; flex:none; }
+.dot.up { background:#1f9d6b; }
+.dot.down { background:#d9534f; }
+.name { font-weight:600; min-width:120px; }
+.meta { color:var(--mut); font-size:12px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pid { color:var(--mut); font-size:12px; min-width:64px; text-align:right; }
+.progress { border:1px solid var(--bd); border-radius:10px; background:#fff; padding:10px 14px; }
+.progress[hidden], .err-banner[hidden] { display:none; }
+.pstep { font-weight:600; }
+.pmsg { color:var(--mut); white-space:pre-wrap; }
+.entries { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:8px; }
+.entries button { width:100%; text-align:left; }
+.fine { margin-top:auto; font-size:12px; color:var(--mut); }
+.err-banner { border:1px solid rgba(164,38,44,.4); background:#fdf3f3; color:var(--bad); border-radius:10px; padding:10px 14px; white-space:pre-wrap; max-height:160px; overflow:auto; }
+.err { color:var(--bad); white-space:pre-wrap; }
