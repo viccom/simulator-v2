@@ -122,13 +122,30 @@ fn wait_tcp(addr: &str, timeout: Duration) -> bool {
 }
 
 fn http(addr: &str, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+    http_with_content_type(addr, method, path, body, Some("application/json"))
+}
+
+fn http_without_content_type(addr: &str, method: &str, path: &str) -> (u16, String) {
+    http_with_content_type(addr, method, path, None, None)
+}
+
+fn http_with_content_type(
+    addr: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    content_type: Option<&str>,
+) -> (u16, String) {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let body = body.unwrap_or("");
+    let content_type = content_type
+        .map(|value| format!("Content-Type: {value}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{content_type}Content-Length: {}\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).unwrap();
@@ -258,6 +275,12 @@ async fn demo_login_and_hmi_adapter_are_not_shadowed_by_simulator_proxy() {
 
     let (status, body) = http(&harness.addr, "POST", "/api/v1/user/login", Some(""));
     assert_eq!(status, 400, "{body}");
+
+    // Missing Content-Type is rejected by the Json extractor (415) before the handler runs.
+    for path in ["/api/v1/user/login", "/api/gw/login"] {
+        let (status, body) = http_without_content_type(&harness.addr, "POST", path);
+        assert_eq!(status, 415, "{path}: {body}");
+    }
 
     let (status, body) = http(&harness.addr, "POST", "/api/v1/user/logout", None);
     assert_eq!(status, 200, "{body}");

@@ -173,7 +173,10 @@ simulator-v2 + hmi-studio-v2 演示包
                curl -X POST http://127.0.0.1:18080/api/v1/user/login \
                  -H 'content-type: application/json' \
                  -d '{"user_id":"admin","pass":"任意非空"}'
-               缺 user_id 或 pass（如 {}）返回 401 invalid user or password；空 body 返回 400
+               失败响应取决于请求前提：
+                 - 不带 Content-Type + 空 body -> 415 Unsupported Media Type（Json 提取器在 handler 前拒绝）
+                 - Content-Type: application/json + 空 body -> 400 EOF while parsing a value at line 1 column 0
+                 - Content-Type: application/json + {} 或 user_id/pass 为空 -> 401 invalid user or password
 
 说明：
   - plant.yaml 和 scripts/*.lua 是因果模型；修改 Lua 后重启 simulator 即可，

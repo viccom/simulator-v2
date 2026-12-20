@@ -47,8 +47,11 @@
     -d '{"user_id":"admin","pass":"任意非空"}'
   ```
 
-  成功返回 `{"status":"ok","token":"demo-token","user":{...}}`；缺 `user_id` 或 `pass`（如 `{}`）返回
-  **401** `invalid user or password`；完全空的 body 因 JSON 解析失败返回 **400**（必须带 JSON body）。
+  成功返回 `{"status":"ok","token":"demo-token","user":{...}}`。失败响应取决于请求前提：
+
+  - 不带 `Content-Type` + 空 body → **415** `Unsupported Media Type`（axum `Json` 提取器在进入 handler 前拒绝）
+  - `Content-Type: application/json` + 空 body → **400** `Failed to parse the request body as JSON: EOF while parsing a value at line 1 column 0`
+  - `Content-Type: application/json` + `{}` 或 `user_id`/`pass` 为空 → **401** `invalid user or password`
 
 **改完怎么生效**
 
