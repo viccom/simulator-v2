@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{Method, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -48,14 +48,19 @@ async fn main() -> anyhow::Result<()> {
         store: RwLock::new(store),
     });
     let app = Router::new()
-        .route("/", get(root_redirect))
+        .route("/", get(landing))
         .route("/hmi", get(hmi_redirect))
         .route("/hmi/", get(static_index))
         .route("/hmi/{*path}", get(static_file))
+        .route("/simulator", get(simulator_redirect))
+        .route("/simulator/", get(simulator_console_index))
+        .route("/simulator/{*path}", any(simulator_console_path))
+        .route("/assets/{*path}", any(simulator_asset))
         .route("/api/gw/login", post(login))
         .route("/api/gw/logout", post(logout))
         .route("/api/v1/user/login", post(login))
         .route("/api/v1/user/logout", post(logout))
+        .route("/api/v1/{*path}", any(simulator_api))
         .route("/api/rsiot/api/v1/user/session", post(session))
         .route("/api/agent/{*path}", any(agent_disabled))
         .route("/api/rsiot/api/v1/{*path}", any(api_v1))
@@ -65,7 +70,9 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("bind demo-host {}", args.bind))?;
     let local = listener.local_addr()?;
-    println!("[demo-host] listening on http://{local}/hmi/");
+    println!(
+        "[demo-host] listening on http://{local}/ (HMI: /hmi/ · simulator console: /simulator/)"
+    );
     println!(
         "[demo-host] hmi={} seed={} simulator=http://{}",
         args.hmi_dir.display(),
@@ -103,7 +110,7 @@ fn parse_args() -> anyhow::Result<Args> {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: demo-host [--bind 127.0.0.1:18080] [--hmi-dir web/hmi] [--seed-dir seed] [--sim http://127.0.0.1:28080]"
+                    "usage: demo-host [--bind 127.0.0.1:18080] [--hmi-dir web/hmi] [--seed-dir seed] [--sim http://127.0.0.1:28080]\n  HMI: /hmi/ · simulator console: /simulator/"
                 );
                 std::process::exit(0);
             }
@@ -135,12 +142,55 @@ fn normalize_simulator_addr(input: &str) -> anyhow::Result<String> {
     }
 }
 
-async fn root_redirect() -> Redirect {
-    Redirect::temporary("/hmi/")
+const LANDING_HTML: &str = r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>simulator-v2 + HMI 演示</title>
+  <style>
+    :root { color-scheme: light; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f3f5f8; color: #17212b; }
+    main { width: min(720px, calc(100% - 32px)); }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    p { margin: 0 0 24px; color: #5a6672; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+    a.card { display: block; padding: 20px; border: 1px solid #d7dee7; border-radius: 12px; background: #fff; color: inherit; text-decoration: none; }
+    a.card:hover { border-color: #1677ff; box-shadow: 0 6px 20px rgba(22, 119, 255, .12); }
+    strong { display: block; margin-bottom: 6px; font-size: 17px; }
+    span { color: #5a6672; font-size: 13px; }
+    code { color: #1677ff; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>simulator-v2 + HMI 演示</h1>
+    <p>两个入口共用同一个 <code>demo-host</code>，后台服务仍由 simulator-v2 与 demo-host 分别提供。</p>
+    <div class="cards">
+      <a class="card" href="/hmi/">
+        <strong>HMI 演示</strong>
+        <span>hmi-studio-v2 画面与因果模型（<code>/hmi/</code>）</span>
+      </a>
+      <a class="card" href="/simulator/">
+        <strong>Simulator 控制台</strong>
+        <span>simulator-v2 设备、驱动与实时数据控制台（<code>/simulator/</code>）</span>
+      </a>
+    </div>
+  </main>
+</body>
+</html>
+"#;
+
+async fn landing() -> Html<&'static str> {
+    Html(LANDING_HTML)
 }
 
 async fn hmi_redirect() -> Redirect {
     Redirect::temporary("/hmi/")
+}
+
+async fn simulator_redirect() -> Redirect {
+    Redirect::temporary("/simulator/")
 }
 
 async fn static_index(State(state): State<Arc<AppState>>) -> Response {
@@ -177,8 +227,12 @@ async fn serve_static(state: &AppState, requested: &str) -> Response {
         }
     }
 
+    let is_index = file.file_name().and_then(|name| name.to_str()) == Some("index.html");
     match tokio::fs::read(&file).await {
-        Ok(bytes) => {
+        Ok(mut bytes) => {
+            if is_index {
+                bytes = inject_demo_nav_meta(bytes);
+            }
             let mime = mime_for(&file);
             let cache = if requested.starts_with("assets/") || requested.starts_with("models/") {
                 "public, max-age=31536000, immutable"
@@ -193,6 +247,23 @@ async fn serve_static(state: &AppState, requested: &str) -> Response {
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
         Err(_) => not_found(),
+    }
+}
+
+fn inject_demo_nav_meta(bytes: Vec<u8>) -> Vec<u8> {
+    match String::from_utf8(bytes) {
+        Ok(mut html) => {
+            if !html.contains("name=\"simulator-console-url\"") {
+                if let Some(index) = html.find("</head>") {
+                    html.insert_str(
+                        index,
+                        "    <meta name=\"simulator-console-url\" content=\"/simulator/\">\n  ",
+                    );
+                }
+            }
+            html.into_bytes()
+        }
+        Err(error) => error.into_bytes(),
     }
 }
 
@@ -293,6 +364,68 @@ async fn agent_disabled() -> Response {
         .into_response()
 }
 
+async fn simulator_console_index(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    proxy_to_simulator(&state, request, "/".to_string()).await
+}
+
+async fn simulator_console_path(
+    State(state): State<Arc<AppState>>,
+    AxumPath(path): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let target = format!("/{}", path.trim_start_matches('/'));
+    proxy_to_simulator(&state, request, target).await
+}
+
+async fn simulator_asset(
+    State(state): State<Arc<AppState>>,
+    AxumPath(path): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let target = format!("/assets/{}", path.trim_start_matches('/'));
+    proxy_to_simulator(&state, request, target).await
+}
+
+async fn simulator_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(path): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let path = path.trim_start_matches('/');
+    if path.starts_with("user/") {
+        return not_found();
+    }
+    proxy_to_simulator(&state, request, format!("/api/v1/{path}")).await
+}
+
+async fn proxy_to_simulator(state: &AppState, request: Request, target: String) -> Response {
+    let target = with_query(target, request.uri().query());
+    let (parts, body) = request.into_parts();
+    match proxy::forward(
+        &state.simulator_addr,
+        parts.method,
+        target,
+        parts.headers,
+        body,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(error) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "status": "error", "error": error })),
+        )
+            .into_response(),
+    }
+}
+
+fn with_query(target: String, query: Option<&str>) -> String {
+    match query {
+        Some(query) if !query.is_empty() => format!("{target}?{query}"),
+        _ => target,
+    }
+}
+
 async fn api_v1(
     State(state): State<Arc<AppState>>,
     AxumPath(path): AxumPath<String>,
@@ -312,28 +445,7 @@ async fn api_v1(
         first,
         "devices" | "devreg" | "rtdatas" | "command" | "alarms" | "events"
     ) {
-        let query = query
-            .as_deref()
-            .map(|value| format!("?{value}"))
-            .unwrap_or_default();
-        let target = format!("/api/v1/hmi/{path}{query}");
-        let (parts, body) = request.into_parts();
-        return match proxy::forward(
-            &state.simulator_addr,
-            parts.method,
-            target,
-            parts.headers,
-            body,
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(error) => (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "status": "error", "error": error })),
-            )
-                .into_response(),
-        };
+        return proxy_to_simulator(&state, request, format!("/api/v1/hmi/{path}")).await;
     }
 
     if path == "history/batch" {
@@ -582,6 +694,19 @@ mod tests {
         assert_eq!(
             normalize_simulator_addr("127.0.0.1").unwrap(),
             "127.0.0.1:80"
+        );
+    }
+
+    #[test]
+    fn proxy_target_preserves_query_string() {
+        assert_eq!(with_query("/api/v1/model".into(), None), "/api/v1/model");
+        assert_eq!(
+            with_query("/api/v1/values/stream".into(), Some("interval=200")),
+            "/api/v1/values/stream?interval=200"
+        );
+        assert_eq!(
+            with_query("/api/v1/model".into(), Some("")),
+            "/api/v1/model"
         );
     }
 }

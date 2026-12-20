@@ -13,3 +13,7 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+
+[dev-dependencies]
+sim-core.workspace = true
+simulator = { path = "../simulator", default-features = false, features = ["rest", "lua"] }

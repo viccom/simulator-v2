@@ -593,6 +593,8 @@ dependencies = [
  "hyper-util",
  "serde",
  "serde_json",
+ "sim-core",
+ "simulator",
  "tokio",
 ]
 
