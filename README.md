@@ -110,7 +110,10 @@ PLATFORM=windows ./scripts/build-demo-package.sh
 ```
 
 演示包结构：`bin/simulator` + `bin/demo-host` + `bin/consolectl` + `web/hmi/` + `seed/` +
-`plant.yaml` + `scripts/` + `console.toml`（Windows 包另带根 `desktop-console.exe`）。
+`plant.yaml` + `scripts/` + `console.toml` + `AGENTS.md`（Windows 包另带根 `desktop-console.exe`）。
+包根 `AGENTS.md` 是给 AI Agent 的二次开发指南（源自 `docs/demo-agent-guide.md`，由打包脚本复制）：
+说明无源码条件下能改的数据/配置（`plant.yaml`、`scripts/*.lua`、`seed/screens|symbols`、`console.toml`）、
+不能改的编译产物，以及能/不能开发的功能边界。
 `demo-host` 在 `127.0.0.1:18080` 提供统一入口：`/` 是 HMI / Simulator 双入口页，`/hmi/` 提供
 HMI 页面，`/simulator/` 反向代理 simulator-v2 内嵌控制台；设备/实时/命令仍转发到 simulator 的
 `127.0.0.1:28080/api/v1/hmi/*`，登录、画面、场景由 `demo-host` 本地提供。

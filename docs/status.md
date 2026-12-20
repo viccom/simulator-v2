@@ -440,6 +440,26 @@
 - 产物：`simulator-demo.zip` 9.3 MB（`0f0b9845…`）、`simulator-demo-windows.zip` 12 MB（`3ea83757…`）。
 - 未覆盖：Windows 真机连续点 3 个入口只出现 1 个窗口、URL/标题切换正确。
 
+### 2026-12-20 / 演示包内 AI Agent 二次开发指南
+
+- 新增 `docs/demo-agent-guide.md`（打包时复制为包根 `AGENTS.md`，Linux/Windows 通用）：
+  目录与运行面、改动生效表、**能开发/不能开发能力矩阵**、`plant.yaml` 变量模型、Lua 回调与
+  `ctx` API/沙箱/热重载语义、HMI 画面文档结构与 69 个内置图元目录、绑定与按钮命令、
+  3D 孪生、组合图元（`seed/symbols`）、`console.toml` 端口同步、REST/SSE 速查、交付自检。
+- `scripts/build-demo-package.sh` 复制该文件并更新包内 `README.txt`；现有两个 demo-output 包
+  已补入 `AGENTS.md` 并重建 zip。
+- **§1 改为「运行期自发现」**：无源码、无 OpenAPI、无 skill/MCP 时，后端 API 是唯一权威。
+  指南给出 11 步探测链（`consolectl status` → `features` → `protocols.compiled` → `model` →
+  `config/status(etag)` → `device-types` → `devices` → `devices/<id>.effective_variables` →
+  `scripts` → `devices/<id>/values` → `hmi/devices` → `screens`），要求 Agent 动手前先跑一遍，
+  并把 §9 速查表降级为「非权威快照」。
+- 探测纪律（全部实测）：SSE 端点必须 `--max-time`（裸 curl 挂死）；`/healthz` `/readyz` `/metrics`
+  在 18080 上 404（仅 `:28080` 直连）；`PUT` 无 `If-Match` → **428** `precondition_required`、
+  etag 过期 → **409** `model_version_conflict`；写 `owner: script` 变量 → **422** `write rejected`；
+  simulator 错误是 `{code,error}`、demo-host 是纯文本。
+- 11 步探测链已在真实实例上逐步跑通（`plant_demo` 24 变量 / `pv_model` 100 变量、
+  `tank_level=49.8 good`、screens 2 / scenes 0 / symbols 0）。
+
 ## 6. 已知未覆盖 / 下一步
 
 ### 2026-12-16 审查结论（计划 vs 代码，逐条读断言核对）

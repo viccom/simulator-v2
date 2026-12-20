@@ -122,6 +122,7 @@ else
   verify_copy "$DESKTOP_CORE_TARGET/release/consolectl" "$OUT_ROOT/bin/consolectl"
 fi
 cp "$ROOT/apps/desktop-console/console.demo.toml" "$OUT_ROOT/console.toml"
+cp "$ROOT/docs/demo-agent-guide.md" "$OUT_ROOT/AGENTS.md"
 cp "$ROOT/examples/plant-demo.yaml" "$OUT_ROOT/plant.yaml"
 cp "$ROOT"/examples/scripts/plant_demo.lua "$ROOT"/examples/scripts/pv_model.lua "$OUT_ROOT/scripts/"
 
@@ -178,6 +179,10 @@ simulator-v2 + hmi-studio-v2 演示包
   - seed/ 是演示画面/场景数据；修改画面生成器后重新构建 HMI 并导出 seed 即可。
   - simulator 监听 127.0.0.1:28080，demo-host 监听 127.0.0.1:18080。
   - 仅用于演示，不包含认证、持久化和 AI 助手服务。
+
+AI Agent 二次开发：
+  先读包根 AGENTS.md：说明本包内可改的数据/配置（plant.yaml、scripts/*.lua、
+  seed/screens|symbols、console.toml）、不可改的编译产物，以及能/不能开发的功能边界。
 
 桌面控制台（推荐，Windows）：
   双击 desktop-console.exe。它会按 console.toml 的依赖顺序拉起后台服务，

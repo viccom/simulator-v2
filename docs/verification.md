@@ -3995,3 +3995,41 @@ just gate   # EXIT=0（含 desktop-console 22 测试）
 
 **未验证（诚实边界）**：Windows 真机连续点击 3 个入口只出现 1 个窗口、
 URL 与标题随之切换——需在 Windows 上补 UIA 用例。
+
+
+## 2026-12-20 演示包 AGENTS.md：运行期 API 自发现
+
+**动机**：目标机器上没有源码、没有 OpenAPI、没有 skill/MCP，Agent 不能依赖预置清单。
+指南 §1 改为强制探测链，§9 速查表降级为非权威快照。
+
+**11 步探测链实测（真实演示包，`B=http://127.0.0.1:18080`）**
+
+```text
+0) consolectl status            simulator alive/healthy 791286 · demo-host alive/healthy 791305
+1) /api/v1/features             {"features":["rest","lua"],"model_version":2}
+2) /api/v1/config/protocols     all compiled=false: True
+3) /api/v1/model                hmi-causal-demo · plant_demo.lua · pv_model.lua
+4) /api/v1/config/status        etag 18f2ed0a…:2 · model_version 2 · ready true
+5) /api/v1/config/device-types  solar_pv(100) · water_plant(24)
+6) /api/v1/config/devices       plant_demo · pv_model
+7) /api/v1/config/devices/plant_demo   effective_variables 24 · first owner script
+8) /api/v1/config/scripts       plant_demo.lua→water_plant · pv_model.lua→solar_pv
+9) /api/v1/devices/plant_demo/values   tank_level 49.8 good
+10) /api/v1/hmi/devices         plant_demo(24 children) · pv_model
+11) /api/rsiot/api/v1/screens   plant-demo · solar-pv   | scenes [] | symbols []
+```
+
+**错误路径实测**
+
+```text
+PUT /api/v1/config/plant（无 If-Match）    428 precondition_required（带 current_etag）
+PUT /api/v1/config/plant（过期 etag）      409 model_version_conflict
+POST hmi/command/send 写 owner=script 变量  422 write rejected: on_write rejected the value
+POST /api/rsiot/api/v1/history/batch       points [] count 0
+GET  /api/agent/x                           503
+GET  /healthz @18080                        404（仅 :28080 直连存在）
+curl -N hmi/events（无超时）                 挂死；--max-time 2 正常返回
+```
+
+**产物**：`demo-output/simulator-demo.zip`（`636a3de0…`）、
+`demo-output/simulator-demo-windows.zip`（`772346da…`），包根 `AGENTS.md` 588 行。
