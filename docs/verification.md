@@ -3637,3 +3637,48 @@ schema-check: ok (1 example(s), 10 face example(s), 8 type template(s))
 结论：适配器 3/3 通过；`just gate` **EXIT=0**。未运行 `gate-full`（本改动不触碰协议驱动；
 `gate-full` 已把 `hmi-e2e` 纳入，留待全量里程碑验收）。适配器只做数据面投影，不实现
 screens/scenes/symbols、历史或告警生命周期；跨设备因果 demo 仍需另立项。
+
+
+## 2026-12-20 demo-host 与 zip 演示包
+
+**产物**：`demo-output/simulator-demo.zip`（8.7 MB，SHA-256
+`eb19137843f2056f4ef6a58527042d12aa3e462da5f29bb50bd74d2b8b2763bf`）。包内含 release
+`bin/simulator`（`rest,lua`）、`bin/demo-host`、`web/hmi`（构建期 `hmi-studio-v2/dist`）、
+`seed`（28 个资源）、`plant.yaml`、6 个 Lua 脚本、`run.sh`、`run.cmd`、`README.txt`。
+另生成 Windows 包 `demo-output/simulator-demo-windows.zip`（8.1 MB，SHA-256
+`af2598e5596c11045dd0f43d7305cbd70fd6557808ece67a3f21a2dd43454208`），`file` 校验两枚二进制为
+PE32+ x86-64；Windows 实机未在当前 Linux 环境执行。
+
+**构建/单元验证**：
+
+```text
+cargo test -j 2 -p demo-host --all-targets
+running 4 tests ... test result: ok. 4 passed; 0 failed
+
+cargo test -j 2 -p sim-core --test root_relative_plant
+running 1 test ... test result: ok. 1 passed; 0 failed
+
+cargo run -j 2 -p simulator --no-default-features --features "rest,lua" -- check examples/plant-demo.yaml
+ok: plant=plant-demo types=6 devices=6 drivers=0 modbus_points=0 iec104_points=0
+```
+
+**解压后真实烟测**（在临时目录执行；用 `run.sh` 启动，随后 Ctrl-C 停止）：
+
+- `GET /hmi/` → `200`；`GET /hmi/view/plant-demo` → `200 text/html`。
+- `POST /api/gw/login` → `{"status":"ok","token":"demo-token",...}`。
+- `GET /api/rsiot/api/v1/screens` → 27 个 seed，含 `plant-demo`；`GET /screens/plant-demo` → `version=1`。
+- `GET /api/rsiot/api/v1/devices` → 6 个设备，`plant_pump.owner_inst="simulator-v2"`。
+- SSE `rtdatas/subscribe?dev_id=plant_tank,plant_pump&interval=200` → `snapshot` + 持续
+  `datachange`；写 `plant_pump.pump_run=1` 后收到 `plant_pump.flow`/`power_kw`/`energy_kwh` 变化。
+- `POST /api/rsiot/api/v1/command/send`（`plant_pump.pump_run=1`、`plant_supply.speed=55`）均
+  `{"acked":true,...}`；simulator 直读 `pump_run=1`、`flow≈59.8`、`speed=55`、`mode=1`。
+
+- Chromium（Playwright）打开 `/hmi/` → 登录 → `/hmi/view/plant-demo`：页面显示“净水工艺演示”和实时数值；点击 `#pd-btn-run` 后，浏览器发出
+  `POST /api/rsiot/api/v1/command/send`（200），`#pd-badge-pump` 的 `title` 变为 `状态 1`（运行）。
+
+**边界**：demo-host 是演示用只读/内存 store，不做持久化、认证或 AI 服务；HMI 画面 seed
+导出需要 Node，但运行演示包只需要两个 Rust 二进制。修改 `plant.yaml`/`scripts/*.lua` 或替换
+`web/hmi` 不需要重编 Rust；重新导出 seed 不需要重编 Rust。
+
+
+**最终门禁**：`just gate` **EXIT=0**（`cargo fmt --all -- --check`、`cargo clippy -j 2 --workspace --all-targets -- -D warnings`、`cargo test -j 2 --workspace`、web `node --test` 13/13、`schema-check: ok (2 example(s), 10 face example(s), 8 type template(s))`）。

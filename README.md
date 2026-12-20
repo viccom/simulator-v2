@@ -97,6 +97,32 @@ v1 允许两个 point 共用同一个 IEC101/104 IOA（只要 ASDU 类型不同�
 point，而不是产出一份 `simulator check` 随即拒收的 plant；改法是把两点分到不同 IOA。
 扫描 v1 自带点表确认：没有任何生产配置用到该形态。
 
+## 演示包（simulator-v2 + hmi-studio-v2）
+
+把因果模型、HMI 静态页面和只读演示画面一起分发：
+
+```bash
+./scripts/build-demo-package.sh
+# Linux 产物：demo-output/simulator-demo/ 与 demo-output/simulator-demo.zip
+
+PLATFORM=windows ./scripts/build-demo-package.sh
+# Windows 产物（需要 cargo-xwin）：demo-output/simulator-demo-windows.zip
+```
+
+演示包结构：`bin/simulator` + `bin/demo-host` + `web/hmi/` + `seed/` + `plant.yaml` + `scripts/`。
+`demo-host` 在 `127.0.0.1:18080` 提供 `/hmi/`，并把设备/实时/命令转发到 simulator 的
+`127.0.0.1:28080/api/v1/hmi/*`；登录、画面、场景由 `demo-host` 本地提供。
+
+只改前端页面时不需要重编 Rust：
+
+```bash
+./scripts/update-demo-web.sh demo-output/simulator-demo
+# 若画面 seed 也变了：加 --with-seed
+```
+
+只改 `plant.yaml` 或 `scripts/*.lua` 时直接修改演示包内文件并重启 `./run.sh`，模拟器会按
+配置热加载 Lua；同样不需要重编后端。
+
 ## 设备类型库
 
 `types/` 内置 8 类模板（水表/燃气表/电表/环境/压力/泵/阀/储罐），每类

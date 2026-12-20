@@ -343,6 +343,21 @@
   truth 读回、错误实例/未知点拒绝）；`just gate` **EXIT=0**（默认 workspace，含 72 lib +
   新增 3 例与既有协议面）。接入代理示例见 `architecture.md` §7.3。
 
+### 2026-12-20 / demo-host + zip 演示包
+
+- 新增 `crates/demo-host`：独立 Rust 演示入口，静态服务 `web/hmi`、只读/内存 seed 资源
+  （screens/scenes/symbols）、demo 登录，并把 `/api/rsiot/api/v1/{devices,devreg,rtdatas,command,alarms,events}`
+  反向代理到 simulator 的 `/api/v1/hmi/*`；`/api/rsiot/api/v1/history/batch` 返回空结果。
+- 新增 `examples/plant-demo.yaml` 与 6 个 Lua 脚本，按 hmi `plant-demo` 的六个设备/点位建模；
+  修改 `scripts/*.lua` 后 simulator 热加载，无需重编 Rust。
+- 新增打包工具：`scripts/export-hmi-seed.mjs` 从 hmi mock-backend 导出 28 个 seed 资源；
+  `scripts/build-demo-package.sh` 生成 Linux `demo-output/simulator-demo.zip` 与 Windows
+  `demo-output/simulator-demo-windows.zip`（release `simulator` 只编译 `rest,lua`）；`scripts/update-demo-web.sh` 支持仅替换 `web/hmi` 不重编后端。
+- 修复 `Model::load("plant.yaml")` 在无父目录路径下 `scripts_root` 解析失败的边界，
+  新增 `sim-core/tests/root_relative_plant.rs` 回归守卫。
+- 验证：`cargo test -p demo-host --all-targets` **4/4**；`root_relative_plant` **1/1**；
+  `simulator check examples/plant-demo.yaml` `ok: types=6 devices=6`；`just gate` **EXIT=0**（workspace 含 demo-host 4 测试、sim-core 47+新增 root-relative 1 测试、全部协议测试）。
+
 ## 6. 已知未覆盖 / 下一步
 
 ### 2026-12-16 审查结论（计划 vs 代码，逐条读断言核对）

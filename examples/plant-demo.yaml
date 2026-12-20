@@ -1,0 +1,87 @@
+version: 1
+
+plant:
+  id: plant-demo
+  name: 净水工艺演示（Lua 因果模型）
+  description: hmi-studio-v2 plant-demo 画面使用的六设备 Lua 因果模型
+
+simulation:
+  tick_ms: 200
+  clock: real
+  seed: 7
+
+scripts_root: scripts
+
+lua:
+  watch: true
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28080"
+  enable_web: false
+
+log:
+  level: info
+  format: text
+
+device_types:
+  demo_tank:
+    description: 原水池 TK-101
+    default_script: plant_tank.lua
+    variables:
+      - { id: level, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 1, default: 50, description: 水箱液位 }
+      - { id: setpoint, type: f32, kind: setpoint, access: RW, owner: client, unit: "%", range: [0, 100], precision: 1, default: 50, description: 水位设定 }
+
+  demo_pump:
+    description: 进水泵 P-101
+    default_script: plant_pump.lua
+    variables:
+      - { id: pump_run, type: u16, kind: control, access: RW, owner: client, range: [0, 1], precision: 0, default: 0, description: 泵运行位 }
+      - { id: flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 150], precision: 1, default: 0, description: 泵流量 }
+      - { id: mode, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 控制模式 }
+      - { id: power_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 5], precision: 2, default: 0, description: 泵功率 }
+      - { id: energy_kwh, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 泵当日电量 }
+
+  demo_filter:
+    description: 滤池 FIL-101
+    default_script: plant_filter.lua
+    variables:
+      - { id: dp, type: f32, kind: measurement, access: R, owner: script, unit: kPa, range: [0, 120], precision: 1, default: 15, description: 过滤压差 }
+      - { id: flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 40], precision: 1, default: 40, description: 滤池出水 }
+      - { id: throughput_kl, type: f32, kind: measurement, access: R, owner: script, unit: kL, range: [0, 1000000], precision: 3, default: 0, description: 累积处理水量 }
+      - { id: backwash, type: u16, kind: control, access: RW, owner: client, range: [0, 1], precision: 0, default: 0, description: 反洗 }
+
+  demo_clear:
+    description: 清水池 TK-102
+    default_script: plant_clear.lua
+    variables:
+      - { id: level, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 1, default: 50, description: 清水池液位 }
+      - { id: chlorine, type: f32, kind: measurement, access: R, owner: script, unit: mg/L, range: [0, 5], precision: 2, default: 0.4, description: 余氯 }
+
+  demo_dose:
+    description: 加药泵 DOS-101
+    default_script: plant_dose.lua
+    variables:
+      - { id: dose_speed, type: f32, kind: setpoint, access: RW, owner: client, unit: "%", range: [0, 100], precision: 0, default: 50, description: 加药速度 }
+      - { id: dose_flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 1], precision: 2, default: 0.25, description: 加药流量 }
+
+  demo_supply:
+    description: 供水泵 P-102
+    default_script: plant_supply.lua
+    variables:
+      - { id: speed, type: f32, kind: setpoint, access: RW, owner: client, script_writable: true, unit: "%", range: [0, 100], precision: 0, default: 80, description: 供水泵速度 }
+      - { id: setpoint, type: f32, kind: setpoint, access: RW, owner: client, unit: bar, range: [0, 6], precision: 2, default: 3.5, description: 压力设定 }
+      - { id: mode, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 控制模式 }
+      - { id: pressure, type: f32, kind: measurement, access: R, owner: script, unit: bar, range: [0, 6], precision: 2, default: 3.2, description: 供水压力 }
+      - { id: flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 120], precision: 1, default: 32, description: 供水流量 }
+      - { id: demand, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 100], precision: 1, default: 32, description: 管网需求 }
+      - { id: power_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 10], precision: 2, default: 2.8, description: 供水泵功率 }
+      - { id: energy_kwh, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 供水泵当日电量 }
+
+devices:
+  - { id: plant_tank, type: demo_tank, description: TK-101 原水池 }
+  - { id: plant_pump, type: demo_pump, description: P-101 进水泵 }
+  - { id: plant_filter, type: demo_filter, description: FIL-101 滤池 }
+  - { id: plant_clear, type: demo_clear, description: TK-102 清水池 }
+  - { id: plant_dose, type: demo_dose, description: DOS-101 计量泵 }
+  - { id: plant_supply, type: demo_supply, description: P-102 供水泵 }
