@@ -20,6 +20,9 @@ const arg = (name, fallback) => {
 const hmiRoot = resolve(arg('--hmi-root', join(HERE, '..', '..', 'hmi-studio-v2')))
 const outDir = resolve(arg('--out', join(HERE, '..', '..', 'demo-output', 'seed')))
 const packageJson = join(hmiRoot, 'package.json')
+// 演示包只保留真正由 simulator-v2 Lua 因果模型驱动的画面。
+const DEMO_SCREENS = new Set(['plant-demo', 'solar-pv'])
+const DEMO_SCENES = new Set()
 const require = createRequire(packageJson)
 const esbuild = require('esbuild')
 
@@ -48,10 +51,12 @@ try {
   })
 
   let total = 0
+  const keep = { screens: DEMO_SCREENS, scenes: DEMO_SCENES }
   for (const plural of ['screens', 'scenes']) {
     const dir = join(outDir, plural)
     await mkdir(dir, { recursive: true })
     for (const id of handle.db.family(plural).ids()) {
+      if (!keep[plural].has(id)) continue
       const doc = handle.db.getDoc(plural, id)
       const target = join(dir, `${id}.json`)
       await writeFile(

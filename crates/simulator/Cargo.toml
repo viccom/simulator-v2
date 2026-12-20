@@ -270,6 +270,11 @@ path = "tests/hmi_adapter_e2e.rs"
 required-features = ["rest"]
 
 [[test]]
+name = "hmi_causal_demo"
+path = "tests/hmi_causal_demo.rs"
+required-features = ["rest", "lua"]
+
+[[test]]
 name = "disabled_projection"
 path = "tests/disabled_projection.rs"
 # D93 is a cross-face rule: it needs a binding-driven face (modbus), a

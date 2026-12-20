@@ -1,14 +1,16 @@
 version: 1
 
 plant:
-  id: plant-demo
-  name: 净水工艺演示（Lua 因果模型）
-  description: hmi-studio-v2 plant-demo 画面使用的六设备 Lua 因果模型
+  id: hmi-causal-demo
+  name: HMI 因果模型演示（净水 + 光伏光储）
+  description: hmi-studio-v2 两个因果演示画面使用的 simulator-v2 模型
 
 simulation:
   tick_ms: 200
   clock: real
   seed: 7
+  # 2026-12-19 04:00:00 UTC = 当地 12:00：光伏与净水需求曲线由此锚定正午相位。
+  epoch_ms: 1797652800000
 
 scripts_root: scripts
 
@@ -18,70 +20,158 @@ lua:
 rest:
   enabled: true
   bind: "127.0.0.1:28080"
-  enable_web: false
+  enable_web: true
 
 log:
   level: info
   format: text
 
 device_types:
-  demo_tank:
-    description: 原水池 TK-101
-    default_script: plant_tank.lua
+  water_plant:
+    description: 净水工艺因果模型（取水 → 过滤 → 消毒 → 供水）
+    default_script: plant_demo.lua
     variables:
-      - { id: level, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 1, default: 50, description: 水箱液位 }
-      - { id: setpoint, type: f32, kind: setpoint, access: RW, owner: client, unit: "%", range: [0, 100], precision: 1, default: 50, description: 水位设定 }
-
-  demo_pump:
-    description: 进水泵 P-101
-    default_script: plant_pump.lua
-    variables:
-      - { id: pump_run, type: u16, kind: control, access: RW, owner: client, range: [0, 1], precision: 0, default: 0, description: 泵运行位 }
-      - { id: flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 150], precision: 1, default: 0, description: 泵流量 }
-      - { id: mode, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 控制模式 }
-      - { id: power_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 5], precision: 2, default: 0, description: 泵功率 }
-      - { id: energy_kwh, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 泵当日电量 }
-
-  demo_filter:
-    description: 滤池 FIL-101
-    default_script: plant_filter.lua
-    variables:
-      - { id: dp, type: f32, kind: measurement, access: R, owner: script, unit: kPa, range: [0, 120], precision: 1, default: 15, description: 过滤压差 }
-      - { id: flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 40], precision: 1, default: 40, description: 滤池出水 }
-      - { id: throughput_kl, type: f32, kind: measurement, access: R, owner: script, unit: kL, range: [0, 1000000], precision: 3, default: 0, description: 累积处理水量 }
-      - { id: backwash, type: u16, kind: control, access: RW, owner: client, range: [0, 1], precision: 0, default: 0, description: 反洗 }
-
-  demo_clear:
-    description: 清水池 TK-102
-    default_script: plant_clear.lua
-    variables:
-      - { id: level, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 1, default: 50, description: 清水池液位 }
-      - { id: chlorine, type: f32, kind: measurement, access: R, owner: script, unit: mg/L, range: [0, 5], precision: 2, default: 0.4, description: 余氯 }
-
-  demo_dose:
-    description: 加药泵 DOS-101
-    default_script: plant_dose.lua
-    variables:
+      # 原水池 TK-101
+      - { id: tank_level, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 1, default: 50, description: TK-101 原水池液位 }
+      - { id: tank_setpoint, type: f32, kind: setpoint, access: RW, owner: client, unit: "%", range: [0, 100], precision: 1, default: 50, description: TK-101 水位设定 }
+      # 进水泵 P-101
+      - { id: pump_run, type: u16, kind: control, access: RW, owner: client, script_writable: true, range: [0, 1], precision: 0, default: 0, description: P-101 泵运行（写值切手动，脚本回写实际状态） }
+      - { id: pump_flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 150], precision: 1, default: 0, description: P-101 泵流量 }
+      - { id: pump_mode, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: P-101 控制模式 }
+      - { id: pump_power_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 5], precision: 2, default: 0, description: P-101 泵功率 }
+      - { id: pump_energy_kwh, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: P-101 当日电量 }
+      # 滤池 FIL-101
+      - { id: filter_dp, type: f32, kind: measurement, access: R, owner: script, unit: kPa, range: [0, 120], precision: 1, default: 15, description: 过滤压差 }
+      - { id: filter_flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 40], precision: 1, default: 40, description: 滤池出水 }
+      - { id: filter_throughput_kl, type: f32, kind: measurement, access: R, owner: script, unit: kL, range: [0, 1000000], precision: 3, default: 0, description: 累积处理水量 }
+      - { id: filter_backwash, type: u16, kind: control, access: RW, owner: client, range: [0, 1], precision: 0, default: 0, description: 反洗命令 }
+      - { id: filter_backwashing, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 滤池实际反洗状态 }
+      # 清水池 TK-102
+      - { id: clear_level, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 1, default: 50, description: TK-102 清水池液位 }
+      - { id: clear_chlorine, type: f32, kind: measurement, access: R, owner: script, unit: mg/L, range: [0, 5], precision: 2, default: 0.4, description: 余氯 }
+      # 加药泵 DOS-101
       - { id: dose_speed, type: f32, kind: setpoint, access: RW, owner: client, unit: "%", range: [0, 100], precision: 0, default: 50, description: 加药速度 }
       - { id: dose_flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 1], precision: 2, default: 0.25, description: 加药流量 }
+      # 供水泵 P-102
+      - { id: supply_speed, type: f32, kind: setpoint, access: RW, owner: client, script_writable: true, unit: "%", range: [0, 100], precision: 0, default: 80, description: P-102 供水泵速度（写值切手动，脚本回写实际速度） }
+      - { id: supply_setpoint, type: f32, kind: setpoint, access: RW, owner: client, unit: bar, range: [0, 6], precision: 2, default: 3.5, description: P-102 压力设定 }
+      - { id: supply_mode, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: P-102 控制模式 }
+      - { id: supply_pressure, type: f32, kind: measurement, access: R, owner: script, unit: bar, range: [0, 6], precision: 2, default: 3.2, description: 供水压力 }
+      - { id: supply_flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 120], precision: 1, default: 32, description: 供水流量 }
+      - { id: supply_demand, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 100], precision: 1, default: 32, description: 管网需求 }
+      - { id: supply_power_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 10], precision: 2, default: 2.8, description: P-102 功率 }
+      - { id: supply_energy_kwh, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: P-102 当日电量 }
 
-  demo_supply:
-    description: 供水泵 P-102
-    default_script: plant_supply.lua
+  solar_pv:
+    description: 光伏光储因果模型（925 kWp + 61 kWh）
+    default_script: pv_model.lua
     variables:
-      - { id: speed, type: f32, kind: setpoint, access: RW, owner: client, script_writable: true, unit: "%", range: [0, 100], precision: 0, default: 80, description: 供水泵速度 }
-      - { id: setpoint, type: f32, kind: setpoint, access: RW, owner: client, unit: bar, range: [0, 6], precision: 2, default: 3.5, description: 压力设定 }
-      - { id: mode, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 控制模式 }
-      - { id: pressure, type: f32, kind: measurement, access: R, owner: script, unit: bar, range: [0, 6], precision: 2, default: 3.2, description: 供水压力 }
-      - { id: flow, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 120], precision: 1, default: 32, description: 供水流量 }
-      - { id: demand, type: f32, kind: measurement, access: R, owner: script, unit: LPM, range: [0, 100], precision: 1, default: 32, description: 管网需求 }
-      - { id: power_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 10], precision: 2, default: 2.8, description: 供水泵功率 }
-      - { id: energy_kwh, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 供水泵当日电量 }
+      # 气象 / 阵列
+      - { id: irradiance, type: f32, kind: measurement, access: R, owner: script, unit: W/m², range: [0, 1200], precision: 0, default: 0, description: 板面辐照度 }
+      - { id: ambient, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 60], precision: 1, default: 18, description: 环境温度 }
+      - { id: cell_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 100], precision: 1, default: 18, description: 组件温度 }
+      - { id: dc_total_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 1000], precision: 1, default: 0, description: 阵列直流总功率 }
+      # 逆变 / 汇流 / 并网
+      - { id: ac_total_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 1000], precision: 1, default: 0, description: 逆变器交流总功率 }
+      - { id: station_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 1000], precision: 1, default: 0, description: 站点交流功率（扣厂用电） }
+      - { id: pv_total_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 1000], precision: 1, default: 0, description: 站点功率（兼容别名） }
+      - { id: grid_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 1000], precision: 1, default: 0, description: 上网功率 }
+      - { id: grid_import_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 1000], precision: 1, default: 0, description: 购电功率 }
+      - { id: aux_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 20], precision: 1, default: 4, description: 厂用电 }
+      - { id: energy_today, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 8000], precision: 2, default: 0, description: 今日发电量 }
+      - { id: energy_export, type: f32, kind: measurement, access: R, owner: script, unit: MWh, range: [0, 500], precision: 2, default: 0, description: 今日上网电量 }
+      - { id: pr, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 1, default: 0, description: 日累计 PR }
+      - { id: grid_v, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 440], precision: 0, default: 400, description: 并网点电压 }
+      - { id: grid_hz, type: f32, kind: measurement, access: R, owner: script, unit: Hz, range: [45, 55], precision: 2, default: 50, description: 电网频率 }
+      # 8 台组串逆变器
+      - { id: inv1_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 115], precision: 1, default: 0, description: 1# 逆变器 AC 功率 }
+      - { id: inv1_dc_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 125], precision: 1, default: 0, description: 1# 逆变器 DC 功率 }
+      - { id: inv1_energy_today, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 1# 逆变器今日电量 }
+      - { id: inv1_vdc, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 900], precision: 0, default: 0, description: 1# 逆变器直流电压 }
+      - { id: inv1_idc, type: f32, kind: measurement, access: R, owner: script, unit: A, range: [0, 250], precision: 1, default: 0, description: 1# 逆变器直流电流 }
+      - { id: inv1_vac, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 440], precision: 0, default: 400, description: 1# 逆变器交流电压 }
+      - { id: inv1_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 100], precision: 1, default: 18, description: 1# 逆变器温度 }
+      - { id: inv1_load_status, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 1# 逆变器运行 }
+      - { id: inv1_fault, type: u16, kind: diagnostic, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 1# 逆变器故障 }
+      - { id: inv2_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 115], precision: 1, default: 0, description: 2# 逆变器 AC 功率 }
+      - { id: inv2_dc_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 125], precision: 1, default: 0, description: 2# 逆变器 DC 功率 }
+      - { id: inv2_energy_today, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 2# 逆变器今日电量 }
+      - { id: inv2_vdc, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 900], precision: 0, default: 0, description: 2# 逆变器直流电压 }
+      - { id: inv2_idc, type: f32, kind: measurement, access: R, owner: script, unit: A, range: [0, 250], precision: 1, default: 0, description: 2# 逆变器直流电流 }
+      - { id: inv2_vac, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 440], precision: 0, default: 400, description: 2# 逆变器交流电压 }
+      - { id: inv2_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 100], precision: 1, default: 18, description: 2# 逆变器温度 }
+      - { id: inv2_load_status, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 2# 逆变器运行 }
+      - { id: inv2_fault, type: u16, kind: diagnostic, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 2# 逆变器故障 }
+      - { id: inv3_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 115], precision: 1, default: 0, description: 3# 逆变器 AC 功率 }
+      - { id: inv3_dc_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 125], precision: 1, default: 0, description: 3# 逆变器 DC 功率 }
+      - { id: inv3_energy_today, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 3# 逆变器今日电量 }
+      - { id: inv3_vdc, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 900], precision: 0, default: 0, description: 3# 逆变器直流电压 }
+      - { id: inv3_idc, type: f32, kind: measurement, access: R, owner: script, unit: A, range: [0, 250], precision: 1, default: 0, description: 3# 逆变器直流电流 }
+      - { id: inv3_vac, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 440], precision: 0, default: 400, description: 3# 逆变器交流电压 }
+      - { id: inv3_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 100], precision: 1, default: 18, description: 3# 逆变器温度 }
+      - { id: inv3_load_status, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 3# 逆变器运行 }
+      - { id: inv3_fault, type: u16, kind: diagnostic, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 3# 逆变器故障 }
+      - { id: inv4_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 115], precision: 1, default: 0, description: 4# 逆变器 AC 功率 }
+      - { id: inv4_dc_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 125], precision: 1, default: 0, description: 4# 逆变器 DC 功率 }
+      - { id: inv4_energy_today, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 4# 逆变器今日电量 }
+      - { id: inv4_vdc, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 900], precision: 0, default: 0, description: 4# 逆变器直流电压 }
+      - { id: inv4_idc, type: f32, kind: measurement, access: R, owner: script, unit: A, range: [0, 250], precision: 1, default: 0, description: 4# 逆变器直流电流 }
+      - { id: inv4_vac, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 440], precision: 0, default: 400, description: 4# 逆变器交流电压 }
+      - { id: inv4_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 100], precision: 1, default: 18, description: 4# 逆变器温度 }
+      - { id: inv4_load_status, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 4# 逆变器运行 }
+      - { id: inv4_fault, type: u16, kind: diagnostic, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 4# 逆变器故障 }
+      - { id: inv5_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 115], precision: 1, default: 0, description: 5# 逆变器 AC 功率 }
+      - { id: inv5_dc_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 125], precision: 1, default: 0, description: 5# 逆变器 DC 功率 }
+      - { id: inv5_energy_today, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 5# 逆变器今日电量 }
+      - { id: inv5_vdc, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 900], precision: 0, default: 0, description: 5# 逆变器直流电压 }
+      - { id: inv5_idc, type: f32, kind: measurement, access: R, owner: script, unit: A, range: [0, 250], precision: 1, default: 0, description: 5# 逆变器直流电流 }
+      - { id: inv5_vac, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 440], precision: 0, default: 400, description: 5# 逆变器交流电压 }
+      - { id: inv5_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 100], precision: 1, default: 18, description: 5# 逆变器温度 }
+      - { id: inv5_load_status, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 5# 逆变器运行 }
+      - { id: inv5_fault, type: u16, kind: diagnostic, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 5# 逆变器故障 }
+      - { id: inv6_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 115], precision: 1, default: 0, description: 6# 逆变器 AC 功率 }
+      - { id: inv6_dc_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 125], precision: 1, default: 0, description: 6# 逆变器 DC 功率 }
+      - { id: inv6_energy_today, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 6# 逆变器今日电量 }
+      - { id: inv6_vdc, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 900], precision: 0, default: 0, description: 6# 逆变器直流电压 }
+      - { id: inv6_idc, type: f32, kind: measurement, access: R, owner: script, unit: A, range: [0, 250], precision: 1, default: 0, description: 6# 逆变器直流电流 }
+      - { id: inv6_vac, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 440], precision: 0, default: 400, description: 6# 逆变器交流电压 }
+      - { id: inv6_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 100], precision: 1, default: 18, description: 6# 逆变器温度 }
+      - { id: inv6_load_status, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 6# 逆变器运行 }
+      - { id: inv6_fault, type: u16, kind: diagnostic, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 6# 逆变器故障 }
+      - { id: inv7_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 115], precision: 1, default: 0, description: 7# 逆变器 AC 功率 }
+      - { id: inv7_dc_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 125], precision: 1, default: 0, description: 7# 逆变器 DC 功率 }
+      - { id: inv7_energy_today, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 7# 逆变器今日电量 }
+      - { id: inv7_vdc, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 900], precision: 0, default: 0, description: 7# 逆变器直流电压 }
+      - { id: inv7_idc, type: f32, kind: measurement, access: R, owner: script, unit: A, range: [0, 250], precision: 1, default: 0, description: 7# 逆变器直流电流 }
+      - { id: inv7_vac, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 440], precision: 0, default: 400, description: 7# 逆变器交流电压 }
+      - { id: inv7_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 100], precision: 1, default: 18, description: 7# 逆变器温度 }
+      - { id: inv7_load_status, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 7# 逆变器运行 }
+      - { id: inv7_fault, type: u16, kind: diagnostic, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 7# 逆变器故障 }
+      - { id: inv8_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 115], precision: 1, default: 0, description: 8# 逆变器 AC 功率 }
+      - { id: inv8_dc_kw, type: f32, kind: measurement, access: R, owner: script, unit: kW, range: [0, 125], precision: 1, default: 0, description: 8# 逆变器 DC 功率 }
+      - { id: inv8_energy_today, type: f32, kind: measurement, access: R, owner: script, unit: kWh, range: [0, 1000], precision: 2, default: 0, description: 8# 逆变器今日电量 }
+      - { id: inv8_vdc, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 900], precision: 0, default: 0, description: 8# 逆变器直流电压 }
+      - { id: inv8_idc, type: f32, kind: measurement, access: R, owner: script, unit: A, range: [0, 250], precision: 1, default: 0, description: 8# 逆变器直流电流 }
+      - { id: inv8_vac, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [0, 440], precision: 0, default: 400, description: 8# 逆变器交流电压 }
+      - { id: inv8_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 100], precision: 1, default: 18, description: 8# 逆变器温度 }
+      - { id: inv8_load_status, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 8# 逆变器运行 }
+      - { id: inv8_fault, type: u16, kind: diagnostic, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 8# 逆变器故障 }
+      # 储能直流侧
+      - { id: soc, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 2, default: 60, description: 储能 SOC }
+      - { id: battery_power_w, type: f32, kind: measurement, access: R, owner: script, unit: W, range: [-20000, 20000], precision: 0, default: 0, description: 电池功率（+充电/−放电） }
+      - { id: battery_v, type: f32, kind: measurement, access: R, owner: script, unit: V, range: [40, 60], precision: 2, default: 48, description: 电池电压 }
+      - { id: battery_i, type: f32, kind: measurement, access: R, owner: script, unit: A, range: [-300, 300], precision: 1, default: 0, description: 电池电流（+充电） }
+      - { id: bms_temp, type: f32, kind: measurement, access: R, owner: script, unit: °C, range: [-20, 80], precision: 1, default: 21, description: BMS 温度 }
+      - { id: soh, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 0, default: 98, description: 电池 SoH }
+      - { id: bat_state, type: u16, kind: status, access: R, owner: script, range: [0, 2], precision: 0, default: 0, description: 电池状态（0 空闲/1 充电/2 放电） }
+      # 储能交流侧（Quattro / VE.Bus）
+      - { id: out_p1, type: f32, kind: measurement, access: R, owner: script, unit: W, range: [0, 5000], precision: 0, default: 0, description: AC 输出 L1 }
+      - { id: out_p2, type: f32, kind: measurement, access: R, owner: script, unit: W, range: [0, 5000], precision: 0, default: 0, description: AC 输出 L2 }
+      - { id: out_p3, type: f32, kind: measurement, access: R, owner: script, unit: W, range: [0, 5000], precision: 0, default: 0, description: AC 输出 L3 }
+      - { id: vebus_state, type: u16, kind: status, access: R, owner: script, range: [0, 9], precision: 0, default: 5, description: VE.Bus 状态 }
+      - { id: active_in, type: u16, kind: status, access: R, owner: script, range: [0, 240], precision: 0, default: 0, description: 当前输入（0 市电/240 断开） }
+      - { id: ess_online, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 1, description: 储能系统在线 }
 
 devices:
-  - { id: plant_tank, type: demo_tank, description: TK-101 原水池 }
-  - { id: plant_pump, type: demo_pump, description: P-101 进水泵 }
-  - { id: plant_filter, type: demo_filter, description: FIL-101 滤池 }
-  - { id: plant_clear, type: demo_clear, description: TK-102 清水池 }
-  - { id: plant_dose, type: demo_dose, description: DOS-101 计量泵 }
-  - { id: plant_supply, type: demo_supply, description: P-102 供水泵 }
+  - { id: plant_demo, type: water_plant, description: 净水工艺因果模型（六台设备共用一份工艺状态） }
+  - { id: pv_model, type: solar_pv, description: 光伏光储因果模型（925 kWp + 61 kWh） }
