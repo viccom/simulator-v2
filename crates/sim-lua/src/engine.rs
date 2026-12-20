@@ -7,6 +7,18 @@ pub fn new_vm(cfg: &LuaCfg) -> mlua::Result<Lua> {
         StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::COROUTINE,
         LuaOptions::new().catch_rust_panics(true),
     )?;
+    reset_instruction_budget(&lua, cfg)?;
+    lua.set_memory_limit((cfg.mem_limit_mb as usize).saturating_mul(1024 * 1024))?;
+    Ok(lua)
+}
+
+/// Re-arms the instruction-count hook so `hook_instr_limit` is a per-callback
+/// budget rather than a VM-lifetime one.
+///
+/// `lua_sethook` resets the VM's instruction counter, so calling this right
+/// before each `on_init` / `on_tick` / `on_write` gives every callback the full
+/// limit. An infinite loop still trips the hook inside one callback.
+pub fn reset_instruction_budget(lua: &Lua, cfg: &LuaCfg) -> mlua::Result<()> {
     let limit = cfg.hook_instr_limit.min(u32::MAX as u64) as u32;
     lua.set_hook(
         HookTriggers::new().every_nth_instruction(limit.max(1)),
@@ -16,8 +28,7 @@ pub fn new_vm(cfg: &LuaCfg) -> mlua::Result<Lua> {
             )))
         },
     )?;
-    lua.set_memory_limit((cfg.mem_limit_mb as usize).saturating_mul(1024 * 1024))?;
-    Ok(lua)
+    Ok(())
 }
 
 #[cfg(test)]

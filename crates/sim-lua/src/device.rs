@@ -71,6 +71,7 @@ impl LuaDevice {
         if !self.manifest.on_init {
             return Ok(());
         }
+        engine::reset_instruction_budget(&self.lua, &self.cfg)?;
         let ctx_table = ctx::call_table(&self.lua, &self.ctx_api)?;
         let function: mlua::Function = self.lua.globals().get("on_init")?;
         function.call::<()>(ctx_table)?;
@@ -81,6 +82,7 @@ impl LuaDevice {
         if !self.manifest.on_tick {
             return Ok(());
         }
+        engine::reset_instruction_budget(&self.lua, &self.cfg)?;
         let ctx_table = ctx::call_table(&self.lua, &self.ctx_api)?;
         let function: mlua::Function = self.lua.globals().get("on_tick")?;
         function.call::<()>((ctx_table, dt))?;
@@ -91,6 +93,7 @@ impl LuaDevice {
         if !self.manifest.on_write {
             return Ok(true);
         }
+        engine::reset_instruction_budget(&self.lua, &self.cfg)?;
         self.data.borrow_mut().in_on_write = true;
         let result = (|| {
             let ctx_table = ctx::call_table(&self.lua, &self.ctx_api)?;

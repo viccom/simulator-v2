@@ -275,7 +275,7 @@ Lua 运行参数：顶层 `lua` 是默认值，`device.lua` 覆盖。
 | 字段 | 默认 | 说明 |
 |---|---:|---|
 | `mem_limit_mb` | 32 | 单设备 VM 内存上限 |
-| `hook_instr_limit` | 1000000 | 指令 hook 阈值，防死循环 |
+| `hook_instr_limit` | 1000000 | 单次 `on_init/on_tick/on_write` 的指令预算，防死循环（每次回调前重置计数） |
 | `callback_timeout_ms` | 1000 | 单次 `on_init/on_tick/on_write` 预算 |
 | `fail_threshold` | 3 | 连续回调失败达到该次数后进入 degraded |
 | `watch` | true | 是否监听脚本文件变化并热加载 |
@@ -722,9 +722,10 @@ D101 / D102 / D103 / D110 / D114 / D116；决策依据见 `decisions.md`。
 | Modbus 地址表构建 | 10 万点模型加载（`simulator check`） | **1.05–1.08 秒**（T8.6/D109 修复前 25K 点即 >900s） |
 | 管理面单点查询 | HTTP 读任意一点实时值 | **0.38 ms**（修复前 9.51 ms） |
 
-**已知配套约束**：`lua.hook_instr_limit` 默认 1,000,000（`crates/sim-core/src/config.rs:451`），
-不足以支撑「每设备 100 变量、每轮全写」的脚本——超限会让全部设备进入 failure 停摆。
-本轮压测显式设为 10,000,000；默认值如何定（是否按变量数自适应），随 `implementation-plan.md` **T8.4** 一并裁决。
+**已知配套约束**：`lua.hook_instr_limit` 默认 1,000,000（`crates/sim-core/src/config.rs:451`）。
+2026-12-20 起该 hook 在每次 `on_init`/`on_tick`/`on_write` 前重置，是**单次回调预算**；
+此前「默认值会让每设备 100 变量脚本每轮停摆」的结论基于 VM 级累计语义，已不适用。
+默认值是否按变量数自适应，仍可随 `implementation-plan.md` **T8.4** 评估。
 
 **未覆盖（诚实边界）**：① 九个从站面的 100K 量级已于 D115 落表（上表），但 EIP/DLMS/DLT645 的
 **批量读**上限（客户端库无此 API）、多客户端并发与除 S7 外的 10 分钟 RSS soak 仍未测；串口面
