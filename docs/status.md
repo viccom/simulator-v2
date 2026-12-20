@@ -345,6 +345,9 @@
 
 ### 2026-12-20 / demo-host + zip 演示包
 
+> 本节为首轮打包记录（6 个脚本 / 28 个 seed）；最终两幅画面与最新产物见下方
+> 「演示包收敛为两幅完整因果画面」。
+
 - 新增 `crates/demo-host`：独立 Rust 演示入口，静态服务 `web/hmi`、只读/内存 seed 资源
   （screens/scenes/symbols）、demo 登录，并把 `/api/rsiot/api/v1/{devices,devreg,rtdatas,command,alarms,events}`
   反向代理到 simulator 的 `/api/v1/hmi/*`；`/api/rsiot/api/v1/history/batch` 返回空结果。
@@ -357,6 +360,85 @@
   新增 `sim-core/tests/root_relative_plant.rs` 回归守卫。
 - 验证：`cargo test -p demo-host --all-targets` **4/4**；`root_relative_plant` **1/1**；
   `simulator check examples/plant-demo.yaml` `ok: types=6 devices=6`；`just gate` **EXIT=0**（workspace 含 demo-host 4 测试、sim-core 47+新增 root-relative 1 测试、全部协议测试）。
+
+### 2026-12-20 / 演示包收敛为两幅完整因果画面
+
+- **seed 只保留 `plant-demo` 与 `solar-pv`**（`scripts/export-hmi-seed.mjs` 用白名单裁剪；
+  hmi-studio-v2 自身的 mock 后端与其 e2e 不受影响）。
+- **新增完整光伏光储因果模型** `pv_model`（100 点位）+ `examples/scripts/pv_model.lua`：
+  昼夜钟形辐照 → 组件温度 −0.35%/°C 修正 → 8 台 115 kW 削顶逆变器 → 厂用电/储能充放
+  → 并网交换；含 SOC、电池电压/电流、VE.Bus 状态、今日电量与 PR。正午实测
+  1000 W/m²、AC 819.8 kW、SOC 60%、PR 88.3%。
+- **净水因果收进单设备 `plant_demo`**（24 点位）+ `examples/scripts/plant_demo.lua`：
+  原 `plant_tank/pump/filter/clear/dose/supply` 六设备绑定改为统一指向 `plant_demo.*`，
+  画面上的六个位号仍是 3D 孪生投影 id；按钮 `devid` 一并指向 `plant_demo`。
+  因果链与 `physics.ts` 同口径（PI+PWM 水位、滤池压差/反洗、余氯 CSTR、加药联锁、
+  供水 PI 恒压与干转保护）；需求曲线与光伏共用 `epoch_ms` 正午锚点，泵/供水日电量跨零点归零。
+- owner/access 矩阵不放宽：客户端写位 `pump_run/filter_backwash/supply_speed` 保持
+  `owner: client`/`RW`；`pump_run`、`supply_speed` 用 `script_writable: true` 回写实际泵位 /
+  实际速度，让 2D 按钮和 3D 孪生运行位共用同一字段；反洗实际状态由只读 `filter_backwashing` 输出。
+- 修复余氯假性归零：反洗期间滤池无水流只是**停止投加**，清水池余氯按停留时间继续衰减。
+- 修复供水手动/自动切换：`supply_speed` 写值与 `supply_setpoint` 写值立即更新内部状态，
+  `supply_mode` 与实际速度/压力按因果链响应。
+- 回归：`hmi_causal_demo` **7/7**（泵命令→流量/功率、自动设定值驱动 PI 回写泵位、反洗→出水/压差、
+  余氯不塌陷、供水速度/设定值切换模式、光伏正午出力与储能、全点位 Good）；`hmi-studio-v2`
+  单测 **1224 passed**（`plant-demo` 画面绑定与 mock 物理投影同步更新）；`e2e/sim` 定向 4/4
+  与排除已知超慢告警去抖用例后的 50/50 通过；演示包解压后 Chromium 实测通过（含 3D 孪生面板
+  命令回写）。
+
+### 2026-12-20 / demo-host 统一 Web 入口
+
+- `demo-host` 新增统一入口：`/` 双入口页（HMI / Simulator）、`/simulator/` 反代 simulator-v2
+  内嵌控制台、`/assets/*` 与 `/api/v1/*` 转发 simulator；`/api/v1/user/login|logout` 与
+  `/api/rsiot/api/v1/*` 仍由 demo-host 自己处理，避免被通配代理吞掉。
+- 演示 `examples/plant-demo.yaml` 启用 `rest.enable_web: true`；`run.sh`/`run.cmd` 与演示包 README
+  改为打开 `/` 双入口页。
+- 回归：`crates/demo-host/tests/console_proxy.rs` 2/2（真实 simulator REST + 真实 demo-host 二进制：
+  `/hmi/`、`/simulator/`、`/assets/app.js`、`/api/v1/model`、`/api/v1/config/plant`、SSE 首帧、
+  登录路由与 HMI adapter 不被遮蔽）；`demo-host --all-targets` 7/7；`just gate` **EXIT=0**。
+- 真实演示包烟测：解压 `simulator-demo.zip` 启动 `run.sh`，Chromium 打开 `/` 双入口、`/simulator/`
+  显示 `hmi-causal-demo` 并进入实时数据页、`/hmi/` 登录后 2 幅画面；页面零异常。
+
+### 2026-12-20 / 双向顶部导航 + 通用桌面薄客户端（D120 / D121）
+
+- 两套 Web 互为直达入口：`demo-host` 注入 `<meta name="simulator-console-url">`，
+  hmi-studio-v2 三个顶栏页读 meta 才渲染 `Simulator 控制台 ↗`（真实 rs-iot 部署无死链）；
+  simulator-v2 控制台只在 `/simulator` 路径下显示 `HMI 演示 ↗`（standalone 无死链）。
+- 新增 `apps/desktop-console/`：`core`（编排内核 + `consolectl`）与 `src-tauri`
+  （Tauri 2 薄壳，全 async command + `spawn_blocking` + `WebviewUrl::External`）。
+  根 workspace `exclude`，Tauri 依赖不进主锁文件。
+- 演示包：Windows 带根 `desktop-console.exe` + `console.toml` + `bin/consolectl.exe`；
+  Linux 带 `bin/consolectl` + `console.toml`（本机无 webkit2gtk，不出 GUI 壳）。
+- 验证：core 单测 8 + CLI 二进制级 4 + 演示配置 3 全绿；`just gate` **EXIT=0**；
+  hmi-studio-v2 typecheck 0 错误、`demo-links` 2 passed、`topnav-demo` e2e 2 passed；
+  真实演示包 Chromium 实测双向跳转通过、页面错误 0；`consolectl` 幂等启停与部分启停实测通过。
+- 产物：`simulator-demo.zip` 9.3 MB（`71053e3a…`）、`simulator-demo-windows.zip`
+  12 MB（`a554f811…`）。
+- **未覆盖**：Windows 真机 UIA 验收、`close_behavior=stop` 关窗路径、
+  第二个 WebviewWindow 的 10 次开/关 spike 均未在 Windows 上验证。
+
+### 2026-12-20 / 桌面薄客户端代码审查修复（D122）
+
+- 修 4 项 P0：`close_behavior=stop` 无窗口僵尸（改挂 `CloseRequested`）、并发 `start` 复制进程树（跨进程编排锁）、
+  spawn 后写 state 失败谎报 stopped（先探可写 + 先落 state 再回收，失败当场 kill）、`auto_open` 死配置（接进前端 + `ready` 提前解禁）。
+- 修 8 项 P1：`open_web_entry` 阻塞下沉 `spawn_blocking`、`try_begin` 单锁 check-and-set、`terminate` 校验死亡、
+  原子 state 写、service id 校验、`process_matches` 路径优先、CLI CWD 优先、`log_tail` UTF-8 边界。
+- 修 P2：定向进程刷新、HTTP 健康读完整状态行、死代码清理、capabilities 只留 `main`、CSP + 外置静态资源、
+  逐步计时、依赖精确 pin、打包脚本 `cargo metadata` + sha256 校验。
+- 验证：`just gate` **EXIT=0**（含新增 `desktop-console` 配方）；core 22 测试（8 单测 + 11 CLI + 3 配置）；
+  并发 5 轮每轮恒定 3 进程、0 残留；只读 state 无残留进程；中文日志 tail 可读；CWD 配置生效；
+  mock Tauri + CSP 下 `auto_open` 恰好触发 1 次、任务进行中入口已解禁、零页面错误；
+  真实演示包 Chromium 双向导航通过。
+- 产物：`simulator-demo.zip` 9.3 MB（`203fd27f…`）、`simulator-demo-windows.zip` 12 MB（`7f269cf3…`）。
+- **未覆盖**：Windows 真机 UIA 验收（关窗 stop、auto_open、第二个 WebviewWindow 10 次开关）。
+
+### 2026-12-20 / Web 入口共用单一窗口（D123）
+
+- `open_web_entry` 固定 label `web`：已存在则 `navigate` + `set_title` + 聚焦，不存在才新建；
+  删除按 `web-{id}` 派生 label 的逻辑；capabilities 改为 `["main", "web"]`；前端加「共用一个窗口」提示。
+- 验证：`cargo fmt --check`、`cargo xwin build --release` 通过；`just gate` **EXIT=0**。
+- 产物：`simulator-demo.zip` 9.3 MB（`0f0b9845…`）、`simulator-demo-windows.zip` 12 MB（`3ea83757…`）。
+- 未覆盖：Windows 真机连续点 3 个入口只出现 1 个窗口、URL/标题切换正确。
 
 ## 6. 已知未覆盖 / 下一步
 

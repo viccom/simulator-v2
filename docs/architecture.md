@@ -580,10 +580,31 @@ hmi-studio-v2 可用反向代理只把数据面前缀指向本仓（画面存储
 ```
 
 这是一条**数据面边界**，不是把 simulator-v2 伪装成 rs-iot：screens/scenes/symbols、历史
-和告警生命周期仍不属于本仓。`hmi-studio-v2` 的 `plant-demo`/`solar-pv` demo 是同一进程内
-跨设备 `PlantPhysics` 实例；本仓按 D2 每设备独立 Lua、禁止跨设备 get/set，因此不能把
-`physics.ts` 原样搬进 Lua。需要完整复刻那套跨设备 demo 时，应先立项“共享因果层”设计，
-不能通过适配器偷偷引入跨设备状态。
+和告警生命周期仍不属于本仓。演示画面收敛为两幅完整因果模型：`plant-demo` 由单个
+`plant_demo` 设备承载整条净水工艺链（24 点位），画面上的 `plant_tank` 等六个位号只保留作图元 /
+3D 孪生投影 id，全部绑定与命令指向 `plant_demo.*`；`solar-pv` 由单个 `pv_model` 设备承载
+（100 点位）。两台设备各自一份 Lua / VM / `ctx.state`，仍遵守 D2/D3，不引入跨设备 get/set。
+`pump_run`、`supply_speed` 保持 `owner: client` / `access: RW`，并用 `script_writable: true`
+让脚本回写实际状态，使 2D 按钮与 3D 孪生运行位共用同一字段；反洗实际状态仍由只读
+`filter_backwashing` 输出。演示 seed 白名单只导出 `plant-demo` 与 `solar-pv`（D118）。
+
+演示包的 `demo-host` 同时作为统一 Web host（D119）：`/` 提供 HMI / Simulator 双入口页，
+`/hmi/` 服务 HMI 静态页面，`/simulator/` 反向代理 simulator-v2 内嵌控制台；simulator 控制台
+使用的绝对路径 `/assets/*` 与 `/api/v1/*` 也在 `demo-host` 同源转发，而 `/api/v1/user/*`
+和 `/api/rsiot/api/v1/*` 仍由 `demo-host` 自己处理。演示配置因此启用 `rest.enable_web: true`；
+simulator 控制台的 CSP `default-src 'self'` 在 18080 同源下仍然成立，SSE 流经 `proxy::forward`
+保持流式响应。
+
+两套 Web 的顶部导航互为直达入口（D120）：`demo-host` 在 `/hmi/index.html` 注入
+`<meta name="simulator-console-url" content="/simulator/">`，hmi-studio-v2 三个顶栏页
+读到才渲染入口；simulator-v2 控制台只在 `/simulator` 路径下显示 `HMI 演示 ↗`。
+入口由宿主声明而不是硬编码，真实 rs-iot 部署与 standalone 控制台都不会出现死链。
+
+演示包另带一个**配置驱动的通用桌面薄客户端**（D121，`apps/desktop-console/`）：
+`core` 是编排内核（TOML 配置、依赖拓扑、健康检查、PID 归属、日志 tail），同时提供
+`consolectl` 二进制；`src-tauri` 只是壳，不含进程管理逻辑，每个按钮都调同一份内核。
+它通过 `WebviewUrl::External` 打开 `console.toml` 里声明的 Web 入口，因此同一个壳
+可以托管任意「后台服务 + 本地 Web 入口」组合，不绑定 simulator-v2。
 
 仍未实现（诚实边界，勿当成既有能力）：
 
