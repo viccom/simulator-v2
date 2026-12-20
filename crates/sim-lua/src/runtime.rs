@@ -30,7 +30,27 @@ pub struct LuaRuntime {
 
 impl LuaRuntime {
     pub fn new(model: std::sync::Arc<Model>) -> Result<Self> {
-        let core = Runtime::new(model.clone())?;
+        Self::build(model, None)
+    }
+
+    /// Build with an explicit local-day start instead of the machine clock.
+    /// Tests use this to pin 21:00 / 09:00 / midnight without depending on the
+    /// wall clock; `None` exercises the script's fallback path.
+    pub fn new_with_local_day_sec(
+        model: std::sync::Arc<Model>,
+        local_day_sec: Option<u32>,
+    ) -> Result<Self> {
+        Self::build(model, Some(local_day_sec))
+    }
+
+    fn build(
+        model: std::sync::Arc<Model>,
+        local_day_sec_override: Option<Option<u32>>,
+    ) -> Result<Self> {
+        let mut core = Runtime::new(model.clone())?;
+        if let Some(local_day_sec) = local_day_sec_override {
+            core.clock.local_day_sec_at_start = local_day_sec;
+        }
         let require_paths = require_paths(&model);
         let mut lua_devices = BTreeMap::new();
         let mut mtimes = BTreeMap::new();
@@ -355,6 +375,7 @@ impl LuaRuntime {
         let mut data = lua_device.data.borrow_mut();
         data.snapshot = snapshot;
         data.now_s = self.core.clock.now_s();
+        data.local_day_sec = self.core.clock.local_day_sec();
         for slot in &mut data.writes {
             *slot = None;
         }
@@ -391,6 +412,7 @@ fn new_ctx_data(core: &Runtime, device: &Device) -> Result<Rc<RefCell<CtxData>>>
         vars,
         params: device.cfg.params.clone(),
         now_s: core.clock.now_s(),
+        local_day_sec: core.clock.local_day_sec(),
         writes,
         in_on_write: false,
     })))

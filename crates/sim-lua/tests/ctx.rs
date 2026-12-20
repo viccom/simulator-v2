@@ -57,6 +57,7 @@ fn data() -> Rc<RefCell<CtxData>> {
         vars,
         params,
         now_s: 1.5,
+        local_day_sec: Some(9 * 3600),
         writes,
         in_on_write: false,
     }))
@@ -75,13 +76,14 @@ fn ctx_get_set_quality_param_and_time() {
     let lua = engine::new_vm(&cfg()).unwrap();
     let data = data();
     install(&lua, data.clone()).unwrap();
-    let (old_a, gain, quality, now): (f64, f64, String, f64) = lua
+    let (old_a, gain, quality, now, local_day_sec): (f64, f64, String, f64, u32) = lua
         .load(
             r#"
             ctx:set("a", 2.5)
             ctx:set_quality("a", "uncertain", "high")
             ctx:set("b", 3)
-            return ctx:get("a"), ctx:param("gain"), ctx:get_full("a").quality, ctx:now()
+            return ctx:get("a"), ctx:param("gain"), ctx:get_full("a").quality, ctx:now(),
+              ctx:local_day_sec()
             "#,
         )
         .eval()
@@ -90,6 +92,7 @@ fn ctx_get_set_quality_param_and_time() {
     assert_eq!(gain, 2.0);
     assert_eq!(quality, "good");
     assert_eq!(now, 1.5);
+    assert_eq!(local_day_sec, 9 * 3600);
     let writes = ctx::take_writes(&data);
     assert_eq!(writes.len(), 2);
     let a = writes.iter().find(|write| write.variable == "a").unwrap();

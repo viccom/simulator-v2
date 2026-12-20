@@ -53,7 +53,9 @@ local DEMAND_BASE = 32
 local DEMAND_SWING = 0.25
 local DEMAND_PEAK_SEC = 21600
 local DAY_SEC = 86400
-local EPOCH_LOCAL_SEC = 12 * 3600
+-- 与 pv_model 共用同一仿真时钟：起点取运行机器本地时间的当日秒数，
+-- 之后由仿真时钟推进；取不到时回退 12:00。
+local FALLBACK_LOCAL_SEC = 12 * 3600
 local SUPPLY_CAP = 100
 local SUPPLY_SPEED_MIN = 20
 local SUPPLY_SPEED_MAX = 100
@@ -66,8 +68,13 @@ local SUPPLY_DEFICIT_DROP = 0.012
 local SUPPLY_POWER_KW = 5.5
 local PUMP_POWER_KW = 2.2
 
+local function read_local_day_sec(ctx)
+  if type(ctx.local_day_sec) ~= "function" then return nil end
+  return ctx:local_day_sec()
+end
+
 function on_init(ctx)
-  ctx.state.day_sec = EPOCH_LOCAL_SEC
+  ctx.state.day_sec = read_local_day_sec(ctx) or FALLBACK_LOCAL_SEC
   ctx.state.tank_level = 50
   ctx.state.tank_setpoint = 50
   ctx.state.pump_on = false
@@ -108,7 +115,12 @@ function on_tick(ctx, dt)
   if dt <= 0 then return end
   local step = math.min(dt, 30)
   local previous_day_sec = ctx.state.day_sec
-  ctx.state.day_sec = (previous_day_sec + step) % DAY_SEC
+  local clock_day_sec = read_local_day_sec(ctx)
+  if clock_day_sec ~= nil then
+    ctx.state.day_sec = clock_day_sec
+  else
+    ctx.state.day_sec = (previous_day_sec + step) % DAY_SEC
+  end
   if ctx.state.day_sec < previous_day_sec then
     ctx.state.pump_energy = 0
     ctx.state.supply_energy = 0

@@ -257,6 +257,7 @@ DataValue {
 | `ctx.state` | 每设备独立状态表，跨 tick 保留 |
 | `ctx:param(name)` | 读设备 `params` |
 | `ctx:now()` | 仿真时间（秒） |
+| `ctx:local_day_sec()` | 本机本地时间当日秒数（0..86399，机器时区；起点取进程启动墙钟，随后由仿真时钟推进） |
 | `ctx:random()` | 每设备 seed 的随机数 |
 | `ctx:log(level, fmt, ...)` | 结构化日志，带设备/脚本字段 |
 | `ctx:emit(event, data)` | 设备事件（供 SSE/测试观察，不跨设备） |
@@ -330,6 +331,7 @@ end
   - `ctx:random()` 用设备 seed 的独立流，跨 tick 连续；热加载默认保留，进程重启重置。
 - `simulation.epoch_ms` 是仿真 0 点的 Unix epoch 毫秒；省略时 real 用启动墙钟，virtual 用 0。`source_ts` / `server_ts` = `epoch_ms + floor(sim_time * 1000)`。
 - `ctx:now()` 返回仿真开始以来的秒数（float），不是 epoch；epoch 换算用 `epoch_ms / 1000 + ctx:now()`。
+- `ctx:local_day_sec()` 返回 `(启动时本机本地当日秒 + ctx:now()) mod 86400`，时区由操作系统决定；它随仿真时钟（含 `time_scale`）推进，脚本不需要也不允许直接读 `os` 墙钟。
 - `time_scale` 只影响仿真时间推进，不改变协议端的 wall-clock 连接、重连和超时语义。
 
 ## 6. 协议驱动

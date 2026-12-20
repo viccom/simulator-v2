@@ -275,6 +275,11 @@ path = "tests/hmi_causal_demo.rs"
 required-features = ["rest", "lua"]
 
 [[test]]
+name = "demo_time_injection"
+path = "tests/demo_time_injection.rs"
+required-features = ["lua"]
+
+[[test]]
 name = "disabled_projection"
 path = "tests/disabled_projection.rs"
 # D93 is a cross-face rule: it needs a binding-driven face (modbus), a

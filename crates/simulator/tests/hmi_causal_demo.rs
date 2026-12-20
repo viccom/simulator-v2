@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sim_core::model::Model;
+use sim_core::value::Value as Scalar;
+use sim_lua::runtime::LuaRuntime;
 use simulator::manager::DriverManager;
 use simulator::rest::RestServer;
 
@@ -111,10 +113,6 @@ impl Harness {
             serde_json::from_str::<serde_json::Value>(&response).unwrap()["status"],
             "ok"
         );
-    }
-
-    fn pv(&self, tag: &str) -> serde_json::Value {
-        self.value("pv_model", tag)
     }
 }
 
@@ -277,37 +275,47 @@ async fn water_plant_supply_speed_and_setpoint_drive_mode() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn solar_pv_model_produces_noon_output_and_storage() {
-    let harness = Harness::new();
-    tokio::time::sleep(Duration::from_millis(900)).await;
+/// The wall-clock phase is injected at noon here so the assertion stays
+/// repeatable; the REST harness above would otherwise depend on when the test
+/// runs (see `demo_time_injection.rs` for the 21:00/09:00/midnight cases).
+#[test]
+fn solar_pv_model_produces_noon_output_and_storage() {
+    let model = Arc::new(Model::load(repo_root().join("examples/plant-demo.yaml")).unwrap());
+    let runtime = LuaRuntime::new_with_local_day_sec(model, Some(12 * 3600)).unwrap();
+    let snapshot = runtime.snapshot();
+    let pv = &snapshot.devices["pv_model"];
+    let number = |tag: &str| match &pv.get(tag).unwrap().value {
+        Scalar::Float(value) => *value,
+        Scalar::UInt(value) => *value as f64,
+        other => panic!("{tag} is not numeric: {other:?}"),
+    };
 
-    assert_eq!(number(harness.pv("irradiance")), 1000.0);
+    assert_eq!(number("irradiance"), 1000.0);
     assert!(
-        number(harness.pv("ac_total_kw")) > 800.0,
+        number("ac_total_kw") > 800.0,
         "eight inverters at noon should be near their AC ceiling"
     );
     assert!(
-        number(harness.pv("ac_total_kw")) <= 920.0,
+        number("ac_total_kw") <= 920.0,
         "inverter AC output is capped at 8 x 115 kW"
     );
-    assert_eq!(number(harness.pv("inv1_kw")), number(harness.pv("inv8_kw")));
-    assert_eq!(number(harness.pv("inv1_load_status")), 1.0);
-    assert_eq!(number(harness.pv("inv1_fault")), 0.0);
-    assert!(number(harness.pv("energy_today")) > 0.0);
-    assert!(number(harness.pv("pr")) > 0.0);
+    assert_eq!(number("inv1_kw"), number("inv8_kw"));
+    assert_eq!(number("inv1_load_status"), 1.0);
+    assert_eq!(number("inv1_fault"), 0.0);
+    assert!(number("energy_today") > 0.0);
+    assert!(number("pr") > 0.0);
 
-    let battery = number(harness.pv("battery_power_w"));
+    let battery = number("battery_power_w");
     assert!(battery > 0.0, "excess PV should charge the battery at noon");
-    assert_eq!(number(harness.pv("bat_state")), 1.0);
-    let soc = number(harness.pv("soc"));
+    assert_eq!(number("bat_state"), 1.0);
+    let soc = number("soc");
     assert!(
         (60.0..=95.0).contains(&soc),
         "charging at noon must keep SOC inside the 10-95% window: {soc}"
     );
-    assert_eq!(number(harness.pv("ess_online")), 1.0);
+    assert_eq!(number("ess_online"), 1.0);
     assert!(
-        number(harness.pv("grid_kw")) > 0.0,
+        number("grid_kw") > 0.0,
         "remaining PV after aux load and charging is exported"
     );
 }

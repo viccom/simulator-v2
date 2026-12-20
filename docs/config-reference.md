@@ -337,7 +337,8 @@ end
 function on_write(ctx, tag, value) return true end
 ```
 
-- 可用 `ctx:get/set/param/now/set_quality`；禁止 `io/os/debug/package`。
+- 可用 `ctx:get/set/param/now/local_day_sec/set_quality`；禁止 `io/os/debug/package`。
+- `ctx:local_day_sec()` 返回本机本地时间当日秒数（机器时区），起点取进程启动墙钟，随后随仿真时钟推进；取不到时返回 `nil`。
 - `on_write` 返回 `true` 接受；`false/nil` 拒绝。
 - 连续失败达到 `fail_threshold`：设备 degraded，保持最后值并置 Bad，写拒绝；
   reload/restart 恢复。

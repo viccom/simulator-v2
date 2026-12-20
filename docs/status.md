@@ -14,6 +14,14 @@
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | **D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
 
+### 2026-12-20 / 光伏与净水昼夜相位改取本机本地时间（done）
+
+- `ctx:local_day_sec()` 新增：起点 = 进程启动时的本机本地当日秒数（`chrono::Local`，机器时区），随后由仿真时钟按 `time_scale` 推进；脚本取不到时返回 `nil`，`pv_model`/`plant_demo` 回退 12:00。
+- `examples/plant-demo.yaml` 删除固定 `epoch_ms`（原 2026-12-19 04:00 UTC = 当地正午），时间戳随启动墙钟；两份 Lua 脚本共用同一时钟相位。
+- `pv_model` 跨零点检测改为按共享时钟回绕，`energy_today` 归零；06:00–18:00 日照窗口不变。
+- 验证：`demo_time_injection` **5/5**（21:00 辐照/出力 0、09:00 非 0、本地时间不可用回退 12:00、两脚本同相位、23:59→00:01 电量归零）；`just gate` **EXIT=0**；实机 21:39 启动 30 s 采样辐照/AC 均为 0（sim 30.2 s / 墙钟 30 s，约 1.007:1）。
+- 演示包：`demo-output/simulator-demo-windows-pvclock.zip`（新包，旧 zip 未改）。详见 `verification.md` 同日条目。
+
 ## 2. 里程碑
 
 | 里程碑 | 状态 | 备注 |

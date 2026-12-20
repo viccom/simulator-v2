@@ -77,13 +77,19 @@ local function seed_today(day_sec)
   return energy, export_mwh, poa
 end
 
--- 昼夜时钟：plant.yaml 把 simulation.epoch_ms 固定在一个已知的当地正午，
--- ctx:now() 从该锚点推进，脚本因此不需要 os.time()（Lua 沙箱禁用 os）。
--- 演示包用 2026-12-19 04:00:00 UTC = 当地 12:00，打开页面即为正午满发。
-local EPOCH_LOCAL_SEC = 12 * 3600
+-- 昼夜时钟：on_init 读取运行机器本地时间的当日秒数（ctx:local_day_sec()，
+-- 时区取机器时区），之后由仿真时钟按 time_scale 推进；沙箱禁用 os，所以
+-- 不直接读墙钟。取不到本地时间时回退 12:00，保证脚本仍能启动。
+-- plant.yaml 的 simulation.epoch_ms 只影响时间戳，不参与本脚本起点。
+local FALLBACK_LOCAL_SEC = 12 * 3600
+
+local function read_local_day_sec(ctx)
+  if type(ctx.local_day_sec) ~= "function" then return nil end
+  return ctx:local_day_sec()
+end
 
 function on_init(ctx)
-  ctx.state.day_sec = EPOCH_LOCAL_SEC
+  ctx.state.day_sec = read_local_day_sec(ctx) or FALLBACK_LOCAL_SEC
   ctx.state.soc = SOC_INIT
   local energy, export_mwh, poa = seed_today(ctx.state.day_sec)
   ctx.state.energy_kwh = energy
@@ -97,15 +103,18 @@ end
 function tick(ctx, dt)
   if dt < 0 then return end
   local step = math.min(dt, 30)
-  if step > 0 then
-    ctx.state.day_sec = ctx.state.day_sec + step
-    if ctx.state.day_sec >= DAY_SEC then
-      ctx.state.day_sec = ctx.state.day_sec - DAY_SEC
-      ctx.state.energy_kwh = 0
-      ctx.state.export_mwh = 0
-      ctx.state.poa_kwh_m2 = 0
-      for i = 1, INVERTERS do ctx.state.inv_energy[i] = 0 end
-    end
+  local previous_day_sec = ctx.state.day_sec
+  local clock_day_sec = read_local_day_sec(ctx)
+  if clock_day_sec ~= nil then
+    ctx.state.day_sec = clock_day_sec
+  elseif step > 0 then
+    ctx.state.day_sec = (ctx.state.day_sec + step) % DAY_SEC
+  end
+  if ctx.state.day_sec < previous_day_sec then
+    ctx.state.energy_kwh = 0
+    ctx.state.export_mwh = 0
+    ctx.state.poa_kwh_m2 = 0
+    for i = 1, INVERTERS do ctx.state.inv_energy[i] = 0 end
   end
 
   local day_sec = ctx.state.day_sec

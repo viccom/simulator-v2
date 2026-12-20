@@ -4033,3 +4033,47 @@ curl -N hmi/events（无超时）                 挂死；--max-time 2 正常�
 
 **产物**：`demo-output/simulator-demo.zip`（`636a3de0…`）、
 `demo-output/simulator-demo-windows.zip`（`772346da…`），包根 `AGENTS.md` 588 行。
+
+## 2026-12-20 PV / 净水昼夜相位取本机本地时间
+
+**实现**：`ClockState.local_day_sec_at_start` 在 `ClockState::from_config` 用
+`chrono::Local::now().time().num_seconds_from_midnight()` 写入（机器时区，不硬编码 +8）；
+`ctx:local_day_sec()` 返回 `(start + sim_time_s) mod 86400`，随仿真时钟（含 `time_scale`）推进。
+`LuaRuntime::new_with_local_day_sec` 为测试注入固定起点；`examples/plant-demo.yaml` 删除固定
+`epoch_ms`，两份脚本共用同一相位，跨零点 `energy_today` 归零。
+
+**注入测试**（可重复，不依赖真实墙钟）：
+
+```text
+$ cargo test -j 2 -p simulator --test demo_time_injection
+running 5 tests
+test pv_starts_dark_at_2100 ... ok
+test pv_starts_generating_at_0900 ... ok
+test pv_falls_back_to_noon_when_local_time_is_unavailable ... ok
+test both_demo_scripts_share_the_injected_clock_phase ... ok
+test energy_today_resets_when_the_shared_clock_crosses_midnight ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+```
+
+**配置检查**：
+
+```text
+$ cargo run -j 2 -p simulator --no-default-features --features "rest,lua" -- check examples/plant-demo.yaml
+ok: plant=hmi-causal-demo types=2 devices=2 drivers=0 modbus_points=0 iec104_points=0
+```
+
+**实机 30 s 采样**（本机 2026-12-20 21:39 CST，晚间；同一 debug 构建）：
+
+```text
+wall_start=2026-12-20 21:39:22 CST
+{"sim_time_s":0.0,"epoch_ms":1797773962786,"irradiance":0.0,"ac_total_kw":0.0,"energy_today":6425.52,"soc":60.0}
+wall_end=2026-12-20 21:39:52 CST
+{"sim_time_s":30.200103849000012,"epoch_ms":1797773962786,"irradiance":0.0,"ac_total_kw":0.0,"energy_today":6425.52,"soc":59.94}
+```
+
+结论：晚间启动不再正午满发；本段 sim 30.2 s / 墙钟 30 s = 1.007:1，与协调方 1:1 实测一致
+（未改速度）。`energy_today` 6425.52 kWh 是当日累计种子值，不是瞬时出力。
+
+**完整门禁**：`just gate` **EXIT=0**（workspace 全测试 + web-test 13 + schema-check +
+desktop-console 23）。**Windows 包**：`demo-output/simulator-demo-windows-pvclock.zip`，
+新包不覆盖旧 zip；sha256 见包旁 `.sha256` 与最终汇报。

@@ -10,3 +10,4 @@ serde.workspace = true
 serde_yaml.workspace = true
 thiserror.workspace = true
 evalexpr.workspace = true
+chrono.workspace = true

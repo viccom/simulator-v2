@@ -135,7 +135,7 @@ GUI 调用同一份 `apps/desktop-console/core`。
 演示包只保留两幅**完整因果模型**画面：净水工艺 `plant-demo`（单设备 `plant_demo`，
 24 点位）与光伏光储 `solar-pv`（单设备 `pv_model`，100 点位）。两套因果都由
 `examples/scripts/*.lua` 推进，命令经 `on_write` 进入因果链，例如启泵 → 流量爬坡 →
-水箱液位积分；反洗 → 滤池出水归零、压差回落；光伏正午 → 8 台逆变器削顶 → 余电充电。
+水箱液位积分；反洗 → 滤池出水归零、压差回落；光伏白天出力 → 8 台逆变器削顶 → 余电充电。
 净水画面上的六个位号只保留作图元/3D 投影 id，读值与命令统一绑定 `plant_demo`；`pump_run`
 和 `supply_speed` 保持 `owner: client` / `access: RW`，通过 `script_writable` 回写实际状态，
 让 2D 按钮与 3D 孪生运行位共用同一字段，不引入跨设备 Lua。

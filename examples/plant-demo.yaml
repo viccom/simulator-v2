@@ -9,8 +9,8 @@ simulation:
   tick_ms: 200
   clock: real
   seed: 7
-  # 2026-12-19 04:00:00 UTC = 当地 12:00：光伏与净水需求曲线由此锚定正午相位。
-  epoch_ms: 1797652800000
+  # 不设 epoch_ms：时间戳取启动墙钟，脚本昼夜相位由本机本地时间
+  # （ctx:local_day_sec()）起算，净水与光伏共用同一仿真时钟。
 
 scripts_root: scripts
 

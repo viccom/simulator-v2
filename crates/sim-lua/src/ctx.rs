@@ -25,6 +25,9 @@ pub struct CtxData {
     pub vars: BTreeMap<String, CtxVar>,
     pub params: BTreeMap<String, Scalar>,
     pub now_s: f64,
+    /// Local wall-clock seconds since midnight, already advanced by the
+    /// simulation clock. `None` when the host has no local-time capability.
+    pub local_day_sec: Option<u32>,
     /// One slot per device variable; `Some` means the script wrote it this
     /// callback. A vector keeps last-write-wins O(1) and avoids a string-keyed
     /// map on the hottest path.
@@ -32,7 +35,7 @@ pub struct CtxData {
     pub in_on_write: bool,
 }
 
-const CTX_API_KEYS: [&str; 9] = [
+const CTX_API_KEYS: [&str; 10] = [
     "state",
     "get",
     "get_full",
@@ -40,6 +43,7 @@ const CTX_API_KEYS: [&str; 9] = [
     "set_quality",
     "param",
     "now",
+    "local_day_sec",
     "random",
     "log",
 ];
@@ -194,6 +198,12 @@ pub fn install(
         lua.create_function(move |_, _self: Table| Ok(now_data.borrow().now_s))?,
     )?;
 
+    let local_data = data.clone();
+    ctx.set(
+        "local_day_sec",
+        lua.create_function(move |_, _self: Table| Ok(local_data.borrow().local_day_sec))?,
+    )?;
+
     let random_rng = rng;
     ctx.set(
         "random",
@@ -222,7 +232,7 @@ pub fn install(
 ///
 /// The Rust closures and `ctx.state` are installed once per Lua VM. The table
 /// itself is recreated each callback so `ctx.foo = ...` cannot leak into the
-/// next tick; copying nine slots is much cheaper than rebuilding eight
+/// next tick; copying ten slots is much cheaper than rebuilding ten
 /// `mlua::Function`s.
 pub fn call_table(lua: &Lua, api: &Table) -> mlua::Result<Table> {
     let ctx = lua.create_table_with_capacity(0, CTX_API_KEYS.len())?;

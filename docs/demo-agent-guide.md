@@ -181,7 +181,7 @@ simulation:
   tick_ms: 200          # 全局 tick（毫秒）
   clock: real           # real | virtual
   seed: 7               # 随机源根种子
-  epoch_ms: 1797652800000   # 仿真时间锚点（Unix 毫秒）；当前值 = 当地 12:00
+  # epoch_ms: 0               # 可选：仿真 0 点的 Unix 毫秒；省略时 real 用启动墙钟
   # time_scale: 1.0     # 可选：仿真时间倍率
 
 scripts_root: scripts   # Lua 脚本根目录（相对于本文件）
@@ -260,6 +260,7 @@ function on_stop(ctx) end          -- 可选：不能写模型
 | `ctx:set_quality(tag, "good"\|"uncertain"\|"bad", reason?)` | 设置质量位 |
 | `ctx:param(name)` | 读 `devices[].params[name]` |
 | `ctx:now()` | 仿真开始以来的秒数 |
+| `ctx:local_day_sec()` | 本机本地时间当日秒数（0..86399，机器时区；随仿真时钟推进） |
 | `ctx:random()` | `[0, 1)` 随机数（种子化） |
 | `ctx:log(level, ...)` | 写 stderr（`level` 如 `"info"`） |
 
