@@ -46,6 +46,8 @@ device_types:
       - { id: filter_throughput_kl, type: f32, kind: measurement, access: R, owner: script, unit: kL, range: [0, 1000000], precision: 3, default: 0, description: 累积处理水量 }
       - { id: filter_backwash, type: u16, kind: control, access: RW, owner: client, range: [0, 1], precision: 0, default: 0, description: 反洗命令 }
       - { id: filter_backwashing, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 0, description: 滤池实际反洗状态 }
+      - { id: filter_backwash_remaining, type: f32, kind: measurement, access: R, owner: script, unit: s, range: [0, 3600], precision: 1, default: 0, description: 本次反洗剩余时间 }
+      - { id: filter_backwash_last_duration, type: f32, kind: measurement, access: R, owner: script, unit: s, range: [0, 3600], precision: 1, default: 0, description: 上次反洗时长 }
       # 清水池 TK-102
       - { id: clear_level, type: f32, kind: measurement, access: R, owner: script, unit: "%", range: [0, 100], precision: 1, default: 50, description: TK-102 清水池液位 }
       - { id: clear_chlorine, type: f32, kind: measurement, access: R, owner: script, unit: mg/L, range: [0, 5], precision: 2, default: 0.4, description: 余氯 }
@@ -173,5 +175,5 @@ device_types:
       - { id: ess_online, type: u16, kind: status, access: R, owner: script, range: [0, 1], precision: 0, default: 1, description: 储能系统在线 }
 
 devices:
-  - { id: plant_demo, type: water_plant, description: 净水工艺因果模型（六台设备共用一份工艺状态） }
+  - { id: plant_demo, type: water_plant, params: { backwash_seconds: 20 }, description: 净水工艺因果模型（六台设备共用一份工艺状态） }
   - { id: pv_model, type: solar_pv, description: 光伏光储因果模型（925 kWp + 61 kWh） }

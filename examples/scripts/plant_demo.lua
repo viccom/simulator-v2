@@ -39,6 +39,7 @@ local DP_RATE_PER_LPM = 0.25 / (DRAIN * DEMO_TIME_SCALE)
 local DP_BACKWASH_RATE = 2.0
 local HEAD_LOSS_SPAN = 200
 local HEAD_LOSS_FLOOR = 0.6
+local DEFAULT_BACKWASH_SECONDS = 20
 
 local CLEAR_L_PER_PCT = 25
 local TAU_C = 30
@@ -81,6 +82,8 @@ function on_init(ctx)
   ctx.state.filter_flow = DRAIN
   ctx.state.filter_throughput = 0
   ctx.state.backwash = 0
+  ctx.state.backwash_remaining = 0
+  ctx.state.backwash_last_duration = 0
 
   ctx.state.clear_level = 50
   ctx.state.chlorine = 0.4
@@ -143,10 +146,32 @@ function on_tick(ctx, dt)
   ctx.state.pump_energy = ctx.state.pump_energy + (pump_on and PUMP_POWER_KW or 0) * step / 3600
 
   -- backwash is script-owned; on_write latches the operator command here.
+  -- The latch self-clears after `backwash_seconds` so a single write cannot
+  -- leave the filter stuck at zero flow forever.
+  ctx.state.backwash = ctx.state.backwash or 0
+  ctx.state.backwash_remaining = ctx.state.backwash_remaining or 0
+  ctx.state.backwash_last_duration = ctx.state.backwash_last_duration or 0
   if ctx.state.backwash == 1 then
-    ctx.state.filter_flow = 0
-    ctx.state.filter_dp = math.max(DP_CLEAN, ctx.state.filter_dp - DP_BACKWASH_RATE * step)
-  else
+    local duration = ctx:param("backwash_seconds")
+    if type(duration) ~= "number" or duration <= 0 then
+      duration = DEFAULT_BACKWASH_SECONDS
+    end
+    if ctx.state.backwash_remaining <= 0 then
+      ctx.state.backwash_remaining = duration
+    end
+    ctx.state.backwash_remaining = math.max(0, ctx.state.backwash_remaining - step)
+    if ctx.state.backwash_remaining <= 0 then
+      -- Timer expired: clear the latch and fall through to normal filtration
+      -- on this same tick so flow recovers immediately.
+      ctx.state.backwash = 0
+      ctx.state.backwash_last_duration = duration
+    else
+      ctx.state.filter_flow = 0
+      ctx.state.filter_dp = math.max(DP_CLEAN, ctx.state.filter_dp - DP_BACKWASH_RATE * step)
+    end
+  end
+  if ctx.state.backwash ~= 1 then
+    ctx.state.backwash_remaining = 0
     ctx.state.filter_dp = math.min(
       DP_MAX, ctx.state.filter_dp + DRAIN * DP_RATE_PER_LPM * step * DEMO_TIME_SCALE)
     local loss = clamp(1 - (ctx.state.filter_dp - DP_CLEAN) / HEAD_LOSS_SPAN, HEAD_LOSS_FLOOR, 1)
@@ -213,6 +238,8 @@ function publish(ctx)
   ctx:set("filter_flow", round(ctx.state.filter_flow, 1))
   ctx:set("filter_throughput_kl", round(ctx.state.filter_throughput, 3))
   ctx:set("filter_backwashing", ctx.state.backwash)
+  ctx:set("filter_backwash_remaining", round(ctx.state.backwash_remaining, 1))
+  ctx:set("filter_backwash_last_duration", round(ctx.state.backwash_last_duration, 1))
 
   ctx:set("clear_level", round(ctx.state.clear_level, 1))
   ctx:set("clear_chlorine", round(ctx.state.chlorine, 2))

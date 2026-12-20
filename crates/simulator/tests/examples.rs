@@ -189,3 +189,71 @@ fn new_device_copies_templates_and_allocates_unit_and_ca() {
     assert!(work.join("scripts/water_meter.lua").is_file());
     assert!(work.join("scripts/wm2.lua").is_file());
 }
+
+#[test]
+fn plant_demo_backwash_latch_self_stops() {
+    use std::sync::Arc;
+
+    use sim_core::value::Value as Scalar;
+    use sim_core::write::WriteSource;
+    use sim_lua::runtime::LuaRuntime;
+
+    let work = temp_dir("backwash");
+    fs::create_dir_all(work.join("scripts")).unwrap();
+    for script in ["plant_demo.lua", "pv_model.lua"] {
+        fs::copy(
+            root().join("examples/scripts").join(script),
+            work.join("scripts").join(script),
+        )
+        .unwrap();
+    }
+    let text = fs::read_to_string(root().join("examples/plant-demo.yaml")).unwrap();
+    fs::write(
+        work.join("plant.yaml"),
+        text.replace("clock: real", "clock: virtual"),
+    )
+    .unwrap();
+
+    let model = Arc::new(Model::load(work.join("plant.yaml")).unwrap());
+    let mut runtime = LuaRuntime::new(model).unwrap();
+    assert!(runtime
+        .write(
+            "plant_demo",
+            "filter_backwash",
+            Scalar::UInt(1),
+            WriteSource::Rest,
+        )
+        .unwrap());
+
+    // 50 ticks x 200 ms = 10 s: still backwashing, about half the budget left.
+    runtime.step_virtual_n(50).unwrap();
+    let snapshot = runtime.snapshot();
+    let device = &snapshot.devices["plant_demo"];
+    assert!(matches!(
+        device.get("filter_backwashing").unwrap().value,
+        Scalar::UInt(1)
+    ));
+    let remaining = match device.get("filter_backwash_remaining").unwrap().value {
+        Scalar::Float(value) => value,
+        ref other => panic!("unexpected remaining value: {other:?}"),
+    };
+    assert!((8.0..=12.0).contains(&remaining), "remaining={remaining}");
+
+    // 60 more ticks (22 s total): the 20 s timer has expired and flow recovered.
+    runtime.step_virtual_n(60).unwrap();
+    let snapshot = runtime.snapshot();
+    let device = &snapshot.devices["plant_demo"];
+    assert!(matches!(
+        device.get("filter_backwashing").unwrap().value,
+        Scalar::UInt(0)
+    ));
+    assert!(matches!(
+        device.get("filter_backwash_last_duration").unwrap().value,
+        Scalar::Float(value) if (value - 20.0).abs() < 1e-6
+    ));
+    assert!(matches!(
+        device.get("filter_flow").unwrap().value,
+        Scalar::Float(value) if value > 0.0
+    ));
+    let _ = fs::remove_dir_all(work);
+}
