@@ -552,6 +552,39 @@ bindings:
   标签取 `MatchedPath` 路由模板而非请求路径，未匹配路径合并成一个 `unmatched` 桶——
   否则任意设备名都会新造一条时间序列（由 `instances_api` 钉住）。
 
+**hmi-studio-v2 数据面适配（2026-12-19，可选）**
+
+`hmi-studio-v2` 的运行时数据桥需要 rs-iot 的设备目录、SSE 帧和命令信封；本仓提供独立前缀
+`/api/v1/hmi/*`，不改变上面 21 条运行期路由及 `/api/v1/config/*` 的契约：
+
+- `GET /api/v1/hmi/devices`、`GET /api/v1/hmi/devreg`：从当前模型生成 rs-iot 形状的
+  设备/变量目录；`disabled` 设备不出现，`owner_inst` 固定为 `simulator-v2`。
+- `GET /api/v1/hmi/rtdatas/subscribe?dev_id=a,b&interval=1000`：SSE 首帧 `snapshot`，
+  其后 `datachange` 只带 JSON 值发生变化的点；cell 为
+  `[unix_s, UTC_time, JSON_string]`，与 `hmi-studio-v2/src/lib/sse.ts` 的解析器一致。
+- `POST /api/v1/hmi/command/send`：接受 hmi 的
+  `{instance, devid, cmd:"write", data:"{\"tag\":\"setpoint\",\"value\":42}"}`，写仍走统一
+  owner/access 校验和仿真线程写队列。
+- `GET/DELETE /api/v1/hmi/alarms` 返回空快照/成功；`GET /api/v1/hmi/events` 只维持
+  SSE 连接。simulator 没有告警生命周期，不伪造 fire/clear 事件。
+
+hmi-studio-v2 可用反向代理只把数据面前缀指向本仓（画面存储仍由原后端负责），例如：
+
+```ts
+'/api/v1/rtdatas': { target: 'http://127.0.0.1:28080', rewrite: p => p.replace('/api/v1', '/api/v1/hmi') },
+'/api/v1/command': { target: 'http://127.0.0.1:28080', rewrite: p => p.replace('/api/v1', '/api/v1/hmi') },
+'/api/v1/devices': { target: 'http://127.0.0.1:28080', rewrite: p => p.replace('/api/v1', '/api/v1/hmi') },
+'/api/v1/devreg':  { target: 'http://127.0.0.1:28080', rewrite: p => p.replace('/api/v1', '/api/v1/hmi') },
+'/api/v1/alarms':  { target: 'http://127.0.0.1:28080', rewrite: p => p.replace('/api/v1', '/api/v1/hmi') },
+'/api/v1/events':  { target: 'http://127.0.0.1:28080', rewrite: p => p.replace('/api/v1', '/api/v1/hmi') },
+```
+
+这是一条**数据面边界**，不是把 simulator-v2 伪装成 rs-iot：screens/scenes/symbols、历史
+和告警生命周期仍不属于本仓。`hmi-studio-v2` 的 `plant-demo`/`solar-pv` demo 是同一进程内
+跨设备 `PlantPhysics` 实例；本仓按 D2 每设备独立 Lua、禁止跨设备 get/set，因此不能把
+`physics.ts` 原样搬进 Lua。需要完整复刻那套跨设备 demo 时，应先立项“共享因果层”设计，
+不能通过适配器偷偷引入跨设备状态。
+
 仍未实现（诚实边界，勿当成既有能力）：
 
 - USE 的**资源侧**指标（CPU / RSS / fd 数）：`/metrics` 目前只有 RED + 引擎自身计数。

@@ -331,6 +331,18 @@
   资源无外链、脚本置顶/warning、映射 `data-mapping-field`、`data-width` 与克隆入口存在。
 - 证据见 `docs/verification.md` 最后一条同名记录；本任务只改前端实现、内嵌资源测试与文档。
 
+### 2026-12-19 / hmi-studio-v2 数据面适配（D117）
+
+- 新增 `crates/simulator/src/hmi_adapter.rs`，在独立前缀 `/api/v1/hmi/*` 提供：
+  `devices`/`devreg` 目录、`rtdatas/subscribe` SSE（`snapshot` + 仅变化点的
+  `datachange`）、`command/send` 写信封、空告警快照与兼容事件流。
+- 不改 simulator-v2 原有 21 条运行期路由和 `/api/v1/config/*`；`rest` feature 关闭时适配器整体不编译。
+  hmi-studio-v2 的跨设备 demo（`plant-demo`/`solar-pv`）仍不能原样移入：本仓坚持每设备独立
+  Lua/VM、禁止跨设备读写（D2），完整复刻需要另立共享因果层设计。
+- 测试：`hmi_adapter_e2e` **3/3**（目录/disabled 设备、snapshot/datachange、命令写入后同一
+  truth 读回、错误实例/未知点拒绝）；`just gate` **EXIT=0**（默认 workspace，含 72 lib +
+  新增 3 例与既有协议面）。接入代理示例见 `architecture.md` §7.3。
+
 ## 6. 已知未覆盖 / 下一步
 
 ### 2026-12-16 审查结论（计划 vs 代码，逐条读断言核对）

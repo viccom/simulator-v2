@@ -160,6 +160,7 @@ impl IntoResponse for ApiError {
 fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .merge(crate::config_api::router())
+        .merge(crate::hmi_adapter::router())
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/api/v1/features", get(features))

@@ -103,6 +103,9 @@ examples-e2e:
 # M7 configuration API + embedded console. `config_crud_e2e` freezes the
 # REST contract, `web_e2e` freezes the embedded assets/CSP; the validation
 # tests cover C1/C2/C5/C6 and disabled projections.
+hmi-e2e:
+    cargo test -j 2 -p simulator --test hmi_adapter_e2e
+
 m7-e2e:
     cargo test -j 2 -p sim-core --test config_validation
     cargo test -j 2 -p sim-core --test driver_point_scope
@@ -131,4 +134,4 @@ dlt645-e2e:
     cargo test -j 2 -p simulator --features dlt645 --test dlt645_e2e
     cargo test -j 2 -p simulator --features full --lib dlt645
 
-gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e m7-e2e s7ppi-e2e dlt645-e2e examples-e2e feature-matrix
+gate-full: gate m3-e2e m4-e2e m5-e2e m6a-e2e m6b-e2e m7-e2e hmi-e2e s7ppi-e2e dlt645-e2e examples-e2e feature-matrix

@@ -3610,3 +3610,30 @@ IEC104 spontaneous: objects=7200000 frames=431292 in 15.0s = 479575 obj/s;
 - 未验证：`sampling_interval=0` 的 revised 值（机制为推断）；多客户端并发订阅；真实 OPC UA
   客户端栈（UaExpert 等）；上游 PR 合并/发版时间。
 - 不可达：无。
+
+
+## 2026-12-19 hmi-studio-v2 数据面适配（D117）
+
+**改动**：`crates/simulator/src/hmi_adapter.rs`、`hmi_adapter_e2e.rs`；`rest.rs` 合并
+`/api/v1/hmi/*` 路由；`architecture.md` §7.3 与 `decisions.md` D117 记录接入代理示例与边界。
+
+**验证**：
+
+```text
+cargo test -j 2 -p simulator --test hmi_adapter_e2e --no-default-features --features rest
+running 3 tests
+... ok
+test result: ok. 3 passed; 0 failed; 0 ignored
+
+just gate
+cargo fmt --all -- --check
+cargo clippy -j 2 --workspace --all-targets -- -D warnings
+cargo test -j 2 --workspace
+node --test crates/simulator/web/test/generation.test.mjs
+python3 tools/check_schema.py
+schema-check: ok (1 example(s), 10 face example(s), 8 type template(s))
+```
+
+结论：适配器 3/3 通过；`just gate` **EXIT=0**。未运行 `gate-full`（本改动不触碰协议驱动；
+`gate-full` 已把 `hmi-e2e` 纳入，留待全量里程碑验收）。适配器只做数据面投影，不实现
+screens/scenes/symbols、历史或告警生命周期；跨设备因果 demo 仍需另立项。

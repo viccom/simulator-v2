@@ -32,6 +32,8 @@ pub(crate) mod driver_shutdown;
 pub mod eip;
 #[cfg(feature = "fins")]
 pub mod fins;
+#[cfg(feature = "rest")]
+pub(crate) mod hmi_adapter;
 #[cfg(feature = "iec101")]
 pub mod iec101;
 #[cfg(feature = "iec104")]
