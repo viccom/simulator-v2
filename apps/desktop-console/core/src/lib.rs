@@ -131,6 +131,10 @@ pub struct ServiceStatus {
     pub health: Option<String>,
     pub alive: bool,
     pub healthy: bool,
+    /// True when this console owns the process (a live PID recorded in
+    /// `state.json`). False means it was started outside this console, e.g. by
+    /// `run.sh`/`run.cmd`, and was detected through its health endpoint.
+    pub managed: bool,
     pub pid: Option<u32>,
     pub log: String,
     pub log_tail: Vec<String>,
@@ -427,6 +431,28 @@ fn load_state(path: &Path) -> StateFile {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+/// Drops entries whose recorded PID no longer belongs to the configured
+/// program. Returns true when anything was removed.
+fn prune_dead_services(state: &mut StateFile) -> bool {
+    let before = state.services.len();
+    state.services.retain(|_, entry| process_alive(entry));
+    state.services.len() != before
+}
+
+/// True while another operation owns the orchestration lock (or this process
+/// does). `system_status` is read-only apart from pruning dead entries, and it
+/// must not rewrite `state.json` while a start/stop is updating it.
+fn orchestration_in_progress(config_path: &Path, config: &LauncherConfig) -> bool {
+    let path = state_dir(config_path, config).join("orchestrator.lock");
+    let Some(owner) = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+    else {
+        return false;
+    };
+    owner == std::process::id() || pid_alive(owner)
 }
 
 fn save_state(path: &Path, state: &StateFile) -> Result<(), String> {
@@ -976,6 +1002,11 @@ pub fn start_services(
     let order = topo_order(&config)?;
     let state_path = state_path(config_path, &config);
     let mut state = load_state(&state_path);
+    // A crashed service leaves its PID in state.json; clear those before
+    // deciding whether anything needs to be started.
+    if prune_dead_services(&mut state) {
+        save_state(&state_path, &state)?;
+    }
     for service in order {
         if !selected.contains(&service.id) {
             continue;
@@ -1098,6 +1129,9 @@ pub fn stop_services(
     order.reverse();
     let state_path = state_path(config_path, &config);
     let mut state = load_state(&state_path);
+    if prune_dead_services(&mut state) {
+        save_state(&state_path, &state)?;
+    }
     for service in order {
         if !selected.contains(&service.id) {
             continue;
@@ -1184,12 +1218,36 @@ pub fn ui_snapshot(config_path: &Path) -> Result<UiSnapshot, String> {
 
 pub fn system_status(config_path: &Path) -> Result<Vec<ServiceStatus>, String> {
     let config = load_config(config_path)?;
-    let state = load_state(&state_path(config_path, &config));
+    let state_path = state_path(config_path, &config);
+    let mut state = load_state(&state_path);
+    // `status` is the natural place for an operator to notice a crash. Remove
+    // dead records so the file stops claiming a process that is gone, but do
+    // not write while a start/stop owns the lock.
+    if prune_dead_services(&mut state) && !orchestration_in_progress(config_path, &config) {
+        let _ = save_state(&state_path, &state);
+    }
     let mut out = Vec::with_capacity(config.services.len());
     for service in &config.services {
         let entry = state.services.get(&service.id);
-        let alive = entry.is_some_and(process_alive);
-        let healthy = alive && service.health.as_deref().map(check_health).unwrap_or(true);
+        let managed = entry.is_some_and(process_alive);
+        let health = service
+            .health
+            .as_deref()
+            .filter(|spec| !spec.trim().is_empty());
+        let (alive, healthy, pid) = if managed {
+            (
+                true,
+                health.map(check_health).unwrap_or(true),
+                entry.map(|existing| existing.pid),
+            )
+        } else {
+            // The PID may be missing because the service was started outside
+            // this console (run.sh/run.cmd). A reachable health endpoint is
+            // then the only evidence that it is up; report it as alive but
+            // unmanaged rather than claiming the service is stopped.
+            let reachable = health.is_some_and(check_health);
+            (reachable, reachable, None)
+        };
         let log = service_log_path(config_path, &config, service);
         out.push(ServiceStatus {
             id: service.id.clone(),
@@ -1200,7 +1258,8 @@ pub fn system_status(config_path: &Path) -> Result<Vec<ServiceStatus>, String> {
             health: service.health.clone(),
             alive,
             healthy,
-            pid: alive.then(|| entry.unwrap().pid),
+            managed,
+            pid,
             log: log.display().to_string(),
             log_tail: log_tail(&log, 12),
         });
@@ -1410,6 +1469,81 @@ service = "a"
         assert!(check_health(&format!("http://{addr}/ready")));
         assert!(!check_health("http://127.0.0.1:1/ready"));
         assert!(!check_health("tcp://127.0.0.1:1"));
+    }
+
+    #[test]
+    fn health_probe_reports_an_unmanaged_service_as_alive() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+
+        // A PID that cannot exist, as if the service had been started by
+        // run.sh/run.cmd and never recorded (or has since been reaped).
+        let dead_pid = u32::MAX;
+
+        let dir = temp_dir("unmanaged");
+        let config_path = dir.join("console.toml");
+        fs::write(
+            &config_path,
+            format!(
+                r#"
+[app]
+title = "Unmanaged"
+state_dir = ".state"
+log_dir = "logs"
+
+[[services]]
+id = "external"
+program = "bin/external"
+health = "http://{addr}/ready"
+
+[[services]]
+id = "down"
+program = "bin/down"
+health = "tcp://127.0.0.1:1"
+"#
+            ),
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join(".state")).unwrap();
+        fs::write(
+            dir.join(".state").join("state.json"),
+            format!(
+                r#"{{"services":{{"external":{{"pid":{dead_pid},"program":"bin/external","started_at":0}},"down":{{"pid":{dead_pid},"program":"bin/down","started_at":0}}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let status = system_status(&config_path).unwrap();
+        let external = status.iter().find(|item| item.id == "external").unwrap();
+        assert!(external.alive, "a reachable health endpoint means alive");
+        assert!(external.healthy);
+        assert!(external.pid.is_none(), "there is no live PID to report");
+        assert!(!external.managed, "run.sh-started services are unmanaged");
+
+        let down = status.iter().find(|item| item.id == "down").unwrap();
+        assert!(!down.alive, "an unreachable health endpoint is not alive");
+        assert!(!down.healthy);
+        assert!(down.pid.is_none());
+        assert!(!down.managed);
+
+        let saved = fs::read_to_string(dir.join(".state").join("state.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            saved["services"].as_object().unwrap().len(),
+            0,
+            "status must prune dead PID records: {saved}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
