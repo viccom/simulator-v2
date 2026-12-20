@@ -85,7 +85,10 @@ impl Model {
     pub fn from_file(file: PlantFile, path: &Path) -> Result<Self> {
         validate::validate_plant_file(&file)?;
         let raw_file = file.clone();
-        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let base_dir = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         let scripts_root = validate::resolve_root(base_dir, &file.scripts_root, "/scripts_root")?;
         let types_root = validate::resolve_root(base_dir, &file.types_root, "/types_root")?;
 
@@ -395,4 +398,23 @@ fn apply_override(
         variable.description = Some(description.clone());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_plant_filename_uses_current_directory_as_base() {
+        let path = Path::new("plant.yaml");
+        let base = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        assert_eq!(base, Path::new("."));
+        assert_eq!(
+            Path::new("examples/plant.yaml").parent(),
+            Some(Path::new("examples"))
+        );
+    }
 }

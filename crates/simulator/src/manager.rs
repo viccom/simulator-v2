@@ -362,7 +362,10 @@ impl DriverManager {
             return Err(self.reject(None, ExternalChange.into()));
         }
         let path = self.model.source_path.clone();
-        let base = path.parent().unwrap_or_else(|| Path::new("."));
+        let base = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         let scripts_root = match sim_core::validate::resolve_root(
             base,
             &candidate_file.scripts_root,

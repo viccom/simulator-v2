@@ -823,7 +823,10 @@ fn map_validation(error: sim_core::error::Error) -> ConfigError {
 pub fn scripts(manager: &DriverManager) -> Result<Vec<Value>, ConfigError> {
     let plant = manager.persisted_plant();
     let source_path = manager.model().source_path.clone();
-    let base = source_path.parent().unwrap_or_else(|| Path::new("."));
+    let base = source_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let root = sim_core::validate::resolve_root(base, &plant.scripts_root, "/scripts_root")
         .map_err(|error| ConfigError::from_anyhow(error.into(), manager))?;
     let entries = match std::fs::read_dir(&root) {
@@ -885,7 +888,10 @@ pub fn script_transaction(
         .get(type_id)
         .ok_or_else(|| ConfigError::not_found(format!("unknown device type {type_id:?}")))?;
     let source_path = manager.model().source_path.clone();
-    let base = source_path.parent().unwrap_or_else(|| Path::new("."));
+    let base = source_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let scripts_root = sim_core::validate::resolve_root(base, &plant.scripts_root, "/scripts_root")
         .map_err(|error| ConfigError::from_anyhow(error.into(), manager))?;
     let types_root = sim_core::validate::resolve_root(base, &plant.types_root, "/types_root")
