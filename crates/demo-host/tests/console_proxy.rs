@@ -252,6 +252,13 @@ async fn demo_login_and_hmi_adapter_are_not_shadowed_by_simulator_proxy() {
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("demo-token"), "{body}");
 
+    let (status, body) = http(&harness.addr, "POST", "/api/v1/user/login", Some(r#"{}"#));
+    assert_eq!(status, 401, "{body}");
+    assert!(body.contains("invalid user or password"), "{body}");
+
+    let (status, body) = http(&harness.addr, "POST", "/api/v1/user/login", Some(""));
+    assert_eq!(status, 400, "{body}");
+
     let (status, body) = http(&harness.addr, "POST", "/api/v1/user/logout", None);
     assert_eq!(status, 200, "{body}");
 

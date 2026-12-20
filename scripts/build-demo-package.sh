@@ -169,7 +169,11 @@ simulator-v2 + hmi-studio-v2 演示包
   浏览器打开:  http://127.0.0.1:18080/
   HMI 演示:    http://127.0.0.1:18080/hmi/
   Simulator:   http://127.0.0.1:18080/simulator/
-  演示登录:    用户名 admin，密码任意非空
+  演示登录:    POST /api/v1/user/login（等价 /api/gw/login），必须带 JSON body:
+               curl -X POST http://127.0.0.1:18080/api/v1/user/login \
+                 -H 'content-type: application/json' \
+                 -d '{"user_id":"admin","pass":"任意非空"}'
+               缺 user_id 或 pass（如 {}）返回 401 invalid user or password；空 body 返回 400
 
 说明：
   - plant.yaml 和 scripts/*.lua 是因果模型；修改 Lua 后重启 simulator 即可，

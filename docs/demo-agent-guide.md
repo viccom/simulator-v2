@@ -39,7 +39,16 @@
 - Linux：`./bin/consolectl start | stop | status | snapshot`（`./run.sh` 是旧版兜底脚本）
 - Windows：双击 `desktop-console.exe`（`run.cmd` 是旧版兜底脚本）
 - **同一时刻只用一种方式**，否则端口冲突。
-- HMI 登录：用户名 `admin`、密码任意非空；`POST /api/v1/user/login` 固定返回 `token: demo-token`。
+- HMI 登录：`POST /api/gw/login`（HMI 实际使用）与 `POST /api/v1/user/login` 等价，**必须带非空 JSON body**：
+
+  ```bash
+  curl -X POST http://127.0.0.1:18080/api/v1/user/login \
+    -H 'content-type: application/json' \
+    -d '{"user_id":"admin","pass":"任意非空"}'
+  ```
+
+  成功返回 `{"status":"ok","token":"demo-token","user":{...}}`；缺 `user_id` 或 `pass`（如 `{}`）返回
+  **401** `invalid user or password`；完全空的 body 因 JSON 解析失败返回 **400**（必须带 JSON body）。
 
 **改完怎么生效**
 
@@ -253,7 +262,8 @@ function on_stop(ctx) end          -- 可选：不能写模型
 
 **沙箱与限制**：只开放 Lua 标准库 `table / string / math / coroutine`；没有 `io` / `os` / `package` / `debug`。
 `require("name")` 只允许加载 `scripts/lib/<name>.lua`（`.` 转 `/`，禁止 `..` 与绝对路径）。
-默认：内存 32 MB、每回调 1,000,000 条指令、回调超时 1000 ms、连续失败 3 次 → 设备降级。
+默认：内存 32 MB、每回调 1,000,000 条指令（每次 `on_init`/`on_tick`/`on_write` 前重置计数）、
+回调超时 1000 ms、连续失败 3 次 → 设备降级。
 
 **最小脚本骨架**
 
@@ -580,7 +590,7 @@ default = true
 | `POST /api/rsiot/api/v1/screens/<id>/rollback` | `{"to_version":N}` 回滚（内存态） |
 | `GET/PUT/DELETE /api/rsiot/api/v1/scenes[/<id>]` | 3D 场景族（同上） |
 | `GET/PUT/DELETE /api/rsiot/api/v1/symbols[/<id>]` | 「我的符号」族（同上） |
-| `POST /api/v1/user/login` | 演示登录 → `demo-token` |
+| `POST /api/gw/login` / `POST /api/v1/user/login` | 演示登录（JSON body `{"user_id","pass"}`，见 §0）→ `demo-token`；缺失/空字段 401 `invalid user or password` |
 | `GET /api/agent/*` | 固定 503（演示包关闭 AI 助手） |
 
 **注意**：`/api/rsiot/api/v1/screens|scenes|symbols` 的写操作只改**内存**；重启 demo-host 会把内存恢复成 `seed/` 内容。
