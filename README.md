@@ -108,7 +108,7 @@ end
 - IO 失败返回 `nil, err`，不抛 Lua 错误；`request`/`send` 失败即丢弃该连接（重连 = 再次同名构造）。
 - `allow` 非空时只放行匹配条目：含 `/` 的条目匹配串口路径（`/dev/ttyUSB*`），其余匹配 `host:port`（`127.0.0.1:502`、`192.168.1.*:502`、`*:502`），支持 `*`/`?`。
 - 串口面需要 `lua-io-serial` feature（只在 `full`，不进 `default`）；未编入时 `ctx.io.serial` 返回明确错误。
-- 完整语义见 `docs/architecture.md` §5.5 与 `docs/config-reference.md` §4.1；决策见 D124/D125。
+- 完整指南（API、时序、TCP/UDP/串口示例、排错）：[docs/lua-io.md](docs/lua-io.md)；参数见 `docs/config-reference.md` §4.1；决策见 D124/D125。
 
 ## 从 v1 迁移
 

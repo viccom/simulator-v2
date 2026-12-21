@@ -106,6 +106,7 @@ M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 �
 - 协议 e2e 使用动态端口：`127.0.0.1:0` 绑定后读实际端口；不引入新的全局固定端口表。
 - 串口测试用 `socat` pty 对（T5.8 已验证：`pty,raw,echo=0,link=...` 两端 + 裸 `File` I/O 收发帧，测试端不需要串口 crate）；只有 pty 创建失败才 SKIP 并在 `docs/verification.md` 记录原因，不得记成 pass。
 - `ctx.io`：TCP/UDP 用例（`io_tcp`/`io_udp`）跑在默认测试里；串口用 `just lua-io-e2e`（socat pty + `io-serial` feature）；`cli_check` 断言 `simulator check` 不执行 `on_init`（永不开 socket）。
+- `ctx.io` 使用指南：`docs/lua-io.md`（API、时序、TCP/UDP/串口示例、排错）。
 - 第三方客户端沿用 v1 dev-deps：`tokio-modbus`、`async-opcua-client`、`snap7-client`、`plc-comm-slmp`、`omron-fins`、`dlms-cosem-kit`、`iec104sim-core`；`PmuSim` 用 `SIM_PMUSIM_DIR`，缺失则 SKIP。
 python-snap7 的 PPI 互通走 `SIM_PYTHON_SNAP7_DIR`（同上 SKIP 约定，D87）：它是外部
 Python 客户端而非 Rust dev-dep，因为 python-snap7 需要 rustc ≥ 1.95 / edition 2024，

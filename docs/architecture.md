@@ -294,6 +294,8 @@ Lua 运行参数：顶层 `lua` 是默认值，`device.lua` 覆盖。
 
 `lua.io.enable: true` 后，脚本可在 `on_init`/`on_tick` 中打开命名的 TCP/UDP/串口客户端连接：
 
+完整 API、时序模型、TCP/UDP/串口示例与故障排查见 [docs/lua-io.md](lua-io.md)。
+
 ```lua
 ctx.io.tcp("plc", { host = "127.0.0.1", port = 502 })
 local resp, err = ctx.io.request("plc", frame, 100)

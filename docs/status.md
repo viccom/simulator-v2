@@ -47,6 +47,13 @@
 - `cargo clean -p sim-core -p sim-lua -p simulator -p demo-host`（先 `-n` 预览 94.5 GiB，实际回收 52.7 GiB）；第三方 build 目录保留（272 个），工作区重编约 50 s（`async-opcua` 因 fingerprint 重编一次）。
 - 清理后 `just gate` **EXIT=0 / 392 passed**；target **62 GB → 15 GB**，磁盘可用 **125 GB → 172 GB**。
 
+### 2026-12-21 / examples/modbus-lua-io 三链路实测 + ctx.io 指南（done）
+
+- 新增 `examples/modbus-lua-io/`：Modbus TCP / UDP / RTU-over-TCP 三种成帧共用一套 Lua 脚本，`retry.lua`、`crc16.lua` 复制自 rs-iot `stdlib_seed`；`tools/check_schema.py` 增加 `examples/*/plant.yaml` 子示例校验。
+- 实测从站 `192.168.123.2:2002`：TCP/UDP/RTU 读取正常；unit2 addr 0/1 写入并保留（TCP `0x3333/0x4444`、UDP `0x5555/0x6666`、RTU `0x7777/0x8888`）；unit1 FC04 只读，FC06/FC16 被 `illegal function (0x01)` 拒绝。
+- 新增 `docs/lua-io.md`（API、时序、示例、排错），README/config-reference/architecture/demo-agent-guide 已链接。
+- 验证：`just gate` **EXIT=0 / 392 passed**；`just schema-check` 通过（含 1 sub-example）。
+
 ## 2. 里程碑
 
 | 里程碑 | 状态 | 备注 |

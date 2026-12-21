@@ -4278,3 +4278,48 @@ passed=392 failed=0
 
 结论：只清工作区包，第三方依赖保留；`async-opcua` 因 fingerprint 重编一次，其余复用。
 清理后 target 62 GB → 15 GB（gate 重编测试二进制后），磁盘可用 125 GB → 172 GB。
+
+## 2026-12-21 examples/modbus-lua-io 实测（TCP / UDP / RTU over TCP）
+
+参考从站 `192.168.123.2:2002`（mbslave.exe），同一套 Lua 脚本通过 `framing`/`transport`
+参数切换三种链路。`examples/modbus-lua-io/` 含 `modbus.lua`（MBAP + RTU 成帧）、
+`crc16.lua` 与 `retry.lua`（复制自 rs-iot `stdlib_seed`）。
+
+**TCP**（`framing: tcp`）：
+
+```text
+u1 FC04 0..5: (0, 0, 24905, 0, 0, 11617)
+u2 FC03 0..3: (13107, 17476, 24901, 11620)      # 00=0x3333, 01=0x4444
+[info] u2 FC06 addr=0 value=13107 ok
+[info] u2 FC06 addr=1 value=17476 ok
+```
+
+**UDP**（`framing: tcp` + `transport: udp`）：
+
+```text
+u1 FC04 0..5: (0, 0, 25370, 0, 0, 12082)
+u2 FC03 0..3: (21845, 26214, 25366, 12085)      # 00=0x5555, 01=0x6666
+[info] u2 FC06 addr=0 value=21845 ok
+[info] u2 FC06 addr=1 value=26214 ok
+```
+
+**RTU over TCP**（`framing: rtu`）：
+
+```text
+u1 FC04 0..5: (0, 0, 26227, 0, 0, 12939)
+u2 FC03 0..3: (30583, -30584, 26223, 12942)     # 00=0x7777, 01=0x8888
+[info] u2 FC06 addr=0 value=30583 ok
+[info] u2 FC06 addr=1 value=-30584 ok
+```
+
+停掉 simulator 后直读从站，写入值仍保留；unit1（FC04 输入寄存器）对 FC06/FC16
+回 `illegal function (0x01)`，符合只读语义。REST 写入 `34952` 被 i16 范围拒绝
+（`value Int(34952) is not valid for type i16`），改用 `-30584` 成功。
+
+```text
+$ just schema-check
+schema-check: ok (2 example(s), 10 face example(s), 1 sub-example(s), 8 type template(s))
+$ just gate
+EXIT=0
+passed=392 failed=0
+```

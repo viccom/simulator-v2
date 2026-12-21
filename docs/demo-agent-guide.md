@@ -263,7 +263,7 @@ function on_stop(ctx) end          -- 可选：不能写模型
 | `ctx:local_day_sec()` | 本机本地时间当日秒数（0..86399，机器时区；随仿真时钟推进） |
 | `ctx:random()` | `[0, 1)` 随机数（种子化） |
 | `ctx:log(level, ...)` | 写 stderr（`level` 如 `"info"`） |
-| `ctx.io` | **opt-in**（`lua.io.enable`，默认关闭）：TCP/UDP/串口 client，`request/send/recv/close`；见 `docs/config-reference.md` §4.1 |
+| `ctx.io` | **opt-in**（`lua.io.enable`，默认关闭）：TCP/UDP/串口 client，`request/send/recv/close`；完整指南见 `docs/lua-io.md` |
 
 **沙箱与限制**：只开放 Lua 标准库 `table / string / math / coroutine`；没有 `io` / `os` / `package` / `debug`；唯一的出站通讯面是显式 opt-in 的 `ctx.io`（默认关闭，D124/D125）。
 `require("name")` 只允许加载 `scripts/lib/<name>.lua`（`.` 转 `/`，禁止 `..` 与绝对路径）。

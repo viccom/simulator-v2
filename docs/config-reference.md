@@ -349,6 +349,8 @@ function on_write(ctx, tag, value) return true end
 默认关闭。开启后脚本可在 `on_init`/`on_tick` 内经 `ctx.io` 打开命名的 TCP/UDP/串口
 **client** 连接。
 
+完整 API、时序模型、可运行示例与故障排查见 [docs/lua-io.md](lua-io.md)。
+
 ```yaml
 lua:
   io:
