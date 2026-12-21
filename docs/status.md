@@ -92,6 +92,15 @@
 - 验证：HMI typecheck、**1230 passed**、build；包内 `cabinet.glb` / `bracket.glb` 的
   `/hmi/models/...` 请求均 200；Linux/Windows lua-io 包已重建。证据见 `verification.md` 同日条目。
 
+### 2026-12-21 / Windows 停止后台服务加固（done）
+
+- Windows 停止失败路径：`taskkill` 现在使用 `%SystemRoot%\System32\taskkill.exe` 绝对路径；
+  返回非 0 时立即重试无 `/T`，并增加 Win32 `TerminateProcess` 兜底；超时后再次无树强杀。
+- 新增“忽略 SIGTERM 的进程必须被强制终止”的 `consolectl` 回归；core 28 tests、clippy、Windows
+  `cargo xwin check` 均通过。
+- Windows lua-io 包已重建，`desktop-console.exe` / `consolectl.exe` 均已替换；用户于 2026-12-21
+  在 Windows 真机确认“停止全部”成功。证据见 `verification.md` 同日条目。
+
 ## 2. 里程碑
 
 | 里程碑 | 状态 | 备注 |

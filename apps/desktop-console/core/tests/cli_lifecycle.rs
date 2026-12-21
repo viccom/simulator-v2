@@ -142,6 +142,37 @@ stop_timeout_ms = 3000
     drop(child);
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_force_kills_a_service_that_ignores_sigterm() {
+    let dir = temp_dir("force-kill");
+    let child = Child { dir: dir.clone() };
+    let config = dir.join("console.toml");
+    fs::write(
+        &config,
+        r#"
+[app]
+title = "Force kill"
+
+[[services]]
+id = "stubborn"
+program = "sh"
+args = ["-c", "trap '' TERM; exec sleep 30"]
+stop_timeout_ms = 200
+"#,
+    )
+    .unwrap();
+
+    let (ok, out) = ctl(&config, &["start"]);
+    assert!(ok, "start failed: {out}");
+    let (ok, out) = ctl(&config, &["stop"]);
+    assert!(ok, "stop must force-kill after the timeout: {out}");
+    let (ok, out) = ctl(&config, &["status", "--json"]);
+    assert!(ok);
+    assert!(out.contains("\"alive\": false"), "{out}");
+    drop(child);
+}
+
 #[test]
 fn cli_rejects_an_unknown_service_and_a_missing_config() {
     let dir = temp_dir("errors");

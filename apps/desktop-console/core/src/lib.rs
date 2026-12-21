@@ -910,6 +910,54 @@ fn start_one(
     }
 }
 
+#[cfg(windows)]
+fn taskkill_path() -> PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = PathBuf::from(root).join("System32").join("taskkill.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("taskkill.exe")
+}
+
+#[cfg(windows)]
+fn run_taskkill(pid: u32, tree: bool) -> bool {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new(taskkill_path());
+    command
+        .arg("/PID")
+        .arg(pid.to_string())
+        .arg("/F")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    if tree {
+        command.arg("/T");
+    }
+    command
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn terminate_process_direct(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let terminated = unsafe { TerminateProcess(handle, 1) != 0 };
+    unsafe {
+        CloseHandle(handle);
+    }
+    terminated
+}
+
 fn wait_healthy(
     service: &ServiceConfig,
     pid: u32,
@@ -1066,15 +1114,14 @@ fn terminate(service: &ServiceConfig, state: &ServiceState) -> Result<(), String
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let status = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-        if status.is_err() {
+        // `taskkill /T` is the normal path. If the command itself fails or
+        // returns a non-zero status (for example because a child process
+        // cannot be enumerated), retry the target without `/T` and only then
+        // fall back to sysinfo. Do not rely on `status.is_err()` alone: a
+        // launched taskkill that exits 1 would otherwise skip termination.
+        if !run_taskkill(pid, true) {
+            let _ = run_taskkill(pid, false);
+            let _ = terminate_process_direct(pid);
             let system = System::new_all();
             if let Some(process) = system.process(Pid::from_u32(pid)) {
                 let _ = process.kill();
@@ -1099,6 +1146,13 @@ fn terminate(service: &ServiceConfig, state: &ServiceState) -> Result<(), String
         std::thread::sleep(Duration::from_millis(100));
     }
     if pid_alive(pid) {
+        #[cfg(windows)]
+        {
+            // A stale tree/child can make the first `/T` attempt fail; try a
+            // direct force kill again after the configured stop timeout.
+            let _ = run_taskkill(pid, false);
+            let _ = terminate_process_direct(pid);
+        }
         let mut system = System::new();
         system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),

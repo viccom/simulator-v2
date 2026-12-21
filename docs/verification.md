@@ -4487,3 +4487,32 @@ demo-output/simulator-demo-windows-lua-io.zip
 ```
 
 Windows 包完成交叉构建与哈希校验，未在 Windows 真机重新启动；Linux 包完成运行期烟测。
+
+## 2026-12-21 Windows 停止后台服务加固（done，用户确认）
+
+**代码路径**：`apps/desktop-console/core/src/lib.rs` 的 `terminate` 在 Windows 上不再只检查
+`taskkill` 的 spawn 错误。新逻辑：
+
+- 通过 `taskkill_path()` 优先调用 `%SystemRoot%\System32\taskkill.exe`（不依赖 PATH）；
+- `/T /F` 返回非 0 时，立刻重试无 `/T`，再调用 Win32 `TerminateProcess`；
+- 超时后再次无树 `taskkill` + `TerminateProcess`，最后才报错；
+- 新增 `cli_force_kills_a_service_that_ignores_sigterm`，验证超时后的强制终止兜底。
+
+**门禁**：
+
+```text
+$ cargo test -j 2 --manifest-path apps/desktop-console/core/Cargo.toml
+13 + 12 + 3 passed; 0 failed
+
+$ cargo clippy -j 2 --manifest-path apps/desktop-console/core/Cargo.toml --all-targets -- -D warnings
+Finished successfully
+
+$ cargo xwin check --release --target x86_64-pc-windows-msvc \
+    --manifest-path apps/desktop-console/core/Cargo.toml
+Finished successfully
+```
+
+**Windows 包**：`demo-output/simulator-demo-windows-lua-io.zip`（12 MB，SHA-256
+`02cd88c960df716391361ffd102d5c39749b3e8ed90dd1ed18e0f555de50946a`）已重建，包内
+`desktop-console.exe` / `consolectl.exe` 与交叉构建产物哈希一致。用户于 2026-12-21 在
+Windows 真机确认“停止全部”成功；本轮不额外宣称重启流程已验证。
