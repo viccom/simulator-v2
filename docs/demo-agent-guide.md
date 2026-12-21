@@ -144,7 +144,7 @@ curl -s $B/api/rsiot/api/v1/screens         # 11) 画面族；scenes / symbols �
 | 想做的事 | 为什么不行 | 可行的替代 |
 |---|---|---|
 | 新增协议从站（Modbus / OPC UA / IEC104 / S7 / EIP / …） | 演示包只编译了 `rest` + `lua`：`GET /api/v1/features` 返回 `["rest","lua"]`；`GET /api/v1/config/protocols` 里全部 `compiled: false`。往 `plant.yaml` 加 `drivers` 不会启动任何协议面 | 只做 REST / HMI 面；需要协议从站请用完整版 simulator |
-| 新增 Lua 内置 API、改沙箱/超时实现 | `sim-lua` 编译在 `bin/simulator` 里 | 只能用现有 `ctx` API + 纯 Lua；限制只能通过 `plant.yaml` 的 `lua:` 调参数。`ctx.io` 的 TCP/UDP 面可经 `lua.io.enable` 开启（串口需 `io-serial` feature） |
+| 新增 Lua 内置 API、改沙箱/超时实现 | `sim-lua` 编译在 `bin/simulator` 里 | 只能用现有 `ctx` API + 纯 Lua；限制只能通过 `plant.yaml` 的 `lua:` 调参数。`ctx.io` 的 TCP/UDP/串口面都可经 `lua.io.enable` 开启（本包已编入串口），见 §3.2.1 |
 | 新增底层图元（`vue` / `custom-svg` / `svg` 组件） | 图元注册表编译在 `web/hmi/assets/*.js` 里；`tag` 未注册时渲染为「未注册图元」占位框 | 用现有图元组合（§5），或写 `seed/symbols` 组合模板 |
 | 修改 HMI 行为 / 路由 / 主题 / 登录逻辑 / 编辑器功能 | 前端是压缩构建产物，手改不可维护、无法验证 | 只改种子数据；要改行为必须换整份 `web/hmi/` 构建产物 |
 | 修改 demo-host 的路由、认证、聚合逻辑 | 编译在 `bin/demo-host` | — |
@@ -263,7 +263,7 @@ function on_stop(ctx) end          -- 可选：不能写模型
 | `ctx:local_day_sec()` | 本机本地时间当日秒数（0..86399，机器时区；随仿真时钟推进） |
 | `ctx:random()` | `[0, 1)` 随机数（种子化） |
 | `ctx:log(level, ...)` | 写 stderr（`level` 如 `"info"`） |
-| `ctx.io` | **opt-in**（`lua.io.enable`，默认关闭）：TCP/UDP/串口 client，`request/send/recv/close`；完整指南见 `docs/lua-io.md` |
+| `ctx.io` | **opt-in**（`lua.io.enable`，默认关闭）：TCP/UDP/串口 client，`request/send/recv/close`；见 §3.2.1 |
 
 **沙箱与限制**：只开放 Lua 标准库 `table / string / math / coroutine`；没有 `io` / `os` / `package` / `debug`；唯一的出站通讯面是显式 opt-in 的 `ctx.io`（默认关闭，D124/D125）。
 `require("name")` 只允许加载 `scripts/lib/<name>.lua`（`.` 转 `/`，禁止 `..` 与绝对路径）。
@@ -296,6 +296,146 @@ end
 **热重载语义**：`lua.watch: true` 时，保存脚本会在下一 tick 重新加载并**保留 `ctx.state` 顶层字段**；
 新增状态字段要写成 `ctx.state.x = ctx.state.x or <默认值>`，或 `POST /api/v1/devices/<id>/reload` 带 `{"reset_state":true}`（或重启 simulator）获得干净初态。
 脚本加载时会校验：未定义任何回调会失败；`plant.yaml` 加载时也会对所有 `default_script` 做语法试运行。
+
+#### 3.2.1 客户端通讯：TCP / UDP / 串口（`ctx.io`）
+
+本包的 `bin/simulator` **已编入** TCP、UDP、串口三种 client 链路（串口依赖已打包），
+默认关闭。在 `plant.yaml` 顶层打开：
+
+```yaml
+lua:
+  io:
+    enable: true
+    timeout_ms: 300      # 单次 request/send/recv 的绝对 deadline
+    idle_gap_ms: 20      # 首字节后判定帧结束的静默间隔
+    max_connections: 8   # 每设备命名连接上限
+    allow: []            # 出站白名单；空=不限；建议按现场收紧
+```
+
+也可以按设备覆盖（整厂关闭、单台开启）：
+
+```yaml
+devices:
+  - id: plc
+    type: your_type
+    lua: { io: { enable: true, allow: ["192.168.1.10:502"] } }
+```
+
+方法（全部是点调用；失败返回 `nil, err`，**不抛 Lua 错误**）：
+
+| 调用 | 说明 |
+|---|---|
+| `ctx.io.tcp(name, {host, port, connect_timeout_ms?})` | TCP client；`connect_timeout_ms` 被 `timeout_ms` cap |
+| `ctx.io.udp(name, {host, port})` | UDP client（connected socket，一问一答一个 datagram） |
+| `ctx.io.serial(name, {path, baud?, data_bits?, parity?, stop_bits?})` | 串口；默认 9600 8N1 |
+| `ctx.io.request(name, frame, timeout_ms?, idle_gap_ms?)` | 发一帧、收一帧 |
+| `ctx.io.send(name, frame, timeout_ms?)` | 只发；失败会丢弃连接 |
+| `ctx.io.recv(name, timeout_ms?, max_len?)` | 只收一拍；超时保留连接 |
+| `ctx.io.close(name?)` | 关闭一个 / 全部 |
+| `ctx.io.connections()` | `{name = "tcp"\|"udp"\|"serial", ...}` |
+
+要点：
+
+- `name` 1–64 字节；同名构造 = 替换（重连）。
+- `timeout_ms` 是**绝对 deadline**；首字节后静默超过 `idle_gap_ms` 即认为帧结束。
+  快速对端只付 idle gap，不会等满 timeout；慢速/流式对端到 deadline 即截断。
+- `request`/`send` 失败会**移除连接**；下次请求报 `no connection named "x"`，
+  再次构造即重连。`recv` 超时不移除。
+- `on_write` 内禁止 `ctx.io`（与 `ctx:set` 同理）；写请求先放 `ctx.state`，
+  `on_tick` 再发。
+- `allow`：含 `/` 的条目匹配串口路径，其余匹配 `host:port`（支持 `*`/`?`）；
+  TCP/UDP 同时匹配字面 host 与解析出的 IP。
+- 单线程 tick：一个 `on_tick` 里 N 次 request 最坏 N×timeout；断线要退避，
+  不要每拍重连。
+- `simulator check` 不执行 `on_init`，因此即使 enable 了也不会在 check 阶段开 socket。
+
+**TCP 示例（Modbus TCP FC03 读 2 个寄存器）**
+
+```lua
+function on_init(ctx)
+  local ok, err = ctx.io.tcp("plc", { host = ctx:param("host"), port = ctx:param("port") })
+  assert(ok, err)
+end
+
+function on_tick(ctx, dt)
+  -- MBAP(tid=1, pid=0, len=6, uid=1) + FC03(addr=0, qty=2)
+  local frame = string.pack(">I2I2I2BBI2I2", 1, 0, 6, 1, 3, 0, 2)
+  local resp, err = ctx.io.request("plc", frame, 300, 20)
+  if not resp then
+    ctx:log("warn", "read failed: " .. tostring(err))
+    return
+  end
+  local r0, r1 = string.unpack(">hh", resp, 10)  -- 跳 7B MBAP + fc + byte count
+  ctx:set("temp", r0)
+  ctx:set("speed", r1)
+end
+```
+
+**UDP 示例**
+
+```lua
+ctx.io.udp("meter", { host = "192.168.1.20", port = 9000 })
+local resp, err = ctx.io.request("meter", frame, 300)
+```
+
+一次 request 对应一个 datagram；`recv` 超过 `max_len` 会报错而不是静默截断；
+单包上限 64 KiB。
+
+**串口示例（Modbus RTU）**
+
+```lua
+local function crc16(data)
+  local c = 0xFFFF
+  for i = 1, #data do
+    c = c ~ data:byte(i)
+    for _ = 1, 8 do
+      if c & 1 ~= 0 then c = (c >> 1) ~ 0xA001 else c = c >> 1 end
+    end
+  end
+  return string.pack("<I2", c)
+end
+
+function on_init(ctx)
+  local ok, err = ctx.io.serial("line", { path = "/dev/ttyUSB0", baud = 9600 })
+  assert(ok, err)
+end
+
+function on_tick(ctx, dt)
+  -- unit1 FC04 addr=0 qty=6
+  local body = string.pack(">B", 1) .. string.pack(">BHH", 4, 0, 6)
+  local resp, err = ctx.io.request("line", body .. crc16(body), 500, 20)
+  if not resp then
+    ctx:log("warn", "rtu read failed: " .. tostring(err))
+    return
+  end
+  for i = 0, 5 do
+    ctx:set("ir" .. i, string.unpack(">h", resp, 4 + i * 2))  -- 跳 unit+fc+bc
+  end
+end
+```
+
+Windows 串口路径写 `COM4` 之类；没有物理串口时可用 `socat` 建 pty 对做回环。
+
+**写路径（`on_write` 排队）**
+
+```lua
+function on_write(ctx, tag, value)
+  if tag ~= "cmd" then return false end
+  ctx.state.pending = { addr = 0, value = value }  -- 只记意图
+  return true
+end
+
+function on_tick(ctx, dt)
+  local p = ctx.state.pending
+  if p then
+    ctx.state.pending = nil
+    local body = string.pack(">B", 2) .. string.pack(">BHh", 6, p.addr, p.value)
+    local resp, err = ctx.io.request("line", body .. crc16(body), 500, 20)
+    if not resp then ctx:log("warn", "write failed: " .. tostring(err)) end
+  end
+  -- 然后正常轮询读
+end
+```
 
 ### 3.3 验证因果模型
 

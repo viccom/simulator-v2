@@ -107,7 +107,7 @@ end
 - 方法：`tcp/udp/serial(name, opts)`、`request(name, frame, timeout_ms?, idle_gap_ms?)`、`send`、`recv`、`close`、`connections`。
 - IO 失败返回 `nil, err`，不抛 Lua 错误；`request`/`send` 失败即丢弃该连接（重连 = 再次同名构造）。
 - `allow` 非空时只放行匹配条目：含 `/` 的条目匹配串口路径（`/dev/ttyUSB*`），其余匹配 `host:port`（`127.0.0.1:502`、`192.168.1.*:502`、`*:502`），支持 `*`/`?`。
-- 串口面需要 `lua-io-serial` feature（只在 `full`，不进 `default`）；未编入时 `ctx.io.serial` 返回明确错误。
+- 串口面需要 `lua-io-serial` feature（只在 `full`，不进 `default`；演示包构建例外，见下）；未编入时 `ctx.io.serial` 返回明确错误。
 - 完整指南（API、时序、TCP/UDP/串口示例、排错）：[docs/lua-io.md](docs/lua-io.md)；参数见 `docs/config-reference.md` §4.1；决策见 D124/D125。
 
 ## 从 v1 迁移
@@ -146,6 +146,8 @@ PLATFORM=windows ./scripts/build-demo-package.sh
 
 演示包结构：`bin/simulator` + `bin/demo-host` + `bin/consolectl` + `web/hmi/` + `seed/` +
 `plant.yaml` + `scripts/` + `console.toml` + `AGENTS.md`（Windows 包另带根 `desktop-console.exe`）。
+演示包内的 `bin/simulator` 以 `--no-default-features --features rest,lua,lua-io-serial` 构建：
+Lua 脚本可用 `ctx.io` 发起 TCP/UDP/串口 client（仍须在 `plant.yaml` 设置 `lua.io.enable: true`）。
 包根 `AGENTS.md` 是给 AI Agent 的二次开发指南（源自 `docs/demo-agent-guide.md`，由打包脚本复制）：
 说明无源码条件下能改的数据/配置（`plant.yaml`、`scripts/*.lua`、`seed/screens|symbols`、`console.toml`）、
 不能改的编译产物，以及能/不能开发的功能边界。
@@ -166,6 +168,8 @@ HMI 顶栏的 `Simulator 控制台 ↗` 与控制台顶栏的 `HMI 演示 ↗` �
 `depends_on`、`health`（`tcp://` 或 `http://`），`[[web_entries]]` 声明要在窗口里打开的
 Web 入口；所有相对路径都相对于该文件所在目录。壳不含进程管理逻辑，`consolectl` 与
 GUI 调用同一份 `apps/desktop-console/core`。
+HMI 内部的 `window.open` 同源导航也由桌面壳接管，统一在当前 `web` 窗口中打开；
+跨源新窗口请求保持拒绝，不会产生未托管的 WebView 窗口。
 
 演示包只保留两幅**完整因果模型**画面：净水工艺 `plant-demo`（单设备 `plant_demo`，
 24 点位）与光伏光储 `solar-pv`（单设备 `pv_model`，100 点位）。两套因果都由

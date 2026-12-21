@@ -54,6 +54,34 @@
 - 新增 `docs/lua-io.md`（API、时序、示例、排错），README/config-reference/architecture/demo-agent-guide 已链接。
 - 验证：`just gate` **EXIT=0 / 392 passed**；`just schema-check` 通过（含 1 sub-example）。
 
+### 2026-12-21 / 演示包默认编入 Lua TCP/UDP/串口 client（done）
+
+- `scripts/build-demo-package.sh` 的 Linux 与 Windows 构建改为
+  `--no-default-features --features rest,lua,lua-io-serial`；包内 `bin/simulator`
+  已包含三种 client 链路。源码工作区的 `default` feature 仍按 D124 保持不拉起
+  `serialport`，只有 `full` 或显式 `lua-io-serial` 才编入串口面。
+- `docs/demo-agent-guide.md`（打包时复制为包根 `AGENTS.md`）新增 §3.2.1，覆盖
+  `lua.io` 配置、`ctx.io` API、TCP/UDP/串口示例、`on_write` 排队、deadline/idle-gap
+  与错误语义；包内 `README.txt` 同步说明。
+- 打包脚本将 `OUT_ROOT`/`ZIP` 规范化为绝对路径，修复相对路径调用时 `zip` 的目录错误。
+- 产物（旧包保留）：`demo-output/simulator-demo-lua-io.zip` 与
+  `demo-output/simulator-demo-windows-lua-io.zip`；Linux 包真实启动、包内串口探针、
+  `just gate` 与 `just lua-io-e2e` 均通过。证据见 `verification.md` 同日条目。
+
+### 2026-12-21 / desktop-console 单窗口导航拦截（done）
+
+- 根因：HMI 的编辑器预览/列表浏览使用 `window.open`；Tauri 2.13.1 默认拒绝新窗口请求，
+  而壳只对启动器的 Web 入口执行 `window.navigate`，因此页面内跳转没有落到已有窗口。
+- `apps/desktop-console/src-tauri/src/lib.rs` 给 `web` WebView 挂 `on_new_window`：
+  同源请求 `navigate` 到已有 `web` 窗口并 `Deny` 新窗口；跨源请求仍拒绝，不创建未托管窗口。
+- 新增 `apps/desktop-console/core/src/web_origin.rs` 的 origin 策略与 4 条单测，覆盖
+  path/query 忽略、端口/scheme/host 区分、userinfo 与非 HTTP URL 拒绝。
+- 验证：core **13 + 11 + 3 passed**；完整 `just gate` **EXIT=0 / 396 passed**；
+  `cargo xwin check/build` 通过（仅第三方 `LNK4099` 链接告警）。用户于 2026-12-21
+  在 Windows 真机确认预览/浏览均只在原有 `web` 窗口内导航。
+- 带新壳的 Windows 包：`demo-output/simulator-demo-windows-single-window.zip`
+  （包内 `desktop-console.exe` 与交叉构建产物 sha256 一致；旧包未改）。
+
 ## 2. 里程碑
 
 | 里程碑 | 状态 | 备注 |

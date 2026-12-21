@@ -4323,3 +4323,124 @@ $ just gate
 EXIT=0
 passed=392 failed=0
 ```
+
+## 2026-12-21 演示包编入 Lua TCP/UDP/串口 client
+
+**构建改动**：`scripts/build-demo-package.sh` 的两种平台均以
+`--no-default-features --features rest,lua,lua-io-serial` 构建 `bin/simulator`；
+`docs/demo-agent-guide.md` 新增 §3.2.1，并随打包复制为包根 `AGENTS.md`。
+脚本同时把相对 `OUT_ROOT`/`ZIP` 规范化为绝对路径，避免最终 `zip` 在错误目录创建文件。
+
+**产物**（旧 `simulator-demo*` 包未改）：
+
+```text
+demo-output/simulator-demo-lua-io.zip         9.4 MB  e0bfcafdf21d5d8a866426f800c064e5b2ae1a339757c46bf2d50aa37a21b093
+demo-output/simulator-demo-windows-lua-io.zip 12 MB   6c43da9c826d3f8911e13ee50f51181638241a1af89424aea25979cab533c5b7
+```
+
+两个 zip 的包根 `AGENTS.md` 都包含 `#### 3.2.1 客户端通讯：TCP / UDP / 串口（ctx.io）`；
+Windows 包还包含 `desktop-console.exe`、`bin/consolectl.exe` 和 `bin/simulator.exe`。
+
+**Linux 包烟测**（同一 shell 启动 `run.sh`，避免执行器回收后台子进程）：
+
+```text
+GET http://127.0.0.1:18080/                         -> 200，演示首页
+GET http://127.0.0.1:28080/api/v1/features          -> {"features":["rest","lua"],...}
+GET http://127.0.0.1:18080/api/v1/features          -> {"features":["rest","lua"],...}
+GET http://127.0.0.1:18080/api/v1/devices/plant_demo/values -> 200，实时值
+```
+
+**串口 feature 探针**（包内 release 二进制，临时 plant）：
+
+```text
+$ timeout 3 demo-output/simulator-demo-lua-io/bin/simulator run /tmp/.../plant.yaml
+[info] String("serial_probe ok=nil err=serial open /dev/simv2-no-such-serial: No such file or directory")
+[simulator] ready: plant=serial-probe model_version=1 drivers=0
+serial feature probe: PASS (ctx.io.serial reached the OS backend)
+```
+
+`timeout` 以 124 退出是探针预期的主动超时；关键证据是 `on_init` 已拿到串口后端的
+`No such file or directory`，而不是 feature 缺失错误。
+
+对比检查：Linux/Windows release 二进制都不再包含编译期分支字符串
+``serial io requires the `io-serial` feature``。这只证明串口面已编入；Windows
+未在 Windows 真机启动（本机为 Linux 交叉构建）。
+
+**定向与完整门禁**：
+
+```text
+$ just lua-io-e2e
+running 2 tests
+test result: ok. 2 passed; 0 failed
+
+$ just gate
+EXIT=0
+全部日志 test result: 0 failed（workspace 392 passed 基线）
+
+$ cargo tree -p simulator --features lua-io-serial -i serialport
+serialport v4.10.1
+└── sim-lua v0.1.0
+    └── simulator v0.1.0
+```
+
+源码 `default` 档仍不包含 `serialport`（`cargo tree -p simulator -i serialport` 报
+`package ID specification serialport did not match`）；本次只改演示包的一键构建，不改
+D124 的工作区 default feature 策略。
+
+## 2026-12-21 desktop-console 单窗口导航拦截
+
+**根因**：HMI 编辑器预览、2D/3D 列表浏览均使用 `window.open`
+（`hmi-studio-v2/src/views/EditView.vue:384`、`ScreenListView.vue:89`、
+`modules3d/views/ScreenList3DView.vue:140`）。Tauri 2.13.1 的新窗口默认策略是
+`OnNewWindow::Deny`；桌面壳原来的 `open_web_entry` 只对启动器入口执行
+`window.navigate`，没有处理页面内的新窗口请求，所以点击预览/浏览无可见结果。
+
+**改动**：
+
+- `apps/desktop-console/src-tauri/src/lib.rs` 创建 `web` 窗口时注册
+  `on_new_window`。同源请求（由 `desktop_console_core::web_origin::same_web_origin`
+  判定）调用已有 `web` 窗口的 `navigate`、`show`、`set_focus`，并始终返回
+  `NewWindowResponse::Deny`；跨源请求直接拒绝，不产生额外 WebView。
+- 新增 `apps/desktop-console/core/src/web_origin.rs`：只比较 HTTP(S) 的
+  scheme/host/port，忽略 path/query/fragment；4 条单测覆盖同源、不同端口/scheme/host、
+  userinfo、非 HTTP 和非法 URL。
+
+**门禁**：
+
+```text
+$ cargo test -j 2 --manifest-path apps/desktop-console/core/Cargo.toml
+13 unit passed; 11 cli_lifecycle passed; 3 demo_config passed
+
+$ just gate
+EXIT=0
+全部 test result: 0 failed（396 passed 基线）
+
+$ cargo xwin check --release --target x86_64-pc-windows-msvc \
+    --manifest-path apps/desktop-console/src-tauri/Cargo.toml
+Finished `release` profile ...（0 error）
+
+$ cargo xwin build --release --target x86_64-pc-windows-msvc \
+    --manifest-path apps/desktop-console/src-tauri/Cargo.toml
+Finished `release` profile ...（仅第三方 LNK4099 告警）
+desktop-console.exe  PE32+ executable (GUI) x86-64  8.8 MB
+```
+
+**带新壳的 Windows 包**（旧包未改）：
+
+```text
+demo-output/simulator-demo-windows-single-window.zip
+12 MB  2c6bd77c99243327678db3f7a939a10d3e857650f94e5315426d042d3b352d51
+包内 desktop-console.exe SHA-256 = 664fc407f966a2ea2b46e34dc1b8864c62731c32c1c51788da4b83dfaabd3f9e
+与 target/x86_64-pc-windows-msvc/release/desktop-console.exe 一致
+```
+
+**Windows 真机回归确认（用户 2026-12-21）**：
+
+1. 用新 `desktop-console.exe` 启动演示包，确认两个后台服务就绪。
+2. 从 HMI 画面列表点击“浏览”，以及从 2D/3D 编辑器点击“预览”。
+3. 断言始终只有一个 `web` 窗口，仍为同一 WebView，URL 切换到 `/hmi/view/...`
+   或 `/hmi/view3d/...`，没有第二个 Tauri 窗口。
+4. 点击跨源外链，确认不创建新 Tauri 窗口。
+
+本次已用 origin 策略单测和 Windows 交叉编译覆盖代码路径；用户已在新 Windows 包中
+确认同源预览/浏览保持在原有 `web` 窗口内，未产生第二个 Tauri 窗口。

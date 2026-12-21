@@ -39,6 +39,11 @@ case "$PLATFORM" in
     ;;
 esac
 ZIP="${ZIP:-$OUT_ROOT.zip}"
+# Normalize both paths before the final subshell changes directory. Relative
+# `OUT_ROOT`/`ZIP` values otherwise make the archive step depend on where the
+# caller happened to invoke the script from (and can create a nested path).
+OUT_ROOT="$(realpath -m "$OUT_ROOT")"
+ZIP="$(realpath -m "$ZIP")"
 
 # "Delivered bytes == tested bytes": every copied binary must match the file
 # cargo just produced.
@@ -87,19 +92,19 @@ node "$ROOT/scripts/export-hmi-seed.mjs" \
   --hmi-root "$HMI_ROOT" \
   --out "$OUT_ROOT/seed"
 
-echo "[demo] build simulator (rest+lua) and demo-host for $PLATFORM"
+echo "[demo] build simulator (rest+lua+lua-io-serial) and demo-host for $PLATFORM"
 if [[ "$PLATFORM" == "windows" ]]; then
   if ! command -v cargo-xwin >/dev/null 2>&1; then
     echo "cargo-xwin not found; install it to build Windows packages" >&2
     exit 1
   fi
-  cargo xwin build --release -j "$JOBS" --target x86_64-pc-windows-msvc -p simulator --no-default-features --features "rest,lua"
+  cargo xwin build --release -j "$JOBS" --target x86_64-pc-windows-msvc -p simulator --no-default-features --features "rest,lua,lua-io-serial"
   cargo xwin build --release -j "$JOBS" --target x86_64-pc-windows-msvc -p demo-host
   echo "[demo] build consolectl and the Tauri desktop shell for $PLATFORM"
   (cd apps/desktop-console/core && cargo xwin build --release -j "$JOBS" --target x86_64-pc-windows-msvc --bin consolectl)
   (cd apps/desktop-console/src-tauri && cargo xwin build --release -j "$JOBS" --target x86_64-pc-windows-msvc)
 else
-  cargo build --release -j "$JOBS" -p simulator --no-default-features --features "rest,lua"
+  cargo build --release -j "$JOBS" -p simulator --no-default-features --features "rest,lua,lua-io-serial"
   cargo build --release -j "$JOBS" -p demo-host
   # The Tauri shell needs webkit2gtk, which this build host does not have;
   # Linux packages ship the CLI orchestrator only.
@@ -186,6 +191,9 @@ simulator-v2 + hmi-studio-v2 演示包
   - seed/ 是演示画面/场景数据；修改画面生成器后重新构建 HMI 并导出 seed 即可。
   - simulator 监听 127.0.0.1:28080，demo-host 监听 127.0.0.1:18080。
   - 仅用于演示，不包含认证、持久化和 AI 助手服务。
+  - 本包已编入 Lua 客户端通讯（TCP/UDP/串口）。默认关闭；在 plant.yaml 的
+    lua.io.enable 打开后，scripts/*.lua 可用 ctx.io 发起 client 通讯，
+    详见包根 AGENTS.md §3.2.1。
 
 AI Agent 二次开发：
   先读包根 AGENTS.md：说明本包内可改的数据/配置（plant.yaml、scripts/*.lua、
@@ -209,7 +217,7 @@ DEMO_README_EOF
 
 (
   cd "$(dirname "$OUT_ROOT")"
-  zip -qr "$(basename "$ZIP")" "$(basename "$OUT_ROOT")"
+  zip -qr "$ZIP" "$(basename "$OUT_ROOT")"
 )
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "$(dirname "$ZIP")" && sha256sum "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
