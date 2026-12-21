@@ -159,6 +159,51 @@ $defs:
         type: boolean
         default: true
         description: 是否监听脚本文件变化并热加载。
+      io:
+        $ref: "#/$defs/lua_io"
+
+  lua_io:
+    type: object
+    additionalProperties: false
+    description: >-
+      设备脚本的 client 模式通讯（D124）。默认关闭；开启后脚本可经 ctx.io
+      打开命名的 TCP/UDP/串口客户端连接并收发报文。超时是宿主硬上限，
+      防止单个慢对端拖住单线程 tick 循环。
+    properties:
+      enable:
+        type: boolean
+        default: false
+      timeout_ms:
+        type: integer
+        minimum: 1
+        maximum: 60000
+        default: 200
+        description: 单次 request/send/recv 的总时限（绝对截止时间）。
+      idle_gap_ms:
+        type: integer
+        minimum: 1
+        maximum: 60000
+        default: 20
+        description: >-
+          收到首个字节后判定帧结束的静默间隔；独立的短间隔，避免每次
+          request 都等在完整 timeout_ms 上。
+      max_connections:
+        type: integer
+        minimum: 1
+        maximum: 64
+        default: 8
+      allow:
+        type: array
+        description: >-
+          出站白名单；空数组 = 不限制。条目含 "/" 视为串口路径通配
+          （如 /dev/ttyUSB*），否则视为 host:port 通配（如 127.0.0.1:502、
+          192.168.1.*:502、*:502）；"*" 表示全部。
+        items:
+          type: string
+          minLength: 1
+          maxLength: 256
+        maxItems: 64
+        default: []
 
   enum_entry:
     type: object

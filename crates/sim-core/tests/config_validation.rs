@@ -101,6 +101,84 @@ devices: [{ id: d1, type: t }]
 
     let path = project("lua", &minimal("lua: { mem_limit_mb: 2048 }", "", ""));
     assert!(error(&path).contains("/lua/mem_limit_mb"));
+
+    // D124: the opt-in IO block has its own ranges; the schema and the Rust
+    // validator must reject the same values.
+    let path = project(
+        "lua-io-timeout",
+        &minimal("lua: { io: { timeout_ms: 0 } }", "", ""),
+    );
+    assert!(error(&path).contains("/lua/io/timeout_ms"));
+
+    let path = project(
+        "lua-io-connections",
+        &minimal("lua: { io: { max_connections: 0 } }", "", ""),
+    );
+    assert!(error(&path).contains("/lua/io/max_connections"));
+
+    let path = project(
+        "lua-io-idle-gap",
+        &minimal("lua: { io: { idle_gap_ms: 0 } }", "", ""),
+    );
+    assert!(error(&path).contains("/lua/io/idle_gap_ms"));
+
+    let path = project(
+        "lua-io-allow-empty",
+        &minimal("lua: { io: { allow: [\"\"] } }", "", ""),
+    );
+    assert!(error(&path).contains("/lua/io/allow/0"));
+}
+
+#[test]
+fn lua_io_override_merges_per_device() {
+    use sim_core::config::{IoCfg, IoOverrideCfg, LuaCfg, LuaOverrideCfg};
+
+    let base = LuaCfg {
+        io: IoCfg {
+            timeout_ms: 500,
+            ..IoCfg::default()
+        },
+        ..LuaCfg::default()
+    };
+    let over = LuaOverrideCfg {
+        io: Some(IoOverrideCfg {
+            enable: Some(true),
+            idle_gap_ms: Some(5),
+            ..IoOverrideCfg::default()
+        }),
+        ..LuaOverrideCfg::default()
+    };
+    let merged = base.apply_override(&over);
+    assert!(merged.io.enable);
+    assert_eq!(merged.io.timeout_ms, 500);
+    assert_eq!(merged.io.idle_gap_ms, 5);
+    assert_eq!(merged.io.max_connections, 8);
+}
+
+#[test]
+fn a_device_can_opt_into_lua_io_without_enabling_the_plant() {
+    let path = project(
+        "device-io",
+        r#"
+version: 1
+plant: { id: p }
+lua: { io: { enable: false } }
+device_types:
+  bench:
+    variables:
+      - { id: v, type: u16, kind: measurement, access: R, owner: source, default: 1,
+          source: { constant: { value: 1 } } }
+devices:
+  - id: d1
+    type: bench
+    lua: { io: { enable: true, idle_gap_ms: 5 } }
+"#,
+    );
+    let model = Model::load(&path).unwrap();
+    let lua = &model.devices["d1"].lua;
+    assert!(lua.io.enable);
+    assert_eq!(lua.io.idle_gap_ms, 5);
+    assert_eq!(lua.io.timeout_ms, 200);
 }
 
 #[test]

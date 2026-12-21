@@ -135,6 +135,8 @@ pub struct LuaCfg {
     pub fail_threshold: u32,
     #[serde(default = "default_watch")]
     pub watch: bool,
+    #[serde(default)]
+    pub io: IoCfg,
 }
 
 impl Default for LuaCfg {
@@ -145,8 +147,51 @@ impl Default for LuaCfg {
             callback_timeout_ms: default_callback_timeout_ms(),
             fail_threshold: default_fail_threshold(),
             watch: default_watch(),
+            io: IoCfg::default(),
         }
     }
+}
+
+/// Opt-in client-mode transport for device scripts (D124). Off by default so
+/// the sandbox keeps its documented "no io" shape; when enabled, scripts can
+/// open named TCP/UDP/serial client connections through `ctx.io`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IoCfg {
+    #[serde(default)]
+    pub enable: bool,
+    #[serde(default = "default_io_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_io_idle_gap_ms")]
+    pub idle_gap_ms: u64,
+    #[serde(default = "default_io_max_connections")]
+    pub max_connections: u32,
+    #[serde(default)]
+    pub allow: Vec<String>,
+}
+
+impl Default for IoCfg {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            timeout_ms: default_io_timeout_ms(),
+            idle_gap_ms: default_io_idle_gap_ms(),
+            max_connections: default_io_max_connections(),
+            allow: Vec::new(),
+        }
+    }
+}
+
+/// Per-device override for `lua.io` (D124). Every field is optional so a
+/// device can opt in without enabling the capability for the whole plant.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IoOverrideCfg {
+    pub enable: Option<bool>,
+    pub timeout_ms: Option<u64>,
+    pub idle_gap_ms: Option<u64>,
+    pub max_connections: Option<u32>,
+    pub allow: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -157,16 +202,36 @@ pub struct LuaOverrideCfg {
     pub callback_timeout_ms: Option<u64>,
     pub fail_threshold: Option<u32>,
     pub watch: Option<bool>,
+    pub io: Option<IoOverrideCfg>,
 }
 
 impl LuaCfg {
     pub fn apply_override(&self, over: &LuaOverrideCfg) -> Self {
+        let mut io = self.io.clone();
+        if let Some(over_io) = &over.io {
+            if let Some(value) = over_io.enable {
+                io.enable = value;
+            }
+            if let Some(value) = over_io.timeout_ms {
+                io.timeout_ms = value;
+            }
+            if let Some(value) = over_io.idle_gap_ms {
+                io.idle_gap_ms = value;
+            }
+            if let Some(value) = over_io.max_connections {
+                io.max_connections = value;
+            }
+            if let Some(value) = &over_io.allow {
+                io.allow = value.clone();
+            }
+        }
         Self {
             mem_limit_mb: over.mem_limit_mb.unwrap_or(self.mem_limit_mb),
             hook_instr_limit: over.hook_instr_limit.unwrap_or(self.hook_instr_limit),
             callback_timeout_ms: over.callback_timeout_ms.unwrap_or(self.callback_timeout_ms),
             fail_threshold: over.fail_threshold.unwrap_or(self.fail_threshold),
             watch: over.watch.unwrap_or(self.watch),
+            io,
         }
     }
 }
@@ -462,6 +527,22 @@ pub fn default_fail_threshold() -> u32 {
 
 pub fn default_watch() -> bool {
     true
+}
+
+/// Default per-call IO ceiling (D124). The Lua tick loop is single-threaded, so
+/// a slow peer must not be able to hold it for longer than roughly one tick.
+pub fn default_io_timeout_ms() -> u64 {
+    200
+}
+
+/// Default gap that ends a framed response after the first byte (D124).
+pub fn default_io_idle_gap_ms() -> u64 {
+    20
+}
+
+/// Default per-device connection cap (D124).
+pub fn default_io_max_connections() -> u32 {
+    8
 }
 
 pub fn default_true() -> bool {

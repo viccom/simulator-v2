@@ -34,6 +34,7 @@ pub fn reset_instruction_budget(lua: &Lua, cfg: &LuaCfg) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim_core::config::IoCfg;
 
     fn cfg() -> LuaCfg {
         LuaCfg {
@@ -42,6 +43,7 @@ mod tests {
             callback_timeout_ms: 1000,
             fail_threshold: 3,
             watch: true,
+            io: IoCfg::default(),
         }
     }
 

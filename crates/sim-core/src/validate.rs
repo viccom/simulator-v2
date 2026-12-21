@@ -672,6 +672,28 @@ fn validate_lua(lua: &LuaCfg, pointer: &str) -> Result<()> {
         )
         .into());
     }
+    if !(1..=60000).contains(&lua.io.timeout_ms) {
+        return Err(ValidationError::new(
+            format!("{pointer}/io/timeout_ms"),
+            "must be between 1 and 60000",
+        )
+        .into());
+    }
+    if !(1..=64).contains(&lua.io.max_connections) {
+        return Err(ValidationError::new(
+            format!("{pointer}/io/max_connections"),
+            "must be between 1 and 64",
+        )
+        .into());
+    }
+    if !(1..=60000).contains(&lua.io.idle_gap_ms) {
+        return Err(ValidationError::new(
+            format!("{pointer}/io/idle_gap_ms"),
+            "must be between 1 and 60000",
+        )
+        .into());
+    }
+    validate_io_allow(&lua.io.allow, &format!("{pointer}/io/allow"))?;
     Ok(())
 }
 
@@ -708,6 +730,54 @@ fn validate_lua_override(lua: &LuaOverrideCfg, pointer: &str) -> Result<()> {
             return Err(ValidationError::new(
                 format!("{pointer}/fail_threshold"),
                 "must be between 1 and 100",
+            )
+            .into());
+        }
+    }
+    if let Some(io) = &lua.io {
+        if let Some(value) = io.timeout_ms {
+            if !(1..=60000).contains(&value) {
+                return Err(ValidationError::new(
+                    format!("{pointer}/io/timeout_ms"),
+                    "must be between 1 and 60000",
+                )
+                .into());
+            }
+        }
+        if let Some(value) = io.idle_gap_ms {
+            if !(1..=60000).contains(&value) {
+                return Err(ValidationError::new(
+                    format!("{pointer}/io/idle_gap_ms"),
+                    "must be between 1 and 60000",
+                )
+                .into());
+            }
+        }
+        if let Some(value) = io.max_connections {
+            if !(1..=64).contains(&value) {
+                return Err(ValidationError::new(
+                    format!("{pointer}/io/max_connections"),
+                    "must be between 1 and 64",
+                )
+                .into());
+            }
+        }
+        if let Some(allow) = &io.allow {
+            validate_io_allow(allow, &format!("{pointer}/io/allow"))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_io_allow(allow: &[String], pointer: &str) -> Result<()> {
+    if allow.len() > 64 {
+        return Err(ValidationError::new(pointer, "at most 64 entries").into());
+    }
+    for (index, entry) in allow.iter().enumerate() {
+        if entry.is_empty() || entry.len() > 256 {
+            return Err(ValidationError::new(
+                format!("{pointer}/{index}"),
+                "must be between 1 and 256 bytes",
             )
             .into());
         }
