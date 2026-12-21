@@ -10,11 +10,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use desktop_console_core::web_origin::same_web_origin;
 use desktop_console_core::{
     resolve_config_path, start_services, stop_services, system_status, ui_snapshot, CloseBehavior,
     Progress, ServiceStatus, UiSnapshot, WebEntryView,
 };
 use serde::Serialize;
+use tauri::webview::NewWindowResponse;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// Set once the close button has started the shutdown sequence so repeated
@@ -237,11 +239,29 @@ async fn open_web_entry(app: tauri::AppHandle, id: String) -> Result<(), String>
         let _ = window.set_focus();
         return Ok(());
     }
+    let entry_url = entry.url.clone();
+    let new_window_app = app.clone();
     WebviewWindowBuilder::new(&app, WEB_WINDOW_LABEL, WebviewUrl::External(url))
         .title(&entry.title)
         .inner_size(1440.0, 900.0)
         .min_inner_size(1024.0, 640.0)
         .center()
+        // HMI pages use `window.open` for editor previews and list actions.
+        // Tauri rejects new windows by default; route same-origin requests
+        // through the one existing `web` window instead. External requests
+        // stay denied so the shell never opens an untracked WebView.
+        .on_new_window(move |requested, _features| {
+            if same_web_origin(&entry_url, requested.as_str()) {
+                if let Some(window) = new_window_app.get_webview_window(WEB_WINDOW_LABEL) {
+                    if let Err(error) = window.navigate(requested) {
+                        eprintln!("[desktop-console] navigate new web link failed: {error}");
+                    }
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            NewWindowResponse::Deny
+        })
         .build()
         .map_err(|error| error.to_string())?;
     Ok(())

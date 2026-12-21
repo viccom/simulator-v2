@@ -4,6 +4,8 @@
 //! standalone `consolectl` binary calls the same functions). Configuration is a
 //! single TOML file; all paths are relative to that file.
 
+pub mod web_origin;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
