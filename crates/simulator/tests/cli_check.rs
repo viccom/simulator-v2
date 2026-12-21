@@ -49,6 +49,64 @@ devices:
     let _ = fs::remove_file(path);
 }
 
+/// D124: `lua.io.enable` must be a valid config and `simulator check` must not
+/// run `on_init`, so an opt-in IO script never opens a socket during check.
+#[test]
+fn check_accepts_opt_in_lua_io_without_running_on_init() {
+    let dir = std::env::temp_dir().join(format!("simulator-v2-cli-lua-io-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    // Grab a port and close it: if `check` ever runs `on_init`, the connect
+    // fails and the script's assert turns the check red.
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    fs::write(
+        dir.join("io.lua"),
+        format!(
+            r#"
+function on_init(ctx)
+  local ok, err = ctx.io.tcp("plc", {{ host = "127.0.0.1", port = {closed_port} }})
+  assert(ok, err)
+end
+
+function on_tick(ctx, dt) end
+"#
+        ),
+    )
+    .unwrap();
+    let path = dir.join("plant.yaml");
+    fs::write(
+        &path,
+        r#"
+version: 1
+plant: { id: lua-io }
+simulation: { tick_ms: 20, clock: virtual, epoch_ms: 0 }
+scripts_root: "."
+rest: { enabled: false }
+lua: { io: { enable: true } }
+device_types:
+  bench:
+    default_script: io.lua
+    variables:
+      - { id: value, type: f32, kind: measurement, access: R, owner: script }
+devices:
+  - { id: dev1, type: bench }
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_simulator"))
+        .args(["check", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn check_rejects_lua_syntax_errors() {
     let dir = std::env::temp_dir().join(format!("simulator-v2-cli-lua-{}", std::process::id()));

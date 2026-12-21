@@ -308,6 +308,10 @@ dlms = ["dep:dlms-cosem-kit"]
 dlt645 = ["dep:serialport"]
 rest = ["dep:axum", "dep:tokio-stream"]
 lua = ["dep:sim-lua"]
+# D124: opt-in client IO for device scripts. TCP/UDP are always compiled into
+# sim-lua; only the serial face costs a dependency, so it stays a separate
+# feature and never enters `default` (the feature matrix asserts that).
+lua-io-serial = ["lua", "sim-lua/io-serial"]
 full = [
     "opcua",
     "modbus",
@@ -324,6 +328,7 @@ full = [
     "dlt645",
     "rest",
     "lua",
+    "lua-io-serial",
 ]
 
 [dev-dependencies]

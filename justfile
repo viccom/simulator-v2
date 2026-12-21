@@ -51,6 +51,9 @@ feature-matrix:
     # when modbus-rtu is enabled, so this lookup has to fail on default features.
     ! cargo tree -p simulator -i serialport
     cargo tree -p simulator --features modbus-rtu -i serialport
+    # D124: the Lua serial client is opt-in for the same reason, and must pull
+    # serialport only when its feature is requested.
+    cargo tree -p simulator --features lua-io-serial -i serialport
 
 m4-e2e:
     cargo test -j 2 -p simulator --test driver_manager
@@ -115,6 +118,9 @@ examples-e2e:
 # tests cover C1/C2/C5/C6 and disabled projections.
 hmi-e2e:
     cargo test -j 2 -p simulator --test hmi_adapter_e2e
+
+lua-io-e2e:
+    cargo test -j 2 -p sim-lua --features io-serial --test io_serial
 
 m7-e2e:
     cargo test -j 2 -p sim-core --test config_validation
