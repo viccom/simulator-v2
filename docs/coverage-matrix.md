@@ -13,8 +13,8 @@
   语义正确的实时数据。衡量尺度是**协议面覆盖度 + 规范正确性**，裁判是**标准第三方客户端**
   （UaExpert / snap7 / plc-comm-slmp / omron-fins / ethernetip / dlms-cosem-kit /
   iec104sim-core master）。**v1 只是覆盖度基线，不是正确性裁判。**
-- **软件功能** = v2 自身产品定义（设备对象模型、每设备 Lua 因果、feature 裁剪、
-  DriverManager 动态生命周期、动态配置、实时 only、单线程确定性、迁移工具、类型库）。
+- **软件功能** = v2 自身产品定义（设备对象模型、每设备 Lua 因果、opt-in Lua 客户端通讯、
+  feature 裁剪、DriverManager 动态生命周期、动态配置、实时 only、单线程确定性、迁移工具、类型库）。
   这部分见 §15「v2 超出 v1」，v1 没有对照物。
 
 由此推论，v1 的**实现副作用不进基线**：例如 v1 Modbus 由独立线程刷存储、比 REST 滞后一个
@@ -354,6 +354,9 @@ v2 独有能力误当成 v1 基线缺失，也为了说明 v2 为什么值得存
   带沙箱限额与 degraded 隔离（一台设备脚本出错不影响其他设备，见 `degraded.rs`），
   支持热加载并保留状态、坏脚本回滚（`deterministic_tank.rs::hot_reload_preserves_state_...`）。
   v1 完全没有脚本层因果。
+- **opt-in 的 Lua 客户端通讯**（D124/D125）：设备脚本可经 `ctx.io` 发起 TCP/UDP/串口 client
+  请求/响应（`request/send/recv`），默认关闭（`lua.io.enable`），同步 client + 绝对 deadline +
+  独立 idle gap + 出站白名单。v1 没有 Lua 层，也没有脚本出站 IO。
 - **单线程确定性 tick + seed 派生**：`simulation: {tick_ms, clock: virtual, epoch_ms}` + seed
   可复现首拍值（`differential.rs::source_values_match_v1_first_tick` 钉死）。v1 是真时钟多线程，
   结果不可复现。

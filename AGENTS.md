@@ -1,6 +1,6 @@
 # simulator-v2 — 项目规则（Codex）
 
-> 状态：M1–M6 完成（含 M6-A/M6-B 收口）；**M7 已完成**（T7.0–T7.7：D89–D94 配置 API + 内嵌零构建控制台）。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、**S7-200 PPI（s7ppi，串口）**、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、`/api/v1/config/*` CRUD、内嵌控制台、v1 迁移/差分（v2 内基线，非双跑）、设备类型库与 `simulator run`。
+> 状态：M1–M6 完成（含 M6-A/M6-B 收口）；**M7 已完成**（T7.0–T7.7：D89–D94 配置 API + 内嵌零构建控制台）。当前已有 core 模型/调度、每设备 Lua、feature matrix、DriverManager/动态 config、Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、**S7-200 PPI（s7ppi，串口）**、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE、`/api/v1/config/*` CRUD、内嵌控制台、**Lua 客户端通讯（`ctx.io`，opt-in，D124/D125）**、v1 迁移/差分（v2 内基线，非双跑）、设备类型库与 `simulator run`。
 > 本文件是项目级硬约束；`docs/architecture.md` 是设计说明。冲突时以本文件、`docs/decisions.md` 和 `docs/implementation-plan.md` 为准。
 
 ## 1. 项目定位与不变量
@@ -11,6 +11,7 @@ simulator-v2 是工业协议仿真器：用 Device/Variable 表达物理设备�
 
 - 领域模型是 `Plant → Device → Variable`；`group` 只是 Variable 的可选分组，不引入 IEC 61850 的 LD/LN/DO/DA 强制层级。
 - 每台设备一份 Lua、一个独立 VM、一份独立 `ctx.state`；脚本只能访问本设备变量，禁止跨设备 get/set。
+- Lua 出站通讯是**唯一的沙箱出网面**，且必须 opt-in：`lua.io.enable` 默认 `false`，`ctx.io` 只在启用时安装；同步 client + 绝对 deadline + 独立 `idle_gap_ms`，`request`/`send` 失败即丢弃该连接；串口面不进 `default` feature（D124/D125）。
 - 只做实时数据：不实现历史库、回填、趋势、保留策略、TSDB。
 - 不实现完整 IEC 61850（MMS/GOOSE/SV），不把 61850 字段写进 schema。
 - 不实现完整 OPC UA companion spec、History、Events、Methods、PubSub。
@@ -30,7 +31,7 @@ simulator-v2 是工业协议仿真器：用 Device/Variable 表达物理设备�
 5. `docs/status.md`
 6. `docs/verification.md`
 7. `schema/plant.schema.yaml`
-8. `../simulator/AGENTS.md`、`../rs-iot/AGENTS.md`（只读参考，不照搬 IO/MQTT/北向能力）
+8. `../simulator/AGENTS.md`、`../rs-iot/AGENTS.md`（只读参考，不照搬 IO/MQTT/北向能力；D124 的 opt-in Lua client 通讯是有意例外，不含 MQTT/HTTP/北向发布）
 
 ## 3. 目录
 
@@ -48,7 +49,7 @@ simulator-v2/
   types/                 # 设备类型模板（不是运行时加载源）
   scripts/               # 用户脚本
   crates/sim-core/       # M1：模型/值/质量/校验/调度
-  crates/sim-lua/        # M2：mlua 沙箱/ctx/physics
+  crates/sim-lua/        # M2：mlua 沙箱/ctx/physics；D124：ctx.io 客户端
   crates/simulator/      # M3+：bin/DriverManager/REST/协议 feature；M4 起含 IEC104
 ```
 
@@ -67,6 +68,8 @@ simulator-v2/
 - 清理 `target/` 前先确认没有编译在跑：`pgrep -x cargo; pgrep -x rustc; pgrep -x rust-lld`。
 - 优先 `cargo clean -p <crate>`，不要删 `~/.cargo/registry`、`~/.cargo/git`、`data/`、测试结果目录。
 - 长跑后汇报 target 占用与磁盘变化。
+- workspace 根 `[profile.dev] debug = "line-tables-only"`（2026-12-21 补齐）：保留 file:line 回溯，测试二进制约 33 MB → 16 MB；优化级别与测试行为不变。
+- 清旧代用 `cargo clean -p sim-core -p sim-lua -p simulator -p demo-host`（先加 `-n` 预览）；2026-12-21 实测回收 52.7 GiB，第三方 build 目录保留，工作区重编约 50 s，清理后 `just gate` 392 passed。
 
 ## 5. 命令与门禁
 
@@ -90,6 +93,7 @@ Feature 档：
 - `full`：全部协议 + `rest + lua`（M5 七协议与 RTU 均已注册驱动）
 - `modbus-rtu`：`["modbus", "dep:serialport"]`，只进 `full`，不进 `default`；`just feature-matrix` 单独构建该档并断言 default 档查不到 `serialport`
 - `s7-ppi`：`["dep:serialport"]`，只进 `full`，不进 `default`（与 `modbus-rtu`、`iec101` 同理由：串口面不该让默认构建拖上 serialport）。注意它**不是** `s7` 的第二面——见 D86
+- `lua-io-serial`：`["lua", "sim-lua/io-serial"]`，只进 `full`，不进 `default`（D124：`ctx.io` 的串口面；TCP/UDP 无条件编入，运行时由 `lua.io.enable` 门控，默认关闭）
 
 新增集成测试时必须同步在 `crates/simulator/Cargo.toml` 写 `[[test]] required-features`，
 否则 minimal 档会出现「三档 build 全绿但测试目标编不过」的假绿（见 `decisions.md` D53）。
@@ -101,6 +105,7 @@ M4 已完成 feature matrix + DriverManager + 动态 config API + IEC104；M5 �
 - 任务级 TDD：先写能失败的测试，再实现；测试断言行为，不写永远为真的测试。
 - 协议 e2e 使用动态端口：`127.0.0.1:0` 绑定后读实际端口；不引入新的全局固定端口表。
 - 串口测试用 `socat` pty 对（T5.8 已验证：`pty,raw,echo=0,link=...` 两端 + 裸 `File` I/O 收发帧，测试端不需要串口 crate）；只有 pty 创建失败才 SKIP 并在 `docs/verification.md` 记录原因，不得记成 pass。
+- `ctx.io`：TCP/UDP 用例（`io_tcp`/`io_udp`）跑在默认测试里；串口用 `just lua-io-e2e`（socat pty + `io-serial` feature）；`cli_check` 断言 `simulator check` 不执行 `on_init`（永不开 socket）。
 - 第三方客户端沿用 v1 dev-deps：`tokio-modbus`、`async-opcua-client`、`snap7-client`、`plc-comm-slmp`、`omron-fins`、`dlms-cosem-kit`、`iec104sim-core`；`PmuSim` 用 `SIM_PMUSIM_DIR`，缺失则 SKIP。
 python-snap7 的 PPI 互通走 `SIM_PYTHON_SNAP7_DIR`（同上 SKIP 约定，D87）：它是外部
 Python 客户端而非 Rust dev-dep，因为 python-snap7 需要 rustc ≥ 1.95 / edition 2024，

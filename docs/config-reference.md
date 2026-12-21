@@ -337,12 +337,54 @@ end
 function on_write(ctx, tag, value) return true end
 ```
 
-- 可用 `ctx:get/set/param/now/local_day_sec/set_quality`；禁止 `io/os/debug/package`。
+- 可用 `ctx:get/set/param/now/local_day_sec/set_quality`；禁止 `io/os/debug/package`；出站通讯只有 opt-in 的 `ctx.io`（§4.1）。
 - `ctx:local_day_sec()` 返回本机本地时间当日秒数（机器时区），起点取进程启动墙钟，随后随仿真时钟推进；取不到时返回 `nil`。
 - `on_write` 返回 `true` 接受；`false/nil` 拒绝。
 - 连续失败达到 `fail_threshold`：设备 degraded，保持最后值并置 Bad，写拒绝；
   reload/restart 恢复。
 - `params` 放实例差异（额定流量、面积等），不要复制修改脚本。
+
+### 4.1 客户端通讯（`lua.io`，D124/D125）
+
+默认关闭。开启后脚本可在 `on_init`/`on_tick` 内经 `ctx.io` 打开命名的 TCP/UDP/串口
+**client** 连接。
+
+```yaml
+lua:
+  io:
+    enable: true
+    timeout_ms: 200      # 单次 request/send/recv 的绝对 deadline（1–60000）
+    idle_gap_ms: 20      # 收到首字节后判定帧结束的静默间隔（1–60000，运行时 ≤ timeout）
+    max_connections: 8   # 每设备命名连接上限（1–64）
+    allow: []            # 出站白名单；空 = 不限制
+```
+
+`device.lua.io` 可按设备覆盖（例如整厂关闭、单台设备开启）。字段：
+
+| 字段 | 默认 | 说明 |
+|---|---:|---|
+| `enable` | false | 是否安装 `ctx.io` |
+| `timeout_ms` | 200 | 绝对 deadline；也 cap `connect_timeout_ms` |
+| `idle_gap_ms` | 20 | 首字节后的帧尾静默间隔 |
+| `max_connections` | 8 | 每设备命名连接上限 |
+| `allow` | `[]` | 空数组不限制；非空时含 `/` 的条目匹配串口路径，其余匹配 `host:port`，支持 `*`/`?` |
+
+```lua
+ctx.io.tcp("plc", { host = "127.0.0.1", port = 502, connect_timeout_ms = 500 })
+ctx.io.udp("meter", { host = "127.0.0.1", port = 9000 })
+ctx.io.serial("line", { path = "/dev/ttyUSB0", baud = 9600, data_bits = 8,
+                        parity = "none", stop_bits = 1 })
+local resp, err = ctx.io.request("plc", frame, 100, 20)   -- 失败返回 nil, err
+ctx.io.send("plc", frame)
+ctx.io.recv("plc", 100, 4096)
+ctx.io.close("plc")
+ctx.io.connections()
+```
+
+- 连接名 1–64 字节；连接存在 Rust 侧注册表（不进 `ctx.state`），热重载保留，
+  `reset_state: true` 成功 reload 后关闭。
+- `request`/`send` 失败即丢弃该连接，避免迟到回包被下一次请求误收；重连 = 再次同名构造。
+- 串口 `open` 在 helper 线程执行，最多等 5s；坏驱动下该线程可能滞留，脚本应退避重连。
 
 ## 5. 设备类型库
 

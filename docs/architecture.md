@@ -261,12 +261,13 @@ DataValue {
 | `ctx:random()` | 每设备 seed 的随机数 |
 | `ctx:log(level, fmt, ...)` | 结构化日志，带设备/脚本字段 |
 | `ctx:emit(event, data)` | 设备事件（供 SSE/测试观察，不跨设备） |
+| `ctx.io` | opt-in 客户端通讯（D124/D125）：`tcp/udp/serial/request/send/recv/close/connections`，见 §5.5 的 opt-in 客户端通讯 |
 
 **v2.0 不提供跨设备 get/set。** 脚本只能访问本设备变量；加载期和运行期都拒绝跨设备引用。
 
 ### 5.5 沙箱与错误
 
-- `mlua` 0.12，Lua 5.4 vendored；库裁剪为 `TABLE | STRING | MATH | COROUTINE`，禁止 `io/os/debug/package`。
+- `mlua` 0.12，Lua 5.4 vendored；库裁剪为 `TABLE | STRING | MATH | COROUTINE`，禁止 `io/os/debug/package`；唯一的出站通讯面是显式 opt-in 的 `ctx.io`（D124）。
 - 指令 hook 防死循环；内存限额；单回调超时；Rust panic 转 Lua 错误。
 - 脚本错误：设备标记 `degraded`，输出保持最后值并置 `Bad`（脚本主动标记越限用 `Uncertain`），其他设备不受影响。
 - 脚本日志带 `device`、`script`、`line` 字段；错误计数进入设备状态。
@@ -280,9 +281,36 @@ Lua 运行参数：顶层 `lua` 是默认值，`device.lua` 覆盖。
 | `callback_timeout_ms` | 1000 | 单次 `on_init/on_tick/on_write` 预算 |
 | `fail_threshold` | 3 | 连续回调失败达到该次数后进入 degraded |
 | `watch` | true | 是否监听脚本文件变化并热加载 |
+| `io.enable` | false | 是否安装 `ctx.io`（D124）；可在 `device.lua.io` 按设备覆盖 |
+| `io.timeout_ms` | 200 | 单次 `request/send/recv` 的绝对截止时间（1–60000），也 cap `connect_timeout_ms` |
+| `io.idle_gap_ms` | 20 | 收到首字节后判定帧结束的静默间隔（1–60000，运行时取 `min(idle, timeout)`） |
+| `io.max_connections` | 8 | 每设备命名连接上限（1–64） |
+| `io.allow` | `[]` | 出站白名单；空 = 不限制；含 `/` 匹配串口路径，其余匹配 `host:port`（`*`/`?` 通配） |
 
 进入 degraded 后停止调用 `on_tick`，保持最后值并置 `Bad`，写请求拒绝；恢复途径有三条：
 单设备脚本热加载（`POST /api/v1/devices/{id}/reload`，D81）、配置 reload、或进程重启（§7.3）。
+
+#### opt-in 客户端通讯（D124）
+
+`lua.io.enable: true` 后，脚本可在 `on_init`/`on_tick` 中打开命名的 TCP/UDP/串口客户端连接：
+
+```lua
+ctx.io.tcp("plc", { host = "127.0.0.1", port = 502 })
+local resp, err = ctx.io.request("plc", frame, 100)
+ctx.io.udp("meter", { host = "127.0.0.1", port = 9000 })
+ctx.io.serial("line", { path = "/dev/ttyUSB0", baud = 9600 })
+```
+
+- 方法：`tcp/udp/serial(name, opts)`、`request(name, frame, timeout_ms?, idle_gap_ms?)`、`send(name, frame, timeout_ms?)`、`recv(name, timeout_ms?, max_len?)`、`close(name?)`、`connections()`；连接名 1–64 字节。
+- `timeout_ms` 是**绝对 deadline**：首字节最多等到 deadline，后续字节以 `idle_gap_ms` 判帧尾；慢速/流式对端到 deadline 即返回错误（半帧报 `timeout with partial response`），不会拖住 tick 循环。
+- IO 失败返回 `nil, err`，**不抛 Lua 错误**；`request`/`send` 失败即**移除该连接**（迟到的回包不会被下一次请求误收），脚本再次同名构造即重连；`recv` 超时不移除。
+- 连接保存在 Rust 侧 per-device 命名注册表（同名幂等复用）；热重载成功保留，`reset_state: true` 成功 reload 后关闭（失败的 reload 不动旧连接）。
+- `allow` 非空时：TCP/UDP 同时匹配字面 `host:port` 与解析出的 `ip:port`；串口匹配路径通配；不匹配返回 `not allowed`。
+- 多地址解析：TCP 逐个地址尝试（共享 deadline），UDP 按地址族绑定。
+- 串口 `open` 在 helper 线程执行，宿主最多等 5s；超时后线程可能仍在驱动里阻塞，脚本应退避重连、不要每拍重开。串口面依赖 `sim-lua/io-serial`，未编入时 `ctx.io.serial` 返回明确错误。
+- 主机名 DNS 解析发生在 connect 之前，不受 timeout 约束，现场建议直接写 IP；UDP 单包上限 64 KiB，`recv` 超过 `max_len` 返回错误而不是静默截断。
+- `on_write` 内禁止 `ctx.io`（与 `ctx:set` 同一约束），写路径不会被网络阻塞。
+- `simulator check` 的 dry-run 不安装 `ctx`，因此永不打开 socket（延续 D84）。
 
 ### 5.6 热加载
 

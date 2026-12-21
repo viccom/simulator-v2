@@ -8,11 +8,11 @@
 | 项 | 值 |
 |---|---|
 | 当前 milestone | **M1–M7 全部 done**：M7 配置 API + 内嵌控制台（T7.0–T7.7 完成；T7.8 Phase 2 未立项） |
-| 当前 task | **D116 OPC UA 发布节拍修复 done（2026-12-19）**：vendor `async-opcua-server 0.19.0` `run_subscription_ticks`/`periodic_tick` 改用调度时刻（D114 同源第二处）；回归测试 `opcua_publish_cadence` 未修 190/250 → 修复 250/250；跨仓 e2e（rs-iot `opcuaClient` 订阅本仓 100K 点、`publishing_interval=1000`、60 s）修复前 92.84% → 修复后 **1K/10K/100K 全部 100.0000%**。订正 D114「queue_size=1 丢在客户端队列」的误判（真因是发布节拍）。上游 PR #336 已追加该修复。<br>↓ 上一条：<br>**D115 T8.2 九个协议面 100K 量级压测 done（2026-12-19）**：先修加载期——S7/MELSEC/IEC101/IEC104 的 1000×100 夹具原要 11–21 s 才能通过 `check`（O(n²) 映射重叠校验 / IOA 分配），新增 `sim-core::IntervalSet` + 四个 `validate_maps` 改分桶排序，修后 **0.56–1.92 s**（守卫 `iec_map_scale`/`protocol_map_scale` 先红后绿）。吞吐（release 15 s/面）：S7 **979,942 reads/s**（全表 102 ms）、MELSEC **2,325,351 reads/s**、FINS node-1 **3,236,624 reads/s**、EIP 单 tag 15,634/s、DLMS 25,005/s、DLT645 29,841/s、PMU 2000 相量 **100,604 值/s**；IEC104 自发上送 **479,575 obj/s = 上限 96%**（口径：100K/push）。串口面只报加载期（pty 无真实线速）。工具箱：生成器扩到 12 面，`bench.py fixture` 打印探针命令，smoke 18 夹具。顺带修掉 `iec104_flow` 测试主站 N(R) 溢出。`just gate` EXIT=0。详见 decisions.md D115、verification.md D115。<br>↓ 上一条：<br>**D114 OPC UA 采样节拍修复 done（2026-12-19）**：vendor `async-opcua-server 0.19.0` 一行改 `into_std()`，reads 100%，`queue_size=10` 通知 99.8%；上游 PR #336。 |
+| 当前 task | **D125 D124 审查修复 done（2026-12-21）**：Lua client 通讯 P0/P1/P2 修复（绝对 deadline + idle gap、失败丢弃连接、多地址、串口 open 5s、reload 顺序、UDP 截断、名字校验、按设备开关、allowlist）；`just gate` 392 passed。<br>↓ 上一条：<br>**D116 OPC UA 发布节拍修复 done（2026-12-19）**：vendor `async-opcua-server 0.19.0` `run_subscription_ticks`/`periodic_tick` 改用调度时刻（D114 同源第二处）；回归测试 `opcua_publish_cadence` 未修 190/250 → 修复 250/250；跨仓 e2e（rs-iot `opcuaClient` 订阅本仓 100K 点、`publishing_interval=1000`、60 s）修复前 92.84% → 修复后 **1K/10K/100K 全部 100.0000%**。订正 D114「queue_size=1 丢在客户端队列」的误判（真因是发布节拍）。上游 PR #336 已追加该修复。<br>↓ 上一条：<br>**D115 T8.2 九个协议面 100K 量级压测 done（2026-12-19）**：先修加载期——S7/MELSEC/IEC101/IEC104 的 1000×100 夹具原要 11–21 s 才能通过 `check`（O(n²) 映射重叠校验 / IOA 分配），新增 `sim-core::IntervalSet` + 四个 `validate_maps` 改分桶排序，修后 **0.56–1.92 s**（守卫 `iec_map_scale`/`protocol_map_scale` 先红后绿）。吞吐（release 15 s/面）：S7 **979,942 reads/s**（全表 102 ms）、MELSEC **2,325,351 reads/s**、FINS node-1 **3,236,624 reads/s**、EIP 单 tag 15,634/s、DLMS 25,005/s、DLT645 29,841/s、PMU 2000 相量 **100,604 值/s**；IEC104 自发上送 **479,575 obj/s = 上限 96%**（口径：100K/push）。串口面只报加载期（pty 无真实线速）。工具箱：生成器扩到 12 面，`bench.py fixture` 打印探针命令，smoke 18 夹具。顺带修掉 `iec104_flow` 测试主站 N(R) 溢出。`just gate` EXIT=0。详见 decisions.md D115、verification.md D115。<br>↓ 上一条：<br>**D114 OPC UA 采样节拍修复 done（2026-12-19）**：vendor `async-opcua-server 0.19.0` 一行改 `into_std()`，reads 100%，`queue_size=10` 通知 99.8%；上游 PR #336。 |
 | 下一个动作 | **M8 基本收口（2026-12-19；T8.1/T8.2/T8.3/T8.4/T8.6 done，T8.5 pending）**：T8.2 已由 D115 落表；剩余未测：EIP/DLMS/DLT645 批量读上限（客户端 API 限制）、多客户端并发、除 S7 外各面的 10 分钟 RSS soak、串口面真机线速。上游 PR #336（已含 SyncSampler + 发布节拍两处修复）待合并/发版，合并后按 PATCH.md 删除 vendor。T8.5 Lua 多 worker 分片（P3，未排期）。见 `implementation-plan.md` §13；工具箱入口 `scripts/capacity-bench/`。<br>↓ 旧条目：<br>Phase 2 候选：Lua 在线编辑、日志 SSE、degraded 查询、按驱动增量应用、模板库管理（T7.8，未立项） |
 | 阻塞 | 无（T8.6 已于 D109 修复，T8.2 的 Modbus 档阻塞解除）。 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
-| 门禁 | **D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
+| 门禁 | **D125（2026-12-21）**：`just gate` **EXIT=0**（392 passed）；`io_tcp` 13 / `io_udp` 3 / `io_serial` 2 / `config_validation` 6。<br>↓ 上一条：<br>**D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
 
 ### 2026-12-20 / 光伏与净水昼夜相位改取本机本地时间（done）
 
@@ -21,6 +21,31 @@
 - `pv_model` 跨零点检测改为按共享时钟回绕，`energy_today` 归零；06:00–18:00 日照窗口不变。
 - 验证：`demo_time_injection` **5/5**（21:00 辐照/出力 0、09:00 非 0、本地时间不可用回退 12:00、两脚本同相位、23:59→00:01 电量归零）；`just gate` **EXIT=0**；实机 21:39 启动 30 s 采样辐照/AC 均为 0（sim 30.2 s / 墙钟 30 s，约 1.007:1）。
 - 演示包：`demo-output/simulator-demo-windows-pvclock.zip`（新包，旧 zip 未改）。详见 `verification.md` 同日条目。
+
+### 2026-12-21 / Lua client 模式通讯（D124，done）
+
+- `lua.io`（`enable` 默认 false、`timeout_ms` 200、`max_connections` 8）+ `ctx.io`：`tcp/udp/serial/request/send/recv/close/connections`。同步阻塞、失败返回 `nil, err`、`on_write` 内拒绝；连接存 Rust 侧 per-device 命名注册表，热重载保活、`reset_state` 时关闭。
+- 串口面在 `sim-lua/io-serial`（只进 `full`，不进 `default`）；TCP/UDP 用 `std::net`，零新增依赖。`simulator check` 的 dry-run 不安装 `ctx`，永不打开 socket。
+- 验证：`just gate` **EXIT=0 / 378 passed / 0 failed**；`io_tcp` 6、`io_udp` 1、`io_serial` 1（socat pty）、`config_validation` 4、`cli_check` 4、full `--lib` 242；`cargo tree` 断言 default 无 serialport、`lua-io-serial` 拉入 serialport。详见 `verification.md` 同日条目。
+- **未覆盖**：`on_data` 被动帧、endpoint allowlist、自动重连、真机串口线速；`just feature-matrix` 在 HEAD 既有的 `protocol_capacity.rs:109/414` clippy 上失败（D115 引入，本次未修）。
+
+### 2026-12-21 / D124 深度审查修复（D125，done）
+
+- P0：`timeout_ms` 改绝对 deadline + 新增 `idle_gap_ms`（默认 20），trickle/流式对端不再能拖住 tick 线程；成功 `request` 的尾巴从 200ms 降到 20ms。
+- P1：`request`/`send` 失败即移除连接（迟到回包不会被下一次请求消费）；TCP 多地址逐试 + UDP 按地址族绑定；串口 open 放 helper 线程 + 5s 超时。
+- P2：失败的 `reset_state` reload 不再清空旧连接；UDP 缓冲 64 KiB、`recv` 超 `max_len` 报错；连接名校验 1–64 字节；`device.lua.io` 可按设备覆盖；新增 `lua.io.allow` 出站白名单。
+- 验证：`just gate` **EXIT=0 / 392 passed / 0 failed**；`io_tcp` 13、`io_udp` 3、`io_serial` 2、`config_validation` 6；`lua-io-e2e` 2；`cargo tree` 断言 default 无 serialport。详见 `verification.md` 同日条目。
+
+### 2026-12-21 / dev profile 对齐 line-tables-only（done）
+
+- workspace 根新增 `[profile.dev] debug = "line-tables-only"`（与其他 Rust 仓库一致）：保留 file:line 回溯，优化级别与测试行为不变。
+- 实测 `io_tcp` 测试二进制 **33 MB → 16 MB（约 -55%）**；`just gate` **EXIT=0 / 392 passed / 0 failed**。
+- target 因旧代产物仍在 56 GB → 62 GB（磁盘 131 GB → 125 GB 可用）；清理旧代可回收，需另行执行 `cargo clean`（会触发重编）。
+
+### 2026-12-21 / 清理旧代 target（done）
+
+- `cargo clean -p sim-core -p sim-lua -p simulator -p demo-host`（先 `-n` 预览 94.5 GiB，实际回收 52.7 GiB）；第三方 build 目录保留（272 个），工作区重编约 50 s（`async-opcua` 因 fingerprint 重编一次）。
+- 清理后 `just gate` **EXIT=0 / 392 passed**；target **62 GB → 15 GB**，磁盘可用 **125 GB → 172 GB**。
 
 ## 2. 里程碑
 

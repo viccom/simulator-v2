@@ -1,6 +1,6 @@
 # simulator-v2 实施计划
 
-> 状态：M1–M5 完成（T5.11 final gate 通过）。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
+> 状态：M1–M7 完成（T5.11 / T7.7 final gate 通过）；T8 容量与性能收口进行中（T8.5 未排期）。本文是可执行任务清单，不是设计说明；设计见 `architecture.md`。
 > 执行方式：逐任务 TDD；每任务更新 `status.md` 与 `verification.md`；每 milestone 跑完整门禁。
 > 未决项按 `decisions.md` 默认值裁决，不请求人工确认。
 
@@ -13,6 +13,7 @@ v2.0 的目标是“v1 十协议能力 + 设备对象模型 + 每设备 Lua + �
 - IEC 61850 MMS/GOOSE/SV 或完整 61850 建模。
 - 完整 OPC UA companion spec / History / Events / Methods / PubSub。
 - Web 大屏、云、多租户、认证体系。
+- 例外（D124/D125）：设备脚本可 opt-in 发起 TCP/UDP/串口 **client** 通讯；默认关闭，不包含 MQTT/HTTP/北向发布。
 
 协议阶段：
 
@@ -1182,6 +1183,7 @@ D93（设备 `enabled` 与协议投影范围）、D94（配置校验、路径与
 | T8.4 | 压低 Lua 每设备每轮 ≈68 µs 的调用固定开销（**D104 剖析 + D105 实施完成**） | **P1** | done |
 | T8.5 | Lua 因果的**设备分片多 worker**（未来扩展；默认仍单线程，未排期） | P3 | pending |
 | T8.6 | **Modbus 地址表构建超线性**：`ModbusMap::build` 每点 sort + 线性扫，100K 点无法加载（**D109 已修：有序区间表 + 二分，100K 加载 1.06s**） | **P1** | done |
+| T8.7 | Lua 设备脚本 opt-in 客户端通讯（TCP/UDP/串口，D124）与深度审查修复（D125：绝对 deadline、独立 idle gap、失败丢弃连接、多地址、串口 open 超时、按设备开关、allowlist） | **P1** | done（2026-12-21） |
 
 ### T8.1 日志 sink（P0，D106 已完成）
 

@@ -2,7 +2,7 @@
 
 工业协议仿真器 v2：以**设备对象**而不是**扁平点表**为第一实体，用每台设备一份 Lua 脚本表达点位因果，并保持实时、轻量的定位。
 
-当前阶段：**M1–M6 全部完成（M6-B 已收口：T6.4 / T6.12 / T6.13 / T6.2 / T6.14 / T6.9）**：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、S7-200 PPI（s7ppi）、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库；M5 final gate 与 M6-A（IEC104 链路监督 + 伪确认码、OPC UA 安全面 + 订阅）gate 均通过。已初始化本地 git（`main`，无 remote）。
+当前阶段：**M1–M7 全部完成**（M7：配置 API + 内嵌控制台；M6-B 已收口）：core 模型/调度 + 每设备 Lua + feature matrix + DriverManager/动态 config + Modbus TCP/RTU、OPC UA、IEC104/101、PMU、S7、S7-200 PPI（s7ppi）、EtherNet/IP、MELSEC、FINS、DLMS、REST/SSE + v1 迁移/差分 + 设备类型库 + **Lua 客户端通讯（`ctx.io`，opt-in，D124/D125）**；M5 final gate 与 M6-A gate 均通过。已初始化本地 git（`main`，无 remote）。
 
 - 架构设计：[docs/architecture.md](docs/architecture.md)
 - 配置参考：[docs/config-reference.md](docs/config-reference.md)
@@ -49,6 +49,7 @@
   `docs/config-reference.md` §2.3b），订阅/monitored item 已验证可用（D75）。
   **默认可用面仍是 none + anonymous**——要加密与账号必须显式配置。
 - `PmuSim` 第三方互操作未跑（不在工作区）；PMU 自构帧 e2e 已实跑。
+- **Lua 客户端通讯是 opt-in 的同步 client**（D124/D125）：`lua.io.enable` 默认关闭；`request` 是绝对 deadline + 独立 `idle_gap_ms`，失败即丢弃连接；串口 `open` 最多等 5s（坏驱动仍可能滞留 helper 线程）；无 `on_data` 被动帧、无自动重连、无 HTTP/MQTT。
 
 完整清单见 `docs/status.md` §6 与 `docs/implementation-plan.md` §9（M6 backlog）。
 
@@ -74,6 +75,40 @@ cargo run -j 2 -p simulator --features modbus-rtu -- run <your-plant.yaml>
 ```bash
 socat -d -d pty,raw,echo=0,link=/tmp/slave pty,raw,echo=0,link=/tmp/master
 ```
+
+## Lua 客户端通讯（D124）
+
+设备脚本可以 opt-in 发起 TCP/UDP/串口 **client** 通讯；默认关闭，`lua.io.enable: true` 才安装 `ctx.io`。
+
+```yaml
+lua:
+  io:
+    enable: true
+    timeout_ms: 200      # 单次 request/send/recv 的绝对 deadline
+    idle_gap_ms: 20      # 收到首字节后判定帧结束的静默间隔
+    max_connections: 8   # 每设备命名连接上限
+    allow: []            # 出站白名单；空 = 不限制
+```
+
+```lua
+function on_init(ctx)
+  ctx.io.tcp("plc", { host = "127.0.0.1", port = 502 })
+end
+
+function on_tick(ctx, dt)
+  local frame = string.pack(">I4", 0x01020304)
+  local resp, err = ctx.io.request("plc", frame, 100)
+  if resp then
+    ctx:set("power", string.unpack(">I4", resp))
+  end
+end
+```
+
+- 方法：`tcp/udp/serial(name, opts)`、`request(name, frame, timeout_ms?, idle_gap_ms?)`、`send`、`recv`、`close`、`connections`。
+- IO 失败返回 `nil, err`，不抛 Lua 错误；`request`/`send` 失败即丢弃该连接（重连 = 再次同名构造）。
+- `allow` 非空时只放行匹配条目：含 `/` 的条目匹配串口路径（`/dev/ttyUSB*`），其余匹配 `host:port`（`127.0.0.1:502`、`192.168.1.*:502`、`*:502`），支持 `*`/`?`。
+- 串口面需要 `lua-io-serial` feature（只在 `full`，不进 `default`）；未编入时 `ctx.io.serial` 返回明确错误。
+- 完整语义见 `docs/architecture.md` §5.5 与 `docs/config-reference.md` §4.1；决策见 D124/D125。
 
 ## 从 v1 迁移
 

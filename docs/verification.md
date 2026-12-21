@@ -4077,3 +4077,204 @@ wall_end=2026-12-20 21:39:52 CST
 **完整门禁**：`just gate` **EXIT=0**（workspace 全测试 + web-test 13 + schema-check +
 desktop-console 23）。**Windows 包**：`demo-output/simulator-demo-windows-pvclock.zip`，
 新包不覆盖旧 zip；sha256 见包旁 `.sha256` 与最终汇报。
+
+## 2026-12-21 Lua client 模式通讯（D124）
+
+**改动**：新增 `crates/sim-lua/src/io.rs`；`ctx.rs`/`device.rs` 接线；`sim-core` 的
+`IoCfg` + schema + validate；`sim-lua/io-serial` 与 `simulator/lua-io-serial` feature。
+
+**定向测试**：
+
+```text
+$ cargo test -j 2 -p sim-lua --test io_tcp --test io_udp
+running 6 tests
+test the_io_namespace_is_absent_when_disabled ... ok
+test the_io_namespace_is_rejected_from_on_write ... ok
+test tcp_request_round_trips_bytes_and_parses_them ... ok
+test the_connection_limit_is_enforced_per_device ... ok
+test reload_keeps_named_connections ... ok
+test tcp_request_returns_nil_and_an_error_when_the_peer_never_answers ... ok
+test result: ok. 6 passed; 0 failed
+running 1 test
+test udp_request_round_trips_one_datagram ... ok
+test result: ok. 1 passed; 0 failed
+
+$ cargo test -j 2 -p sim-lua --features io-serial --test io_serial
+running 1 test
+test serial_request_round_trips_over_a_pty_pair ... ok
+test result: ok. 1 passed; 0 failed
+
+$ cargo test -j 2 -p sim-core --test config_validation
+running 4 tests
+test result: ok. 4 passed; 0 failed
+
+$ cargo test -j 2 -p simulator --test cli_check
+running 4 tests
+test check_accepts_opt_in_lua_io_without_running_on_init ... ok
+test result: ok. 4 passed; 0 failed
+```
+
+**feature 矩阵断言**（`lua-io-serial` 只在显式开启时拉入 `serialport`）：
+
+```text
+$ cargo tree -p simulator -i serialport            # default：命令失败 = 未编入
+$ cargo tree -p simulator --features modbus-rtu -i serialport
+serialport v4.10.1
+└── simulator v0.1.0
+$ cargo tree -p simulator --features lua-io-serial -i serialport
+serialport v4.10.1
+└── sim-lua v0.1.0
+    └── simulator v0.1.0
+$ cargo test -j 2 -p simulator --features full --lib
+test result: ok. 242 passed; 0 failed
+```
+
+**完整门禁**：
+
+```text
+$ just gate
+EXIT=0
+passed=378 failed=0
+```
+
+日志 `/tmp/simv2-gate.log`；最终代码复跑 `/tmp/simv2-gate-final.log`，同为
+**EXIT=0 / 378 passed / 0 failed**。`iec104sim-core` 的 2 条 rustls 弃用警告来自第三方
+dev-dep，非本次改动。
+
+**已知未通过（既有，非本次引入）**：`just feature-matrix` 在
+`cargo clippy -p simulator --features full --all-targets -- -D warnings` 失败：
+
+```text
+crates/simulator/tests/protocol_capacity.rs:109  match_result_ok
+crates/simulator/tests/protocol_capacity.rs:414  needless_borrows_for_generic_args
+```
+
+该文件最后由 `ec44527`（D115）引入，本次未修改（`git status` 不含该文件）；矩阵的其余
+步骤（minimal/default/full/modbus-rtu 构建、full `--lib`、`cargo tree` 断言）已单独跑通。
+**未修**，按「范围外只记录」处理。
+
+**未验证**：真机串口（本机无物理 RTU，仅 socat pty）；`on_data` 被动帧、endpoint
+allowlist、自动重连未实现（不在 D124 范围）。
+
+## 2026-12-21 D124 审查修复（D125）
+
+**改动**：`crates/sim-lua/src/io.rs` 重写超时/成帧/失效连接/多地址/allowlist/名字校验；
+`sim-core` 新增 `IoOverrideCfg` 与 `idle_gap_ms`/`allow`；`device.rs` 调整 reload 清理顺序；
+schema 与 `docs/architecture.md` 同步。
+
+**回归测试**：
+
+```text
+$ cargo test -j 2 -p sim-lua --test io_tcp
+running 13 tests
+test result: ok. 13 passed; 0 failed
+
+$ cargo test -j 2 -p sim-lua --test io_udp
+running 3 tests
+test result: ok. 3 passed; 0 failed
+
+$ cargo test -j 2 -p sim-lua --features io-serial --test io_serial
+running 2 tests
+test result: ok. 2 passed; 0 failed
+
+$ cargo test -j 2 -p sim-core --test config_validation
+running 6 tests
+test result: ok. 6 passed; 0 failed
+
+$ cargo test -j 2 -p simulator --test cli_check
+running 4 tests
+test result: ok. 4 passed; 0 failed
+```
+
+**P0 复现与修复后**（`/tmp` 同构程序 + 回归用例）：
+
+```text
+修复前 trickle：50 bytes / 20ms 间隔 / 50ms 超时 -> elapsed 1006ms
+修复后用例 trickle_peer_is_cut_off_by_the_total_deadline：
+  120ms deadline，返回 timeout with partial response，elapsed < 600ms（实测 ~120ms）
+
+修复前 idle 尾巴：4 bytes 立即回包 / 200ms 超时 -> elapsed 207ms
+修复后用例 request_tail_is_the_idle_gap_not_the_total_timeout：
+  断言 elapsed < 250ms（实测 ~20ms）
+
+修复前迟到回包：request1 超时后 request2 返回 "OLD"
+修复后用例 a_timed_out_request_drops_the_connection_and_never_reuses_a_late_reply：
+  request2 返回 no connection named，重连后 request3 返回 "NEW"
+```
+
+**完整门禁**：
+
+```text
+$ just gate
+EXIT=0
+passed=392 failed=0
+
+$ just lua-io-e2e
+running 2 tests
+test result: ok. 2 passed; 0 failed
+
+$ cargo tree -p simulator -i serialport              # default：命令失败 = 未编入
+$ cargo tree -p simulator --features lua-io-serial -i serialport
+serialport v4.10.1
+└── sim-lua v0.1.0
+    └── simulator v0.1.0
+```
+
+`just gate` 日志 `/tmp/simv2-gate-d125.log`。`just feature-matrix` 仍受既有
+`protocol_capacity.rs:109/414` clippy 阻塞（D115 引入，未修，见上条记录）；矩阵其余步骤
+（含上述 `cargo tree` 断言）已跑通。
+
+## 2026-12-21 dev profile 对齐（line-tables-only）
+
+```text
+$ grep -A 3 '^\[profile.dev\]' Cargo.toml
+[profile.dev]
+# 与工作区其他 Rust 仓库一致：保留 file:line 回溯，去掉变量/类型调试信息，
+# 显著压低测试二进制与 target 占用；优化级别与测试行为不变。
+debug = "line-tables-only"
+
+$ just gate
+EXIT=0
+passed=392 failed=0
+
+$ find target/debug/build/sim-lua -name 'io_tcp-*' -type f ! -name '*.d' -exec du -h {} \; | sort -h | tail -3
+16M  .../io_tcp-c1f41ce6bfa32255      # 新：line-tables-only
+33M  .../io_tcp-da561704133a4b63      # 旧：full debuginfo
+35M  .../io_tcp-73010bea46b60206      # 旧：full debuginfo
+```
+
+结论：profile 生效，同一测试二进制约 **-55%**。target 56 GB → 62 GB 是**旧代产物仍在**
+（cargo 不回收上一代），磁盘 131 GB → 125 GB 可用；清理旧代需 `cargo clean`，会触发重编。
+
+## 2026-12-21 清理旧代 target（只清工作区包）
+
+```text
+$ pgrep -x cargo; pgrep -x rustc; pgrep -x rust-lld
+（无输出 = 没有编译在跑）
+
+$ cargo clean -p sim-core -p sim-lua -p simulator -p demo-host -n
+     Summary 57431 files, 94.5GiB total
+warning: no files deleted due to --dry-run
+
+$ cargo clean -p sim-core -p sim-lua -p simulator -p demo-host
+     Removed 51767 files, 52.7GiB total
+
+$ du -sh target
+9.3G    target        # 清理前 62G
+$ df -h /home/ncpe | tail -1
+... 177G 可用           # 清理前 125G
+
+$ ls target/debug/build | wc -l
+272                     # 第三方 build 目录保留
+$ cargo build -j 2 --workspace
+   Compiling async-opcua v0.19.0
+   Compiling simulator v0.1.0
+    Finished `dev` profile ... in 49.93s
+
+$ just gate
+EXIT=0
+passed=392 failed=0
+```
+
+结论：只清工作区包，第三方依赖保留；`async-opcua` 因 fingerprint 重编一次，其余复用。
+清理后 target 62 GB → 15 GB（gate 重编测试二进制后），磁盘可用 125 GB → 172 GB。

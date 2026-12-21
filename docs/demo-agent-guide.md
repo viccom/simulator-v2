@@ -144,7 +144,7 @@ curl -s $B/api/rsiot/api/v1/screens         # 11) 画面族；scenes / symbols �
 | 想做的事 | 为什么不行 | 可行的替代 |
 |---|---|---|
 | 新增协议从站（Modbus / OPC UA / IEC104 / S7 / EIP / …） | 演示包只编译了 `rest` + `lua`：`GET /api/v1/features` 返回 `["rest","lua"]`；`GET /api/v1/config/protocols` 里全部 `compiled: false`。往 `plant.yaml` 加 `drivers` 不会启动任何协议面 | 只做 REST / HMI 面；需要协议从站请用完整版 simulator |
-| 新增 Lua 内置 API、改沙箱/超时实现 | `sim-lua` 编译在 `bin/simulator` 里 | 只能用现有 `ctx` API + 纯 Lua；限制只能通过 `plant.yaml` 的 `lua:` 调参数 |
+| 新增 Lua 内置 API、改沙箱/超时实现 | `sim-lua` 编译在 `bin/simulator` 里 | 只能用现有 `ctx` API + 纯 Lua；限制只能通过 `plant.yaml` 的 `lua:` 调参数。`ctx.io` 的 TCP/UDP 面可经 `lua.io.enable` 开启（串口需 `io-serial` feature） |
 | 新增底层图元（`vue` / `custom-svg` / `svg` 组件） | 图元注册表编译在 `web/hmi/assets/*.js` 里；`tag` 未注册时渲染为「未注册图元」占位框 | 用现有图元组合（§5），或写 `seed/symbols` 组合模板 |
 | 修改 HMI 行为 / 路由 / 主题 / 登录逻辑 / 编辑器功能 | 前端是压缩构建产物，手改不可维护、无法验证 | 只改种子数据；要改行为必须换整份 `web/hmi/` 构建产物 |
 | 修改 demo-host 的路由、认证、聚合逻辑 | 编译在 `bin/demo-host` | — |
@@ -263,8 +263,9 @@ function on_stop(ctx) end          -- 可选：不能写模型
 | `ctx:local_day_sec()` | 本机本地时间当日秒数（0..86399，机器时区；随仿真时钟推进） |
 | `ctx:random()` | `[0, 1)` 随机数（种子化） |
 | `ctx:log(level, ...)` | 写 stderr（`level` 如 `"info"`） |
+| `ctx.io` | **opt-in**（`lua.io.enable`，默认关闭）：TCP/UDP/串口 client，`request/send/recv/close`；见 `docs/config-reference.md` §4.1 |
 
-**沙箱与限制**：只开放 Lua 标准库 `table / string / math / coroutine`；没有 `io` / `os` / `package` / `debug`。
+**沙箱与限制**：只开放 Lua 标准库 `table / string / math / coroutine`；没有 `io` / `os` / `package` / `debug`；唯一的出站通讯面是显式 opt-in 的 `ctx.io`（默认关闭，D124/D125）。
 `require("name")` 只允许加载 `scripts/lib/<name>.lua`（`.` 转 `/`，禁止 `..` 与绝对路径）。
 默认：内存 32 MB、每回调 1,000,000 条指令（每次 `on_init`/`on_tick`/`on_write` 前重置计数）、
 回调超时 1000 ms、连续失败 3 次 → 设备降级。
