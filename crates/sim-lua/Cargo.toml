@@ -17,3 +17,8 @@ default = []
 # build (the workspace feature matrix asserts default has no serialport).
 io-serial = ["dep:serialport"]
 
+[[test]]
+name = "io_serial"
+path = "tests/io_serial.rs"
+required-features = ["io-serial"]
+
