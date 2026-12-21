@@ -14,6 +14,11 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
 
+[profile.dev]
+# 与工作区其他 Rust 仓库一致：保留 file:line 回溯，去掉变量/类型调试信息，
+# 显著压低测试二进制与 target 占用；优化级别与测试行为不变。
+debug = "line-tables-only"
+
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
