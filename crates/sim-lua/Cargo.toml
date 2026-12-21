@@ -9,3 +9,11 @@ rust-version.workspace = true
 sim-core.workspace = true
 mlua.workspace = true
 thiserror.workspace = true
+serialport = { workspace = true, optional = true }
+
+[features]
+default = []
+# D124: serial client IO pulls `serialport`, so it stays out of the default
+# build (the workspace feature matrix asserts default has no serialport).
+io-serial = ["dep:serialport"]
+

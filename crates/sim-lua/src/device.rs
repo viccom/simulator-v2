@@ -9,6 +9,7 @@ use sim_core::value::Value;
 
 use crate::ctx::{self, CtxData};
 use crate::engine;
+use crate::io::IoRegistry;
 use crate::manifest::{self, Manifest};
 use crate::script::LuaScript;
 use crate::{Error, Result};
@@ -24,6 +25,8 @@ pub struct LuaDevice {
     pub cfg: LuaCfg,
     pub require_paths: Vec<PathBuf>,
     pub rng: Rc<RefCell<Rng>>,
+    /// Opt-in client connections (D124); `None` when `lua.io.enable` is off.
+    pub io: Option<Rc<RefCell<IoRegistry>>>,
     pub fail_count: u32,
     pub degraded: bool,
     pub last_error: Option<String>,
@@ -49,7 +52,11 @@ impl LuaDevice {
         }
         let state = lua.create_table()?;
         let rng = Rc::new(RefCell::new(Rng::new(seed)));
-        let ctx_api = ctx::install(&lua, data.clone(), &state, rng.clone())?;
+        let io = cfg
+            .io
+            .enable
+            .then(|| Rc::new(RefCell::new(IoRegistry::new(cfg.io.clone()))));
+        let ctx_api = ctx::install_with_io(&lua, data.clone(), &state, rng.clone(), io.clone())?;
         Ok(Self {
             id,
             script,
@@ -61,6 +68,7 @@ impl LuaDevice {
             cfg,
             require_paths,
             rng,
+            io,
             fail_count: 0,
             degraded: false,
             last_error: None,
@@ -117,9 +125,22 @@ impl LuaDevice {
             ));
         }
         let state = lua.create_table()?;
-        let ctx_api = ctx::install(&lua, self.data.clone(), &state, self.rng.clone())?;
+        let ctx_api = ctx::install_with_io(
+            &lua,
+            self.data.clone(),
+            &state,
+            self.rng.clone(),
+            self.io.clone(),
+        )?;
         if !reset_state {
             copy_table_values(&lua, &self.state, &state)?;
+        }
+        // Clear only after every fallible step: a failed reload must leave the
+        // old VM's live connections untouched (D124).
+        if reset_state {
+            if let Some(io) = &self.io {
+                io.borrow_mut().clear();
+            }
         }
         self.script = script;
         self.lua = lua;

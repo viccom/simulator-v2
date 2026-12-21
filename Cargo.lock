@@ -2313,6 +2313,7 @@ name = "sim-lua"
 version = "0.1.0"
 dependencies = [
  "mlua",
+ "serialport",
  "sim-core",
  "thiserror 2.0.21",
 ]

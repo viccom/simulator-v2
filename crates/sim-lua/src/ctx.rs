@@ -10,6 +10,8 @@ use sim_core::snapshot::DeviceSnapshot;
 use sim_core::value::{DataType, Scalar, Value};
 use sim_core::write::ScriptWrite;
 
+use crate::io::IoRegistry;
+
 #[derive(Debug, Clone, Copy)]
 pub struct CtxVar {
     pub index: usize,
@@ -35,7 +37,7 @@ pub struct CtxData {
     pub in_on_write: bool,
 }
 
-const CTX_API_KEYS: [&str; 10] = [
+const CTX_API_KEYS: [&str; 11] = [
     "state",
     "get",
     "get_full",
@@ -46,6 +48,7 @@ const CTX_API_KEYS: [&str; 10] = [
     "local_day_sec",
     "random",
     "log",
+    "io",
 ];
 
 impl CtxData {
@@ -63,6 +66,18 @@ pub fn install(
     data: Rc<RefCell<CtxData>>,
     state: &Table,
     rng: Rc<RefCell<Rng>>,
+) -> mlua::Result<Table> {
+    install_with_io(lua, data, state, rng, None)
+}
+
+/// `install` plus the opt-in `ctx.io` namespace (D124). `io` is `None` unless
+/// `lua.io.enable` is true, so the default sandbox keeps its documented shape.
+pub fn install_with_io(
+    lua: &Lua,
+    data: Rc<RefCell<CtxData>>,
+    state: &Table,
+    rng: Rc<RefCell<Rng>>,
+    io: Option<Rc<RefCell<IoRegistry>>>,
 ) -> mlua::Result<Table> {
     let ctx = lua.create_table_with_capacity(0, CTX_API_KEYS.len())?;
     ctx.set("state", state.clone())?;
@@ -224,6 +239,9 @@ pub fn install(
             },
         )?,
     )?;
+    if let Some(io) = io {
+        ctx.set("io", crate::io::install(lua, data.clone(), io)?)?;
+    }
     lua.globals().set("ctx", ctx.clone())?;
     Ok(ctx)
 }

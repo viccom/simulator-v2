@@ -4,6 +4,7 @@ pub mod ctx;
 pub mod device;
 pub mod engine;
 pub mod hotload;
+pub mod io;
 pub mod loader;
 pub mod manifest;
 pub mod runtime;
