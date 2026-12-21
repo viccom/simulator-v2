@@ -17,6 +17,10 @@ EXAMPLES = sorted((ROOT / "examples").glob("*.yaml"))
 # so they are validated here (schema only) but never used as the negative-case
 # base, which must stay the Lua-driven tank example.
 FACE_EXAMPLES = sorted((ROOT / "examples" / "faces").glob("*.yaml"))
+# Self-contained examples live one level down with their own scripts/ (e.g.
+# examples/modbus-lua-io/plant.yaml). They are schema-validated here but are
+# not started by examples_faces, which only walks examples/faces.
+SUB_EXAMPLES = sorted((ROOT / "examples").glob("*/plant.yaml"))
 TYPES = sorted((ROOT / "types").glob("*/type.yaml"))
 
 
@@ -118,7 +122,7 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    for example in [*EXAMPLES, *FACE_EXAMPLES]:
+    for example in [*EXAMPLES, *FACE_EXAMPLES, *SUB_EXAMPLES]:
         config = load(example)
         errors = sorted(validator.iter_errors(config), key=lambda e: list(e.path))
         if errors:
@@ -159,7 +163,7 @@ def main() -> int:
         return 1
     print(
         f"schema-check: ok ({len(EXAMPLES)} example(s), {len(FACE_EXAMPLES)} face example(s), "
-        f"{len(TYPES)} type template(s))"
+        f"{len(SUB_EXAMPLES)} sub-example(s), {len(TYPES)} type template(s))"
     )
     return 0
 

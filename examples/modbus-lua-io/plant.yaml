@@ -1,0 +1,57 @@
+version: 1
+
+# Live Modbus over TCP/UDP example for the opt-in Lua `ctx.io` client transport.
+# Run it against the slave configured below; it is not part of `examples_faces`
+# because it needs a reachable external device (see README.md).
+plant:
+  id: modbus-lua-io
+  name: simulator-v2 Lua ctx.io Modbus TCP example
+
+simulation:
+  tick_ms: 300
+  clock: real
+
+scripts_root: scripts
+
+rest:
+  enabled: true
+  bind: "127.0.0.1:28080"
+  enable_web: false
+
+log:
+  level: info
+  format: text
+
+lua:
+  io:
+    enable: true
+    timeout_ms: 300
+    idle_gap_ms: 20
+    max_connections: 4
+    allow: ["192.168.123.2:2002"]
+
+device_types:
+  mb_u1:
+    variables:
+      - { id: ir0, type: i16, kind: measurement, access: R, owner: script }
+      - { id: ir1, type: i16, kind: measurement, access: R, owner: script }
+      - { id: ir2, type: i16, kind: measurement, access: R, owner: script }
+      - { id: ir3, type: i16, kind: measurement, access: R, owner: script }
+      - { id: ir4, type: i16, kind: measurement, access: R, owner: script }
+      - { id: ir5, type: i16, kind: measurement, access: R, owner: script }
+  mb_u2:
+    variables:
+      - { id: hr0, type: i16, kind: setpoint, access: RW, owner: client, script_writable: true, default: 0 }
+      - { id: hr1, type: i16, kind: setpoint, access: RW, owner: client, script_writable: true, default: 0 }
+      - { id: hr2, type: i16, kind: setpoint, access: RW, owner: client, script_writable: true, default: 0 }
+      - { id: hr3, type: i16, kind: setpoint, access: RW, owner: client, script_writable: true, default: 0 }
+
+devices:
+  - id: u1
+    type: mb_u1
+    script: modbus_u1.lua
+    params: { host: "192.168.123.2", port: 2002, framing: rtu, write_probe: false }
+  - id: u2
+    type: mb_u2
+    script: modbus_u2.lua
+    params: { host: "192.168.123.2", port: 2002, framing: rtu }
