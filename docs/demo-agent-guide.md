@@ -129,7 +129,7 @@ curl -s $B/api/rsiot/api/v1/screens         # 11) 画面族；scenes / symbols �
    - 每个设备一个独立 Lua VM / 独立 `ctx.state`，**脚本只能访问本设备变量，禁止跨设备**。
 2. **HMI 2D 画面（`seed/screens/*.json`）**
    - 新建 / 修改 / 删除画面；布局、图元、点位绑定、按钮命令、管线、分组、子画面（`model`）。
-   - 使用内置 69 个图元（§4.2）以及 `sys-line`、`text-vue`。
+   - 使用内置 211 个图元（§4.2：69 个 `ah-*` + 142 个 `hp-*`/`pi-*`）以及 `sys-line`、`text-vue`。
    - 3D 孪生标注（`twin3d.label` / `twin3d.yawDeg`）→ `/hmi/view/<id>?mode=3d` 自动投影。
 3. **HMI 组合图元（`seed/symbols/*.json`，「我的符号」）**
    - 用现有图元拼组合模板，供编辑器左面板「我的符号」拖用（拖入即展开为独立子图元）。
@@ -529,7 +529,14 @@ curl -s $B/api/v1/config/plant
 - **`group` 组合**：`type: "group"`，`children: [...]`（子图元 binfo 为相对组合的百分比）。持久组合用编辑器 Ctrl+G 生成更稳。
 - **`model` 子画面**：`type: "model"`，`model_json: {canvasCfg, json}`（嵌套深度上限 1）。
 
-### 4.2 内置图元目录（69 个，`tag` = `ah-*`）
+### 4.2 内置图元目录（211 个）
+
+计数口径是编辑器左面板可拖入的底层图元：69 个宿主图元（`ah-*`）+ 142 个行业包图元
+（112 个 `hp-*` + 30 个 `pi-*`）。`sys-line`、`text-vue`、`group`、`model` 是结构/文字/组合入口，
+不计入 211。行业包来自 `@iotgit/hmi-core/packs/industry`，随本包前端编译产物提供，不需要额外安装。
+`seed/screens/plant-demo.json` 已实际使用 `pi-filter` 与 `pi-pump-metering`，不是占位 tag。
+
+#### 4.2.1 宿主图元（69 个，`tag` = `ah-*`）
 
 | 分组 | 图元 id |
 |---|---|
@@ -548,6 +555,28 @@ curl -s $B/api/v1/config/plant
 
 > `seed/screens/` 里没有出现的图元（多数 BI 图元、`ah-hist-trend` 等）需要自己写 `props`；
 > 可先用编辑器拖一个到画布、看右栏属性名，再保存/导出得到正确形状（但注意：编辑器保存是**内存态**，需按 §4.4 存回 seed）。
+
+#### 4.2.2 行业图元包（142 个，`tag` = `hp-*` / `pi-*`）
+
+这些图元全部是 `svg` 型，默认自带图形数据；`props` 主要是两个颜色变量：
+`--mt-hp-line`（线色）与 `--mt-hp-static`（填充色）。不写 props 也能拖入和渲染。
+
+| 分组 | 数量 | 图元 id |
+|---|---:|---|
+| 泵类 | 18 | `hp-centrifugal` `hp-diaph` `hp-pumphidra` `hp-pumpjet` `hp-pumpgear` `hp-pumpturbi` `hp-pumpcentri1` `hp-pumpvacuum` `hp-pumpcentri2` `hp-pumpscreew` `hp-pumpblower` `hp-pumpgear2` `hp-pumphorizo` `hp-pumpscreew2` `hp-pumpperis` `hp-pumpfeed` `pi-pump-centrifugal` `pi-pump-metering` |
+| 压缩机与风机 | 17 | `hp-compvoid` `hp-compfan` `hp-comppiston` `hp-compring` `hp-compejector` `hp-compdiaph` `hp-comprotary` `hp-compscrew` `hp-compair` `hp-compreci` `hp-compreci2` `hp-compsilence` `hp-compturbo` `hp-comprotary2` `hp-compring2` `pi-compressor` `pi-fan` |
+| 阀门 | 11 | `hp-valveax` `hp-valvebx` `hp-valvecx` `pi-valve-ball` `pi-valve-butterfly` `pi-valve-check` `pi-valve-control` `pi-valve-gate` `pi-valve-globe` `pi-valve-relief` `pi-valve-three-way` |
+| 换热器 | 14 | `hp-exchtube` `hp-exchheat` `hp-exchanger1` `hp-exchanger2` `hp-exchanger3` `hp-exchanger4` `hp-exchanger5` `hp-exchanger6` `hp-exchanger7` `hp-exchanger8` `hp-exchanger9` `hp-exchfilter` `pi-heat-exchanger-plate` `pi-heat-exchanger` |
+| 储罐与塔器 | 13 | `hp-tank1` `hp-tank2` `hp-tank3` `hp-tank4` `hp-tank5` `hp-tank6` `hp-tank7` `hp-tank8` `hp-tank9` `pi-column` `pi-tank-horizontal` `pi-tank-open` `pi-tank-vertical` |
+| 分离与干燥 | 20 | `hp-centrifuge1` `hp-centrifuge2` `hp-centrifuge3` `hp-centrifuge4` `hp-crusher1` `hp-crusher2` `hp-crusher3` `hp-crusher4` `hp-crusher5` `hp-crusher6` `hp-crusher7` `hp-drier1` `hp-drier2` `hp-drier3` `hp-drier4` `hp-drier5` `hp-filter2` `hp-filter3` `pi-filter` `pi-strainer-y` |
+| 搅拌与输送 | 9 | `hp-agitator-prop` `hp-agitator-turbo` `hp-agitator-disc` `hp-agitator-paddle` `hp-nozzle` `hp-nozzle2` `hp-feeder` `hp-feeder2` `hp-feeder3` |
+| 管件与管线 | 23 | `hp-fitting1` `hp-fitting2` `hp-fitting3` `hp-fitting4` `hp-fitting5` `hp-fitting6` `hp-fitting7` `hp-fitting8` `hp-fitting9` `hp-fitting10` `hp-fitting11` `hp-fitting12` `hp-fitting13` `hp-pipi1` `hp-pipi2` `hp-pipi3` `hp-pipi4` `hp-pipi5` `hp-pipi6` `hp-pipi7` `pi-flange` `pi-line-electric` `pi-line-process` |
+| 仪表与变送器 | 5 | `pi-instrument-field` `pi-tag-ft` `pi-tag-lt` `pi-tag-pt` `pi-tag-tt` |
+| 动力与辅件 | 12 | `hp-motor` `hp-misc1` `hp-misc2` `hp-misc3` `hp-misc4` `hp-misc5` `hp-misc6` `hp-misc7` `hp-misc8` `hp-webcam` `pi-motor` `pi-reducer` |
+
+3D 孪生会为这 142 个图元给出判定：30 个 `pi-*` 中 24 个有设备语义，6 个是明确的展示件
+（`pi-line-electric`、`pi-line-process` 与 4 个 `pi-tag-*`）；112 个 `hp-*` 以灰盒兜底投影。
+实际模型键与共享关系可用 `/hmi/twin-models` 工具页核对。
 
 ### 4.3 绑定与命令
 
@@ -592,12 +621,14 @@ curl -s $B/api/v1/config/plant
 curl -s http://127.0.0.1:18080/api/rsiot/api/v1/screens/<id> > seed/screens/<id>.json
 ```
 
-`GET` 的返回正好是 `{id, doc, version}` 包装格式，可直接作为 seed 文件。`scenes` / `symbols` 同理。
+`GET` 的返回正好是 `{id, doc, version}` 包装格式，可直接作为 seed 文件；**包装里的 `version` 会被保留**。
+如果只保存 `.doc` 或省略 `version`，demo-host 会把它当成裸文档，重启后从 `version: 1` 开始。
+`scenes` / `symbols` 同理。
 删除画面：删掉 `seed/screens/<id>.json` 并重启 demo-host（或 `DELETE` 内存态）。
 
 ### 4.5 3D 孪生
 
-- 2D 画面里的每个图元只要带上 `twin3d.label`（可选 `twin3d.yawDeg`），`/hmi/view/<id>?mode=3d` 就会按内置模型映射自动投影成 3D 场景。
+- `twin3d.label`（可选 `twin3d.yawDeg`）只提供 3D 铭牌与朝向，**不是投影开关**；是否投影由图元的 `tag` 分类规则和模型键决定。未判定/展示件可能只在 2D 出现，具体以 `/hmi/twin-models` 的判定清单为准。
 - 这是无源码条件下**唯一可靠**的 3D 能力；不要试图手写 `seed/scenes/*.json`（没有样例与 schema）。
 
 ---
@@ -642,11 +673,11 @@ curl -s http://127.0.0.1:18080/api/rsiot/api/v1/screens/<id> > seed/screens/<id>
 - `web/hmi/assets/*.js` 是编译产物，图元组件按 `tag` 注册在 bundle 里。
 - 屏幕里出现未注册的 `tag` 会渲染成「未注册图元」占位框（不是报错，但什么也不显示）。
 - `type: "custom-svg"` 不是「任意 SVG 字符串」——它同样要求 `tag` 指向已编译的 custom-svg 组件。
-- 因此：**无源码时无法发明新的原始图形**，只能组合现有 69 个图元（§4.2）或用 `text-vue`/`sys-line` 拼。
+- 因此：**无源码时无法发明新的原始图形**，只能组合现有 211 个图元（§4.2）或用 `text-vue`/`sys-line` 拼。
 
 ### 5.3 无源码时的扩展策略
 
-1. 先查现有 69 个图元的 props（看 `seed/screens/*.json` 或编辑器右栏），大多数工业场景能直接组合出来。
+1. 先查现有 211 个图元的 props（看 `seed/screens/*.json` 或编辑器右栏），大多数工业场景能直接组合出来。
 2. 复杂组合存成 `seed/symbols` 模板，复用给多个画面。
 3. 缺少的视觉元素用 `text-vue`（文字）+ `sys-line`（线）+ `group`（分组）近似。
 4. 若确实缺原始图元：只能获取完整 `hmi-studio-v2` 源码新增图元、重新 build 后整份替换 `web/hmi/`。
@@ -737,6 +768,44 @@ default = true
 | `GET/PUT/DELETE /api/rsiot/api/v1/symbols[/<id>]` | 「我的符号」族（同上） |
 | `POST /api/gw/login` / `POST /api/v1/user/login` | 演示登录（JSON body `{"user_id","pass"}`，见 §0）→ `demo-token`；缺失/空字段 401 `invalid user or password` |
 | `GET /api/agent/*` | 固定 503（演示包关闭 AI 助手） |
+
+`GET /api/v1/config/plant` 的实际响应形状（结构骨架；`device_types` / `devices` 的具体内容省略，字段以实时返回为准）：
+
+```json
+{
+  "model_version": 1,
+  "etag": "<opaque>",
+  "plant": {
+    "version": 1,
+    "plant": { "id": "hmi-causal-demo", "name": "...", "description": "..." },
+    "simulation": { "tick_ms": 200, "clock": "real", "seed": 7, "time_scale": 1.0, "epoch_ms": null },
+    "lua": {
+      "watch": true,
+      "mem_limit_mb": 32,
+      "hook_instr_limit": 1000000,
+      "callback_timeout_ms": 1000,
+      "fail_threshold": 3,
+      "io": {
+        "enable": false,
+        "timeout_ms": 200,
+        "idle_gap_ms": 20,
+        "max_connections": 8,
+        "allow": []
+      }
+    },
+    "scripts_root": "scripts",
+    "types_root": "types",
+    "rest": { "enabled": true, "bind": "127.0.0.1:28080", "enable_web": true },
+    "log": { "level": "info", "format": "text" },
+    "device_types": {},
+    "devices": [],
+    "drivers": {}
+  },
+  "redacted_fields": []
+}
+```
+
+注意：`lua` 在 `plant.lua`，不是响应顶层；顶层是 `model_version`、`etag`、`plant` 和 `redacted_fields`。
 
 **注意**：`/api/rsiot/api/v1/screens|scenes|symbols` 的写操作只改**内存**；重启 demo-host 会把内存恢复成 `seed/` 内容。
 

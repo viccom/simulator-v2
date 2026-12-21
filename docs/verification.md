@@ -4444,3 +4444,46 @@ demo-output/simulator-demo-windows-single-window.zip
 
 本次已用 origin 策略单测和 Windows 交叉编译覆盖代码路径；用户已在新 Windows 包中
 确认同源预览/浏览保持在原有 `web` 窗口内，未产生第二个 Tauri 窗口。
+
+## 2026-12-21 演示包 AGENTS 校正 + 内置 GLB 基路径
+
+**代码修复**：`hmi-studio-v2/src/twin/glb-models.ts` 新增 `modelAssetUrl(file, baseUrl)`；
+`custom-models.ts` 的 `forma-bracket` / `cabinet` 改用它。部署基路径为 `/hmi/` 时，
+bundle 生成 `/hmi/models/bracket.glb` 与 `/hmi/models/cabinet.glb`，不再请求根 `/models`。
+新增单测覆盖 `/`、`/hmi/`、`/hmi` 三种 base。
+
+**HMI 门禁**：
+
+```text
+$ npx vitest run src/twin/custom-models.test.ts
+4 passed
+
+$ npm test
+84 files / 1230 tests passed
+
+$ npm run build
+built successfully（仅有既有 chunk size 警告）
+```
+
+**包内冒烟**（Linux 包，demo-host `127.0.0.1:18080`）：
+
+```text
+GET /hmi/                              -> 200
+GET /hmi/models/cabinet.glb            -> 200
+GET /hmi/models/bracket.glb            -> 200
+GET /api/v1/config/plant               -> 200
+plant.lua.io.enable                    -> false
+top-level lua                          -> null（正确：lua 在 plant.lua）
+```
+
+**产物**（两个平台同一 lua-io 功能包）：
+
+```text
+demo-output/simulator-demo-lua-io.zip
+9.4 MB  SHA-256 784379455e862d2e19f75727b6638d694d949c8277e140a93cb131079882be82
+
+demo-output/simulator-demo-windows-lua-io.zip
+12 MB   SHA-256 3a32516e167b28f87e75cfc04214c418de3e1263a0abf5d38c539a1bd6054413
+```
+
+Windows 包完成交叉构建与哈希校验，未在 Windows 真机重新启动；Linux 包完成运行期烟测。

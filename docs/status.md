@@ -82,6 +82,16 @@
 - 带新壳的 Windows 包：`demo-output/simulator-demo-windows-single-window.zip`
   （包内 `desktop-console.exe` 与交叉构建产物 sha256 一致；旧包未改）。
 
+### 2026-12-21 / 演示包文档校正 + 内置 GLB 基路径（done）
+
+- 修正演示包指南的 211 个内置图元目录（69 `ah-*` + 112 `hp-*` + 30 `pi-*`），补全
+  `GET /api/v1/config/plant` 的真实响应形状、`plant.lua.io` 位置、seed `version` 保留规则，
+  并把 `twin3d.label` 从“投影开关”改为“铭牌/朝向元数据”。
+- 修复 `hmi-studio-v2` 内置 GLB 资产的基路径：`cabinet.glb` / `bracket.glb` 现在跟随
+  Vite `BASE_URL`，`/hmi/` 部署不再请求根 `/models`；单测锁定 `/hmi/models/...`。
+- 验证：HMI typecheck、**1230 passed**、build；包内 `cabinet.glb` / `bracket.glb` 的
+  `/hmi/models/...` 请求均 200；Linux/Windows lua-io 包已重建。证据见 `verification.md` 同日条目。
+
 ## 2. 里程碑
 
 | 里程碑 | 状态 | 备注 |
