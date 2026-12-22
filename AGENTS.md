@@ -61,6 +61,9 @@ simulator-v2/
 - `rustc`/`cargo` 1.100.1，`git` 2.43，`socat` 1.8，`python3` + `pyyaml` + `jsonschema` 可用。
 - 没有物理 RTU/101 环回串口；优先用 `socat` pty 对做自动化，物理 COM 测试可 SKIP。
 - `../simulator`、`../rs-iot`、`../IEC60870-5-104-Simulator` 均存在。
+- Linux 桌面壳构建依赖不在宿主机：用 `scripts/build-tauri-linux.sh` 的 Ubuntu 24.04 Docker
+  镜像构建 Tauri（镜像定义 `scripts/docker/tauri-linux.Dockerfile`）。桌面包运行还需要目标机
+  安装 WebKitGTK 4.1/GTK3 系统库；`consolectl` 不需要 GUI 库，服务器可用它兜底。
 
 资源规则：
 
@@ -94,6 +97,9 @@ Feature 档：
 - `modbus-rtu`：`["modbus", "dep:serialport"]`，只进 `full`，不进 `default`；`just feature-matrix` 单独构建该档并断言 default 档查不到 `serialport`
 - `s7-ppi`：`["dep:serialport"]`，只进 `full`，不进 `default`（与 `modbus-rtu`、`iec101` 同理由：串口面不该让默认构建拖上 serialport）。注意它**不是** `s7` 的第二面——见 D86
 - `lua-io-serial`：`["lua", "sim-lua/io-serial"]`，只进 `full`，不进 `default`（D124：`ctx.io` 的串口面；TCP/UDP 无条件编入，运行时由 `lua.io.enable` 门控，默认关闭）
+- `scripts/build-demo-package.sh` 的 Linux 分支调用 Docker 构建并打包根 `desktop-console`；
+  Windows 分支继续用 `cargo xwin` 产出 `desktop-console.exe`。桌面壳不进主 workspace，
+  不要求 `just gate` 在无 WebKit 的宿主上原生编译。
 
 新增集成测试时必须同步在 `crates/simulator/Cargo.toml` 写 `[[test]] required-features`，
 否则 minimal 档会出现「三档 build 全绿但测试目标编不过」的假绿（见 `decisions.md` D53）。

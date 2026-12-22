@@ -4516,3 +4516,101 @@ Finished successfully
 `02cd88c960df716391361ffd102d5c39749b3e8ed90dd1ed18e0f555de50946a`）已重建，包内
 `desktop-console.exe` / `consolectl.exe` 与交叉构建产物哈希一致。用户于 2026-12-21 在
 Windows 真机确认“停止全部”成功；本轮不额外宣称重启流程已验证。
+
+## 2026-12-22 Linux desktop-console 打包（D126）
+
+**构建环境**：宿主机无 `webkit2gtk-4.1`/`glib-2.0` 开发库；新增
+`scripts/docker/tauri-linux.Dockerfile`，在 Ubuntu 24.04 镜像中安装 Tauri 2.13.1 所需依赖
+（WebKitGTK 4.1 / JavaScriptCoreGTK 4.1 / GTK3 / libsoup3）及 Xvfb/xauth/dbus-x11/xdotool，
+使用宿主 Rust 1.100.1 工具链构建。镜像内实测：
+
+```text
+libwebkit2gtk-4.1-0=2.52.6-0ubuntu0.24.04.2
+libjavascriptcoregtk-4.1-0=2.52.6-0ubuntu0.24.04.2
+libgtk-3-0t64=3.24.41-4ubuntu1.3
+libsoup-3.0-0=3.4.4-5ubuntu0.11
+libglib2.0-0t64=2.80.0-6ubuntu3.10
+```
+
+**构建**：
+
+```text
+$ TAURI_TARGET_DIR=apps/desktop-console/src-tauri/target \
+    ./scripts/build-tauri-linux.sh build --release -j 2 --locked
+[tauri-linux] building image simulator-v2-tauri-linux:latest
+[tauri-linux] cargo build --release -j 2 --locked (target: .../apps/desktop-console/src-tauri/target)
+Finished `release` profile [optimized] target(s) in 5m 33s
+
+$ OUT_ROOT=demo-output/simulator-demo-lua-io \
+    ZIP=demo-output/simulator-demo-lua-io.zip PLATFORM=linux \
+    ./scripts/build-demo-package.sh
+[demo] build the Tauri desktop shell for linux (Ubuntu 24.04 container)
+[demo] package: /home/ncpe/iot-git/simulator-v2/demo-output/simulator-demo-lua-io.zip
+```
+
+**产物**：
+
+```text
+desktop-console  ELF 64-bit LSB pie executable, x86-64, stripped  7.8 MB
+包内 desktop-console SHA-256 =
+40193c6df3dc6baa3f2b2dc914f9b782d798573a1e862a1d90b59e6596a635c5
+与 apps/desktop-console/src-tauri/target/release/desktop-console 一致
+
+demo-output/simulator-demo-lua-io.zip  13,082,691 bytes
+SHA-256 d1d5d0375fe6ab4a594066b221995d78719729072ac8ad52e065bd2ab4d9d396
+zip.sha256 校验：OK
+```
+
+包根现在含 `desktop-console`、`bin/consolectl`、`bin/simulator`、`bin/demo-host`、
+`console.toml`、`README.txt`、`AGENTS.md`；解压后 `desktop-console` 可执行位保留。
+
+**Linux 包烟测**（`cd demo-output/simulator-demo-lua-io`）：
+
+```text
+$ ./bin/consolectl start
+ready  Simulator 仿真内核 已就绪（PID 575381）
+ready  统一 Web 入口 已就绪（PID 575420）
+simulator  alive  healthy  575381
+demo-host  alive  healthy  575420
+
+$ curl -fsS http://127.0.0.1:18080/                         -> demo-host 首页 HTML
+$ curl -fsS http://127.0.0.1:28080/api/v1/features           -> {"features":["rest","lua"],"model_version":1}
+$ curl -fsS http://127.0.0.1:18080/api/v1/devices/plant_demo/values -> 200 JSON 实时值
+$ ./bin/consolectl stop
+stopping/stopped 统一 Web 入口；stopping/stopped Simulator 仿真内核
+simulator  stopped  unhealthy  -
+demo-host  stopped  unhealthy  -
+```
+
+**桌面壳运行验证（Docker + Xvfb，解压 zip 后执行）**：
+
+```text
+window_search_found=1
+all_window_names:
+desktop-console
+桌面控制台
+演示首页
+consolectl_status:
+simulator	alive	healthy	113
+demo-host	alive	healthy	148
+```
+
+桌面进程始终存活，Auto-start 拉起两个服务，Auto-open 创建默认 Web 窗口；测试结束由
+`consolectl stop` 清理服务并终止壳。日志中的
+`dbind-WARNING ... AT-SPI ... org.a11y.Bus ...` 是 Xvfb/无桌面辅助总线环境告警，不是启动失败。
+本验证只能证明 ELF 依赖可加载、窗口可创建、进程不立即退出；真实 Linux 桌面的鼠标交互、
+窗口管理器行为和不同发行版兼容性仍需目标机人工验收，未在本轮宣称已验证。
+
+**门禁**：
+
+```text
+$ just gate
+cargo fmt --all -- --check
+cargo clippy -j 2 --workspace --all-targets -- -D warnings
+cargo test -j 2 --workspace
+node --test crates/simulator/web/test/generation.test.mjs  (13 passed)
+python3 tools/check_schema.py  (ok: 2 example(s), 10 face example(s), 1 sub-example(s), 8 type template(s))
+desktop-console: 13 + 12 + 3 passed; 0 failed
+全部 test result: 0 failed（workspace 基线 392 passed；仅既有的 IEC104 dev-dependency
+deprecated 告警，无新增失败）
+```

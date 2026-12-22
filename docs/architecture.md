@@ -637,6 +637,8 @@ simulator 控制台的 CSP `default-src 'self'` 在 18080 同源下仍然成立�
 `consolectl` 二进制；`src-tauri` 只是壳，不含进程管理逻辑，每个按钮都调同一份内核。
 它通过 `WebviewUrl::External` 打开 `console.toml` 里声明的 Web 入口，因此同一个壳
 可以托管任意「后台服务 + 本地 Web 入口」组合，不绑定 simulator-v2。
+Linux 演示包现在也带根 `desktop-console`（D126）：构建在 Ubuntu 24.04 Docker 镜像中完成，
+运行库（WebKitGTK 4.1/GTK3）由目标系统提供；`consolectl` 仍是无 GUI 依赖的脚本/服务器入口。
 
 仍未实现（诚实边界，勿当成既有能力）：
 

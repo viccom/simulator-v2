@@ -8,7 +8,7 @@
 | 项 | 值 |
 |---|---|
 | 当前 milestone | **M1–M7 全部 done**：M7 配置 API + 内嵌控制台（T7.0–T7.7 完成；T7.8 Phase 2 未立项） |
-| 当前 task | **D125 D124 审查修复 done（2026-12-21）**：Lua client 通讯 P0/P1/P2 修复（绝对 deadline + idle gap、失败丢弃连接、多地址、串口 open 5s、reload 顺序、UDP 截断、名字校验、按设备开关、allowlist）；`just gate` 392 passed。<br>↓ 上一条：<br>**D116 OPC UA 发布节拍修复 done（2026-12-19）**：vendor `async-opcua-server 0.19.0` `run_subscription_ticks`/`periodic_tick` 改用调度时刻（D114 同源第二处）；回归测试 `opcua_publish_cadence` 未修 190/250 → 修复 250/250；跨仓 e2e（rs-iot `opcuaClient` 订阅本仓 100K 点、`publishing_interval=1000`、60 s）修复前 92.84% → 修复后 **1K/10K/100K 全部 100.0000%**。订正 D114「queue_size=1 丢在客户端队列」的误判（真因是发布节拍）。上游 PR #336 已追加该修复。<br>↓ 上一条：<br>**D115 T8.2 九个协议面 100K 量级压测 done（2026-12-19）**：先修加载期——S7/MELSEC/IEC101/IEC104 的 1000×100 夹具原要 11–21 s 才能通过 `check`（O(n²) 映射重叠校验 / IOA 分配），新增 `sim-core::IntervalSet` + 四个 `validate_maps` 改分桶排序，修后 **0.56–1.92 s**（守卫 `iec_map_scale`/`protocol_map_scale` 先红后绿）。吞吐（release 15 s/面）：S7 **979,942 reads/s**（全表 102 ms）、MELSEC **2,325,351 reads/s**、FINS node-1 **3,236,624 reads/s**、EIP 单 tag 15,634/s、DLMS 25,005/s、DLT645 29,841/s、PMU 2000 相量 **100,604 值/s**；IEC104 自发上送 **479,575 obj/s = 上限 96%**（口径：100K/push）。串口面只报加载期（pty 无真实线速）。工具箱：生成器扩到 12 面，`bench.py fixture` 打印探针命令，smoke 18 夹具。顺带修掉 `iec104_flow` 测试主站 N(R) 溢出。`just gate` EXIT=0。详见 decisions.md D115、verification.md D115。<br>↓ 上一条：<br>**D114 OPC UA 采样节拍修复 done（2026-12-19）**：vendor `async-opcua-server 0.19.0` 一行改 `into_std()`，reads 100%，`queue_size=10` 通知 99.8%；上游 PR #336。 |
+| 当前 task | **D126 Linux 桌面壳打包 done（2026-12-22）**：Linux 演示包新增根 `desktop-console`（Ubuntu 24.04 Docker 构建，WebKitGTK 4.1/GTK3 运行库由目标机提供），`scripts/build-demo-package.sh` 已接入并重打 lua-io 包；目标机无 GUI 时仍可用 `consolectl`/`run.sh`。<br>↓ 上一条：<br>**D125 D124 审查修复 done（2026-12-21）**：Lua client 通讯 P0/P1/P2 修复（绝对 deadline + idle gap、失败丢弃连接、多地址、串口 open 5s、reload 顺序、UDP 截断、名字校验、按设备开关、allowlist）；`just gate` 392 passed。<br>↓ 上一条：<br>**D116 OPC UA 发布节拍修复 done（2026-12-19）**：vendor `async-opcua-server 0.19.0` `run_subscription_ticks`/`periodic_tick` 改用调度时刻（D114 同源第二处）；回归测试 `opcua_publish_cadence` 未修 190/250 → 修复 250/250；跨仓 e2e（rs-iot `opcuaClient` 订阅本仓 100K 点、`publishing_interval=1000`、60 s）修复前 92.84% → 修复后 **1K/10K/100K 全部 100.0000%**。订正 D114「queue_size=1 丢在客户端队列」的误判（真因是发布节拍）。上游 PR #336 已追加该修复。<br>↓ 上一条：<br>**D115 T8.2 九个协议面 100K 量级压测 done（2026-12-19）**：先修加载期——S7/MELSEC/IEC101/IEC104 的 1000×100 夹具原要 11–21 s 才能通过 `check`（O(n²) 映射重叠校验 / IOA 分配），新增 `sim-core::IntervalSet` + 四个 `validate_maps` 改分桶排序，修后 **0.56–1.92 s**（守卫 `iec_map_scale`/`protocol_map_scale` 先红后绿）。吞吐（release 15 s/面）：S7 **979,942 reads/s**（全表 102 ms）、MELSEC **2,325,351 reads/s**、FINS node-1 **3,236,624 reads/s**、EIP 单 tag 15,634/s、DLMS 25,005/s、DLT645 29,841/s、PMU 2000 相量 **100,604 值/s**；IEC104 自发上送 **479,575 obj/s = 上限 96%**（口径：100K/push）。串口面只报加载期（pty 无真实线速）。工具箱：生成器扩到 12 面，`bench.py fixture` 打印探针命令，smoke 18 夹具。顺带修掉 `iec104_flow` 测试主站 N(R) 溢出。`just gate` EXIT=0。详见 decisions.md D115、verification.md D115。<br>↓ 上一条：<br>**D114 OPC UA 采样节拍修复 done（2026-12-19）**：vendor `async-opcua-server 0.19.0` 一行改 `into_std()`，reads 100%，`queue_size=10` 通知 99.8%；上游 PR #336。 |
 | 下一个动作 | **M8 基本收口（2026-12-19；T8.1/T8.2/T8.3/T8.4/T8.6 done，T8.5 pending）**：T8.2 已由 D115 落表；剩余未测：EIP/DLMS/DLT645 批量读上限（客户端 API 限制）、多客户端并发、除 S7 外各面的 10 分钟 RSS soak、串口面真机线速。上游 PR #336（已含 SyncSampler + 发布节拍两处修复）待合并/发版，合并后按 PATCH.md 删除 vendor。T8.5 Lua 多 worker 分片（P3，未排期）。见 `implementation-plan.md` §13；工具箱入口 `scripts/capacity-bench/`。<br>↓ 旧条目：<br>Phase 2 候选：Lua 在线编辑、日志 SSE、degraded 查询、按驱动增量应用、模板库管理（T7.8，未立项） |
 | 阻塞 | 无（T8.6 已于 D109 修复，T8.2 的 Modbus 档阻塞解除）。 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
@@ -35,6 +35,17 @@
 - P1：`request`/`send` 失败即移除连接（迟到回包不会被下一次请求消费）；TCP 多地址逐试 + UDP 按地址族绑定；串口 open 放 helper 线程 + 5s 超时。
 - P2：失败的 `reset_state` reload 不再清空旧连接；UDP 缓冲 64 KiB、`recv` 超 `max_len` 报错；连接名校验 1–64 字节；`device.lua.io` 可按设备覆盖；新增 `lua.io.allow` 出站白名单。
 - 验证：`just gate` **EXIT=0 / 392 passed / 0 failed**；`io_tcp` 13、`io_udp` 3、`io_serial` 2、`config_validation` 6；`lua-io-e2e` 2；`cargo tree` 断言 default 无 serialport。详见 `verification.md` 同日条目。
+
+### 2026-12-22 / Linux desktop-console 打包（D126，done）
+
+- 新增 `scripts/docker/tauri-linux.Dockerfile` 与 `scripts/build-tauri-linux.sh`：在 Ubuntu 24.04
+  容器内安装 WebKitGTK 4.1/GTK3 构建依赖，使用宿主 Rust 工具链构建 Tauri release。
+- `scripts/build-demo-package.sh` 的 Linux 分支不再只出 `consolectl`，同时复制根
+  `desktop-console`；Windows 分支保持 `cargo xwin` 产出 `desktop-console.exe`。
+- 包内 `README.txt` 与 `docs/demo-agent-guide.md`（包根 `AGENTS.md`）补充 Linux 启动方式、
+  Ubuntu 24.04/WebKitGTK 运行库要求，以及无图形会话时用 `consolectl`/`run.sh` 兜底。
+- Linux 包 `demo-output/simulator-demo-lua-io.zip` 重打；`consolectl`/`run.sh` 烟测与
+  Xvfb 桌面壳启动验证见 `verification.md` 同日条目。
 
 ### 2026-12-21 / dev profile 对齐 line-tables-only（done）
 

@@ -106,10 +106,11 @@ if [[ "$PLATFORM" == "windows" ]]; then
 else
   cargo build --release -j "$JOBS" -p simulator --no-default-features --features "rest,lua,lua-io-serial"
   cargo build --release -j "$JOBS" -p demo-host
-  # The Tauri shell needs webkit2gtk, which this build host does not have;
-  # Linux packages ship the CLI orchestrator only.
   echo "[demo] build consolectl for $PLATFORM"
   (cd apps/desktop-console/core && cargo build --release -j "$JOBS" --bin consolectl)
+  echo "[demo] build the Tauri desktop shell for $PLATFORM (Ubuntu 24.04 container)"
+  TAURI_TARGET_DIR="$DESKTOP_SHELL_TARGET" \
+    "$ROOT/scripts/build-tauri-linux.sh" build --release -j "$JOBS" --locked
 fi
 
 cp "$BINARY_DIR/simulator$BIN_EXT" "$OUT_ROOT/bin/simulator$BIN_EXT"
@@ -125,6 +126,9 @@ if [[ "$PLATFORM" == "windows" ]]; then
 else
   cp "$DESKTOP_CORE_TARGET/release/consolectl" "$OUT_ROOT/bin/consolectl"
   verify_copy "$DESKTOP_CORE_TARGET/release/consolectl" "$OUT_ROOT/bin/consolectl"
+  cp "$DESKTOP_SHELL_TARGET/release/desktop-console" "$OUT_ROOT/desktop-console"
+  chmod +x "$OUT_ROOT/desktop-console"
+  verify_copy "$DESKTOP_SHELL_TARGET/release/desktop-console" "$OUT_ROOT/desktop-console"
 fi
 cp "$ROOT/apps/desktop-console/console.demo.toml" "$OUT_ROOT/console.toml"
 cp "$ROOT/docs/demo-agent-guide.md" "$OUT_ROOT/AGENTS.md"
@@ -199,20 +203,27 @@ AI Agent 二次开发：
   先读包根 AGENTS.md：说明本包内可改的数据/配置（plant.yaml、scripts/*.lua、
   seed/screens|symbols、console.toml）、不可改的编译产物，以及能/不能开发的功能边界。
 
-桌面控制台（推荐，Windows）：
-  双击 desktop-console.exe。它会按 console.toml 的依赖顺序拉起后台服务，
+桌面控制台（推荐）：
+  Windows：双击 desktop-console.exe。
+  Linux：  ./desktop-console（需要图形桌面；无界面服务器用 ./run.sh 或 consolectl）。
+  它会按 console.toml 的依赖顺序拉起后台服务，
   就绪后在应用内窗口打开 Web 入口（不调用系统浏览器）。
   - 关闭窗口不会停止服务（console.toml 的 close_behavior = "keep"），
     需要停止请点窗口里的「停止全部」，或把 close_behavior 改成 "stop"。
-  - 同一时刻只用一种启动方式：desktop-console.exe 或 run.cmd，不要同时用。
+  - 同一时刻只用一种启动方式：desktop-console（或 .exe） / run.cmd / run.sh，不要同时用。
   - console.toml 里所有相对路径都相对于该文件所在目录，整包可任意搬动。
 
 命令行编排（Windows / Linux 通用，适合脚本和排障）：
-  consolectl [--config console.toml] status [--json] | start [id...] | stop [id...] | snapshot
-  Linux 包只带 consolectl（Tauri 壳需要 webkit2gtk-4.1，本构建机未安装）。
+  ./bin/consolectl [--config console.toml] status [--json] | start [id...] | stop [id...] | snapshot
 
 系统要求：
   Windows 10 1803+（WebView2 Runtime 系统自带）。更老的系统用 run.cmd + 浏览器。
+  Linux 桌面壳基线：Ubuntu 24.04，需要图形会话和 WebKitGTK 4.1/GTK3 运行库。
+  Debian/Ubuntu 目标机可安装：
+    sudo apt install libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 \
+      libgtk-3-0t64 libsoup-3.0-0 libglib2.0-0t64 librsvg2-2 \
+      libayatana-appindicator3-1 libxdo3
+  包内不捆绑这些系统运行库；无 DISPLAY/Wayland 的服务器请用 run.sh 或 consolectl。
 DEMO_README_EOF
 
 (

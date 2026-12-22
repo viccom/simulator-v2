@@ -21,6 +21,7 @@
 │   └── symbols/        # 「我的符号」组合图元（本包当前没有，可自建）
 ├── web/hmi/            # hmi-studio-v2 构建产物（只读，勿改）
 ├── bin/                # simulator / demo-host / consolectl（只读，勿改）
+├── desktop-console     # Linux 桌面壳（Windows 为 desktop-console.exe；只读，勿改）
 ├── console.toml        # 桌面控制台编排配置
 ├── run.sh / run.cmd    # 旧版启动脚本
 ├── AGENTS.md           # 本文件
@@ -36,7 +37,8 @@
 
 **启动 / 停止**
 
-- Linux：`./bin/consolectl start | stop | status | snapshot`（`./run.sh` 是旧版兜底脚本）
+- Linux：`./desktop-console`（需要 X11/Wayland 和 WebKitGTK 4.1 运行库）；无界面服务器用
+  `./bin/consolectl start | stop | status | snapshot` 或 `./run.sh`。
 - Windows：双击 `desktop-console.exe`（`run.cmd` 是旧版兜底脚本）
 - **同一时刻只用一种方式**，否则端口冲突。
 - HMI 登录：`POST /api/gw/login`（HMI 实际使用）与 `POST /api/v1/user/login` 等价，**必须带非空 JSON body**：
@@ -722,6 +724,8 @@ default = true
 - **改端口必须三处同步**：`plant.yaml` 的 `rest.bind`、`console.toml` 里 simulator 的 `health` 与 demo-host 的 `--sim`、`console.toml` 里 demo-host 的 `args`/`health`/web entry URL。
 - 改完 `console.toml` 需重启壳（或 `consolectl stop && consolectl start`）。
 - 三个 Web 入口共用同一个应用窗口（点另一个只会导航，不会新开窗口）。
+- Linux 包只带应用二进制，不捆绑 WebKitGTK/GTK；目标机缺少运行库时 `desktop-console`
+  会启动失败，可改用 `bin/consolectl`（无 GUI 依赖）。
 
 ---
 

@@ -144,8 +144,9 @@ PLATFORM=windows ./scripts/build-demo-package.sh
 # Windows 产物（需要 cargo-xwin）：demo-output/simulator-demo-windows.zip
 ```
 
-演示包结构：`bin/simulator` + `bin/demo-host` + `bin/consolectl` + `web/hmi/` + `seed/` +
-`plant.yaml` + `scripts/` + `console.toml` + `AGENTS.md`（Windows 包另带根 `desktop-console.exe`）。
+演示包结构：根 `desktop-console`（Linux）/ `desktop-console.exe`（Windows）+ `bin/simulator` +
+`bin/demo-host` + `bin/consolectl` + `web/hmi/` + `seed/` + `plant.yaml` + `scripts/` +
+`console.toml` + `AGENTS.md`。
 演示包内的 `bin/simulator` 以 `--no-default-features --features rest,lua,lua-io-serial` 构建：
 Lua 脚本可用 `ctx.io` 发起 TCP/UDP/串口 client（仍须在 `plant.yaml` 设置 `lua.io.enable: true`）。
 包根 `AGENTS.md` 是给 AI Agent 的二次开发指南（源自 `docs/demo-agent-guide.md`，由打包脚本复制）：
@@ -160,9 +161,17 @@ HMI 顶栏的 `Simulator 控制台 ↗` 与控制台顶栏的 `HMI 演示 ↗` �
 
 | 方式 | 命令 | 说明 |
 |---|---|---|
-| **桌面控制台（推荐，Windows）** | 双击 `desktop-console.exe` | 按 `console.toml` 的依赖顺序拉起服务，就绪后在应用内窗口打开 Web 入口；关窗不停服务（`close_behavior = "keep"`） |
-| 命令行编排 | `consolectl [--config console.toml] status [--json] \| start [id...] \| stop [id...] \| snapshot` | Windows / Linux 通用，适合脚本与排障 |
+| **桌面控制台（推荐）** | Linux：`./desktop-console`；Windows：双击 `desktop-console.exe` | 按 `console.toml` 的依赖顺序拉起服务，就绪后在应用内窗口打开 Web 入口；关窗不停服务（`close_behavior = "keep"`） |
+| 命令行编排 | `./bin/consolectl [--config console.toml] status [--json] \| start [id...] \| stop [id...] \| snapshot` | Windows / Linux 通用，适合脚本与排障 |
 | 旧版脚本兜底 | `./run.sh` / `run.cmd` | 直接起两个进程并打开浏览器 |
+
+Linux 桌面壳以 Ubuntu 24.04 / WebKitGTK 4.1 为构建与运行基线，二进制只打包应用本身，不捆绑
+系统 WebView/GTK 运行库。目标机需要图形会话（X11/Wayland）并安装 `libwebkit2gtk-4.1-0`、
+`libjavascriptcoregtk-4.1-0`、`libgtk-3-0t64`、`libsoup-3.0-0`、`libglib2.0-0t64`、`librsvg2-2`、
+`libayatana-appindicator3-1`、`libxdo3`；无桌面的服务器继续用 `run.sh` 或 `consolectl`。
+Linux 壳由 `scripts/build-tauri-linux.sh` 在 Ubuntu 24.04 Docker 镜像中构建（见
+`scripts/docker/tauri-linux.Dockerfile`）；壳构建需要 Docker、Rust 工具链与 `python3`，
+整包构建另需 `npm`/`node`/`zip`。
 
 `console.toml` 是桌面薄客户端的唯一配置：`[[services]]` 声明后台程序、参数、
 `depends_on`、`health`（`tcp://` 或 `http://`），`[[web_entries]]` 声明要在窗口里打开的
