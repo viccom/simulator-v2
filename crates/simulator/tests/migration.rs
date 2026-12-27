@@ -8,8 +8,8 @@ use sim_core::modbus_map::PointKind;
 use sim_core::model::Model;
 use sim_core::value::DataType;
 
-const V1_CONFIG: &str = include_str!("../../../../simulator/configs/config-100.yaml");
-const V1_POINTS: &str = include_str!("../../../../simulator/configs/points-100.yaml");
+const V1_CONFIG: &str = include_str!("fixtures/config-100.yaml");
+const V1_POINTS: &str = include_str!("fixtures/points-100.yaml");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

@@ -15,8 +15,8 @@ use sim_core::runtime::Runtime;
 use sim_core::snapshot::Snapshot;
 use sim_core::value::Value;
 
-const V1_CONFIG: &str = include_str!("../../../../simulator/configs/config-100.yaml");
-const V1_POINTS: &str = include_str!("../../../../simulator/configs/points-100.yaml");
+const V1_CONFIG: &str = include_str!("fixtures/config-100.yaml");
+const V1_POINTS: &str = include_str!("fixtures/points-100.yaml");
 
 /// Every difference we knowingly accept between v1 and the migrated v2 file.
 const WHITELIST: &[(&str, &str)] = &[

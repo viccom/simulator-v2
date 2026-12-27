@@ -1,0 +1,573 @@
+# 100-point all-features test table (see config-100.yaml next to it).
+#
+# Layout, in file order:
+#   1. PMU channels (16) - 4 phasors x re/im script f64, freq/dfreq
+#      constants, 2 sine analogs, 4 bool step digitals; no Modbus mapping.
+#   2. Modbus-only points (40) - all four areas, every Modbus data type,
+#      6 byte_order variants (cd_ab / ba_dc / dc_ba x2), per-point
+#      interval_ms overrides, 2 client-driven (source-less) coils.
+#   3. Modbus + IEC 104 points (5, ioa 1..5) - includes an explicit
+#      asdu_type: m_st_na_1 override.
+#   4. Tri-protocol points (5) - Modbus + iec104 (ioa 6..10) + iec101
+#      (ioa 1..5); includes an explicit asdu_type: m_me_nb_1 override.
+#   5. IEC 104 + 101 points (5) - no Modbus; ioa 11..15 / 6..10.
+#   6. IEC 104-only points (5, ioa 16..20).
+#   7. IEC 101-only points (5, ioa 11..15) - the iec101: section in the
+#      main config is commented out (needs a serial port); the per-point
+#      mappings above stay dormant until it is enabled.
+#   8. OPC UA-only points (19) - no protocol mapping; f64 points, script
+#      expressions, and 2 static client-driven points.
+#
+# Sources cover sine / random / ramp / step / constant / script; bool
+# points only ever get step/constant (or no source). All Modbus points
+# use the default unit id 1; 32-bit points reserve two registers each.
+points:
+  # --- PMU substation channels (referenced by the pmu: section) - no Modbus mapping
+  - name: ua_re
+    data_type: f64
+    source:
+      script: {expr: "311 * cos(t * pi)"}
+  - name: ua_im
+    data_type: f64
+    source:
+      script: {expr: "311 * sin(t * pi)"}
+  - name: ub_re
+    data_type: f64
+    source:
+      script: {expr: "289 * cos(t * pi + 2.0944)"}
+  - name: ub_im
+    data_type: f64
+    source:
+      script: {expr: "289 * sin(t * pi + 2.0944)"}
+  - name: uc_re
+    data_type: f64
+    source:
+      script: {expr: "296 * cos(t * pi - 2.0944)"}
+  - name: uc_im
+    data_type: f64
+    source:
+      script: {expr: "296 * sin(t * pi - 2.0944)"}
+  - name: u1_re
+    data_type: f64
+    source:
+      script: {expr: "220 + 5 * sin(t / 3)"}
+  - name: u1_im
+    data_type: f64
+    source:
+      script: {expr: "8 * sin(t / 3 + 1.5708)"}
+  - name: freq_hz
+    data_type: f64
+    source:
+      constant: {value: 50.02}
+  - name: rocof_hz
+    data_type: f64
+    source:
+      constant: {value: 0.12}
+  - name: pmu_an1
+    data_type: f64
+    interval_ms: 500
+    source:
+      sine: {amplitude: 2.5, period_s: 4.0, offset: 0}
+  - name: pmu_an2
+    data_type: f64
+    source:
+      sine: {amplitude: 40.0, period_s: 11.0, offset: 100.0}
+  - name: brk_a
+    data_type: bool
+    source:
+      step: {values: [true, false]}
+  - name: brk_b
+    data_type: bool
+    source:
+      step: {values: [false, true]}
+  - name: brk_c
+    data_type: bool
+    source:
+      step: {values: [true, true, false]}
+  - name: auto_mode
+    data_type: bool
+    source:
+      step: {values: [false, true, true]}
+  # --- Modbus-only points - all four areas, every Modbus data type, byte_order variants
+  - name: mb_c01
+    kind: coil
+    address: 0
+    data_type: bool
+    source:
+      step: {values: [false, true]}
+  - name: mb_c02
+    kind: coil
+    address: 1
+    data_type: bool
+    source:
+      step: {values: [true, false]}
+  - name: mb_c03
+    kind: coil
+    address: 2
+    data_type: bool
+    source:
+      constant: {value: true}
+  - name: mb_c04
+    kind: coil
+    address: 3
+    data_type: bool
+    source:
+      step: {values: [false, false, true]}
+  - name: mb_c05
+    kind: coil
+    address: 4
+    data_type: bool
+    source:
+      constant: {value: false}
+  - name: mb_c06
+    kind: coil
+    address: 5
+    data_type: bool
+    source:
+      step: {values: [true, true, false, false]}
+  - name: mb_c07
+    kind: coil
+    address: 6
+    data_type: bool
+  - name: mb_c08
+    kind: coil
+    address: 7
+    data_type: bool
+    source:
+      step: {values: [false, true]}
+  - name: mb_d01
+    kind: discrete_input
+    address: 0
+    data_type: bool
+    source:
+      step: {values: [true, false]}
+  - name: mb_d02
+    kind: discrete_input
+    address: 1
+    data_type: bool
+    source:
+      constant: {value: true}
+  - name: mb_d03
+    kind: discrete_input
+    address: 2
+    data_type: bool
+    source:
+      step: {values: [false, true, true]}
+  - name: mb_d04
+    kind: discrete_input
+    address: 3
+    data_type: bool
+  - name: mb_d05
+    kind: discrete_input
+    address: 4
+    data_type: bool
+    source:
+      step: {values: [true, false]}
+  - name: mb_d06
+    kind: discrete_input
+    address: 5
+    data_type: bool
+    source:
+      constant: {value: false}
+  - name: mb_d07
+    kind: discrete_input
+    address: 6
+    data_type: bool
+    source:
+      step: {values: [false, false, true]}
+  - name: mb_d08
+    kind: discrete_input
+    address: 7
+    data_type: bool
+    source:
+      step: {values: [true, true, false]}
+  - name: mb_h01
+    kind: holding_register
+    address: 0
+    data_type: u16
+    source:
+      script: {expr: "50 + 50 * sin(t / 15)"}
+  - name: mb_h02
+    kind: holding_register
+    address: 1
+    data_type: u16
+    source:
+      sine: {amplitude: 700, period_s: 30.0, offset: 700.0}
+  - name: mb_h03
+    kind: holding_register
+    address: 2
+    data_type: i16
+    source:
+      ramp: {step: 2, min: -400, max: 400}
+  - name: mb_h04
+    kind: holding_register
+    address: 3
+    data_type: i16
+    source:
+      random: {min: -300, max: 300}
+  - name: mb_h05
+    kind: holding_register
+    address: 4
+    data_type: u32
+    source:
+      ramp: {step: 1000, min: 0, max: 200000}
+  - name: mb_h06
+    kind: holding_register
+    address: 6
+    data_type: u32
+    byte_order: cd_ab
+    source:
+      constant: {value: 123456}
+  - name: mb_h07
+    kind: holding_register
+    address: 8
+    data_type: i32
+    source:
+      random: {min: -1000000, max: 1000000}
+  - name: mb_h08
+    kind: holding_register
+    address: 10
+    data_type: i32
+    byte_order: ba_dc
+    source:
+      ramp: {step: 5000, min: -500000, max: 500000}
+  - name: mb_h09
+    kind: holding_register
+    address: 12
+    data_type: f32
+    source:
+      sine: {amplitude: 100.0, period_s: 10.0, offset: 220.0}
+  - name: mb_h10
+    kind: holding_register
+    address: 14
+    data_type: f32
+    byte_order: dc_ba
+    source:
+      constant: {value: 25.0}
+  - name: mb_h11
+    kind: holding_register
+    address: 16
+    data_type: f32
+    interval_ms: 50
+    source:
+      random: {min: 0, max: 300}
+  - name: mb_h12
+    kind: holding_register
+    address: 18
+    data_type: u16
+    interval_ms: 100
+    source:
+      ramp: {step: 1, min: 0, max: 1000}
+  - name: mb_i01
+    kind: input_register
+    address: 0
+    data_type: u16
+    source:
+      random: {min: 0, max: 65535}
+  - name: mb_i02
+    kind: input_register
+    address: 1
+    data_type: u16
+    source:
+      ramp: {step: 3, min: 0, max: 999}
+  - name: mb_i03
+    kind: input_register
+    address: 2
+    data_type: i16
+    source:
+      sine: {amplitude: 300.0, period_s: 25.0, offset: 0}
+  - name: mb_i04
+    kind: input_register
+    address: 3
+    data_type: i16
+    source:
+      constant: {value: -123}
+  - name: mb_i05
+    kind: input_register
+    address: 4
+    data_type: u32
+    source:
+      sine: {amplitude: 50000.0, period_s: 60.0, offset: 100000.0}
+  - name: mb_i06
+    kind: input_register
+    address: 6
+    data_type: u32
+    byte_order: cd_ab
+    source:
+      constant: {value: 400000}
+  - name: mb_i07
+    kind: input_register
+    address: 8
+    data_type: i32
+    source:
+      ramp: {step: 1, min: -1000, max: 1000}
+  - name: mb_i08
+    kind: input_register
+    address: 10
+    data_type: i32
+    byte_order: ba_dc
+    source:
+      constant: {value: -45678}
+  - name: mb_i09
+    kind: input_register
+    address: 12
+    data_type: f32
+    source:
+      sine: {amplitude: 55.0, period_s: 7.0, offset: 110.0}
+  - name: mb_i10
+    kind: input_register
+    address: 14
+    data_type: f32
+    byte_order: dc_ba
+    source:
+      ramp: {step: 0.5, min: 0, max: 50}
+  - name: mb_i11
+    kind: input_register
+    address: 16
+    data_type: f32
+    interval_ms: 50
+    source:
+      random: {min: 18, max: 42}
+  - name: mb_i12
+    kind: input_register
+    address: 18
+    data_type: u16
+    interval_ms: 100
+    source:
+      sine: {amplitude: 400.0, period_s: 8.0, offset: 400.0}
+  # --- Modbus + IEC 104 dual-protocol points (iec104 ioa 1..5)
+  - name: m104_h1
+    kind: holding_register
+    address: 19
+    data_type: f32
+    iec104: {ioa: 1}
+    source:
+      sine: {amplitude: 10.0, period_s: 6.0, offset: 100.0}
+  - name: m104_i1
+    kind: input_register
+    address: 19
+    data_type: u16
+    iec104: {ioa: 2}
+    source:
+      ramp: {step: 1, min: 0, max: 500}
+  - name: m104_c1
+    kind: coil
+    address: 8
+    data_type: bool
+    iec104: {ioa: 3}
+    source:
+      step: {values: [false, true]}
+  - name: m104_d1
+    kind: discrete_input
+    address: 8
+    data_type: bool
+    iec104: {ioa: 4}
+    source:
+      constant: {value: true}
+  - name: m104_tap
+    kind: holding_register
+    address: 21
+    data_type: i16
+    iec104: {ioa: 5, asdu_type: m_st_na_1}
+    source:
+      step: {values: [0, 1, 2, 3, 4]}
+  # --- Tri-protocol points: Modbus + iec104 (ioa 6..10) + iec101 (ioa 1..5)
+  - name: tri_h1
+    kind: holding_register
+    address: 22
+    data_type: u16
+    iec104: {ioa: 6}
+    iec101: {ioa: 1}
+    source:
+      ramp: {step: 2, min: 0, max: 600}
+  - name: tri_i1
+    kind: input_register
+    address: 20
+    data_type: f32
+    iec104: {ioa: 7}
+    iec101: {ioa: 2}
+    source:
+      sine: {amplitude: 3.3, period_s: 5.0, offset: 57.5}
+  - name: tri_c1
+    kind: coil
+    address: 9
+    data_type: bool
+    iec104: {ioa: 8}
+    iec101: {ioa: 3}
+    source:
+      step: {values: [true, false]}
+  - name: tri_tap
+    kind: holding_register
+    address: 23
+    data_type: i16
+    iec104: {ioa: 9, asdu_type: m_me_nb_1}
+    iec101: {ioa: 4}
+    source:
+      ramp: {step: 1, min: -5, max: 5}
+  - name: tri_i2
+    kind: input_register
+    address: 22
+    data_type: u32
+    iec104: {ioa: 10}
+    iec101: {ioa: 5}
+    source:
+      ramp: {step: 10, min: 0, max: 90000}
+  # --- IEC 104 (ioa 11..15) + IEC 101 (ioa 6..10) dual-protocol points - no Modbus
+  - name: dbl_1
+    data_type: f32
+    iec104: {ioa: 11}
+    iec101: {ioa: 6}
+    source:
+      sine: {amplitude: 7.0, period_s: 9.0, offset: 42.0}
+  - name: dbl_2
+    data_type: u16
+    iec104: {ioa: 12}
+    iec101: {ioa: 7}
+    source:
+      random: {min: 0, max: 4095}
+  - name: dbl_3
+    data_type: bool
+    iec104: {ioa: 13}
+    iec101: {ioa: 8}
+    source:
+      step: {values: [false, true]}
+  - name: dbl_4
+    data_type: i16
+    iec104: {ioa: 14}
+    iec101: {ioa: 9}
+    source:
+      ramp: {step: 1, min: -100, max: 100}
+  - name: dbl_5
+    data_type: f64
+    iec104: {ioa: 15}
+    iec101: {ioa: 10}
+    source:
+      script: {expr: "330 * sin(t / 2)"}
+  # --- IEC 104-only points (ioa 16..20)
+  - name: o104_1
+    data_type: f32
+    interval_ms: 500
+    iec104: {ioa: 16}
+    source:
+      random: {min: 0, max: 1}
+  - name: o104_2
+    data_type: u16
+    iec104: {ioa: 17}
+    source:
+      sine: {amplitude: 500.0, period_s: 12.0, offset: 500.0}
+  - name: o104_3
+    data_type: bool
+    iec104: {ioa: 18}
+    source:
+      constant: {value: false}
+  - name: o104_4
+    data_type: i32
+    interval_ms: 1000
+    iec104: {ioa: 19}
+    source:
+      ramp: {step: 7, min: -77, max: 77}
+  - name: o104_5
+    data_type: f64
+    iec104: {ioa: 20}
+    source:
+      script: {expr: "pow(t, 2) / 100"}
+  # --- IEC 101-only points (ioa 11..15)
+  - name: o101_1
+    data_type: u16
+    iec101: {ioa: 11}
+    source:
+      ramp: {step: 5, min: 0, max: 300}
+  - name: o101_2
+    data_type: f32
+    iec101: {ioa: 12}
+    source:
+      sine: {amplitude: 2.0, period_s: 20.0, offset: 10.0}
+  - name: o101_3
+    data_type: bool
+    iec101: {ioa: 13}
+    source:
+      step: {values: [true, false, true]}
+  - name: o101_4
+    data_type: i16
+    iec101: {ioa: 14}
+    source:
+      random: {min: -20, max: 20}
+  - name: o101_5
+    data_type: f32
+    iec101: {ioa: 15}
+    source:
+      constant: {value: 13.5}
+  # --- OPC UA-only points (no Modbus / 104 / 101 / PMU mapping)
+  - name: oa_s1
+    data_type: f64
+    source:
+      script: {expr: "50 + 10 * sin(t / 60)"}
+  - name: oa_s2
+    data_type: f64
+    interval_ms: 1000
+    source:
+      script: {expr: "iteration * 0.5"}
+  - name: oa_s3
+    data_type: f64
+    source:
+      script: {expr: "abs(100 * sin(t / 7))"}
+  - name: oa_s4
+    data_type: f64
+    source:
+      script: {expr: "max(0, 220 * sin(t))"}
+  - name: oa_f1
+    data_type: f64
+    source:
+      sine: {amplitude: 1.2, period_s: 3.0, offset: 0}
+  - name: oa_f2
+    data_type: f64
+    source:
+      constant: {value: 96485.33}
+  - name: oa_a1
+    data_type: f32
+    source:
+      random: {min: 0, max: 5}
+  - name: oa_a2
+    data_type: f32
+    source:
+      ramp: {step: 0.25, min: 0, max: 8}
+  - name: oa_a3
+    data_type: f32
+    source:
+      constant: {value: 3.14}
+  - name: oa_a4
+    data_type: f32
+  - name: oa_b1
+    data_type: u16
+    source:
+      ramp: {step: 1, min: 0, max: 255}
+  - name: oa_b2
+    data_type: u16
+    source:
+      sine: {amplitude: 120.0, period_s: 6.0, offset: 120.0}
+  - name: oa_b3
+    data_type: u16
+  - name: oa_c1
+    data_type: i16
+    source:
+      random: {min: -128, max: 128}
+  - name: oa_c2
+    data_type: i16
+    source:
+      sine: {amplitude: 60.0, period_s: 15.0, offset: 0}
+  - name: oa_d1
+    data_type: u32
+    source:
+      ramp: {step: 10000, min: 0, max: 4000000}
+  - name: oa_d2
+    data_type: u32
+    source:
+      constant: {value: 8675309}
+  - name: oa_e1
+    data_type: i32
+    source:
+      random: {min: -1048576, max: 1048576}
+  - name: oa_g1
+    data_type: f32
+    source:
+      script: {expr: "sin(t) * 50 + 50"}

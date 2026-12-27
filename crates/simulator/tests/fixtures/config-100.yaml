@@ -1,0 +1,52 @@
+# 100-point out-of-the-box test configuration (copy next to simulator.exe
+# together with points-100.yaml). One shared point table drives five
+# protocol faces:
+#   Modbus TCP slave   0.0.0.0:502   (points with kind/address, unit 1)
+#   OPC UA server      0.0.0.0:4840  (all points under Objects/Points/)
+#   IEC 60870-5-104    0.0.0.0:2404  (points with iec104: mapping)
+#   PMU substation     0.0.0.0:8000  (mgmt; data pipe = 8001, 50 fps)
+#   REST / dashboard   127.0.0.1:8080
+modbus:
+  bind: "0.0.0.0:502"
+opcua:
+  endpoint: "opc.tcp://0.0.0.0:4840"
+  url: "opc.tcp://127.0.0.1:4840"
+rest:
+  bind: "127.0.0.1:8080"
+iec104:
+  bind: "0.0.0.0:2404"
+
+# IEC 60870-5-101 serial slave (FT1.2, unbalanced) - DISABLED WHEN ABSENT.
+# Uncomment and point `serial` at a real or virtual COM pair to serve the
+# iec101: point mappings in points-100.yaml (they stay dormant while this
+# section is absent). Frame default is 8E1 (even parity, FT1.2-mandated).
+# iec101:
+#   serial: "COM3"
+#   baud: 9600
+#   parity: even
+#   link_addr: 1
+#   ca: 1
+
+pmu:
+  bind: "0.0.0.0:8000"
+  idcode: "SIMPMU1"
+  stn: "SIM-STN"
+  data_rate_fps: 50
+  phasors:
+    - { name: Ua, re: ua_re, im: ua_im }
+    - { name: Ub, re: ub_re, im: ub_im }
+    - { name: Uc, re: uc_re, im: uc_im }
+    - { name: U1, re: u1_re, im: u1_im }
+  freq: freq_hz
+  dfreq: rocof_hz
+  analogs:
+    - { name: AN_I1, point: pmu_an1 }
+    - { name: AN_I2, point: pmu_an2 }
+  digitals:
+    - { name: BRK_A, point: brk_a }
+    - { name: BRK_B, point: brk_b }
+    - { name: BRK_C, point: brk_c }
+    - { name: AUTO, point: auto_mode }
+
+points_file: points-100.yaml
+update_ms: 200

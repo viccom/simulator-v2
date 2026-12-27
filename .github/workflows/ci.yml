@@ -18,8 +18,19 @@ jobs:
     # web-test(node) + schema-check(python) + desktop-console-core 测试。
     # 全部用 default features（opcua+modbus+iec104+rest+lua），零外部夹具。
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: simulator-v2
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: simulator-v2
+      - name: Checkout iec104sim-core upstream (public, dev path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: Karl-Dai/IEC60870-5-104-Simulator
+          ref: main
+          path: IEC60870-5-104-Simulator
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -45,9 +56,9 @@ jobs:
         run: node --test crates/simulator/web/test/generation.test.mjs
       - name: desktop-console-core
         run: |
-          cargo fmt --manifest-path apps/desktop-console/core/Cargo.toml -- --check
-          cargo clippy -j 2 --manifest-path apps/desktop-console/core/Cargo.toml --all-targets -- -D warnings
-          cargo test -j 2 --manifest-path apps/desktop-console/core/Cargo.toml
+          cargo fmt --manifest-path ../simulator-v2/apps/desktop-console/core/Cargo.toml -- --check
+          cargo clippy -j 2 --manifest-path ../simulator-v2/apps/desktop-console/core/Cargo.toml --all-targets -- -D warnings
+          cargo test -j 2 --manifest-path ../simulator-v2/apps/desktop-console/core/Cargo.toml
 
   feature-matrix:
     # 裁剪档守卫（just feature-matrix 的 CI 版）：
@@ -55,8 +66,19 @@ jobs:
     # - full 档 clippy + build + lib 单测
     # - modbus-rtu / lua-io-serial 的 serialport 隔离断言（default 档查不到 serialport）
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: simulator-v2
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: simulator-v2
+      - name: Checkout iec104sim-core upstream (public, dev path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: Karl-Dai/IEC60870-5-104-Simulator
+          ref: main
+          path: IEC60870-5-104-Simulator
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.1"
@@ -84,8 +106,19 @@ jobs:
     # SKIP 约定照旧：iec104sim-core（path 依赖，直接可用）真实跑；
     # pmu_e2e 自建帧、python-snap7 interop 无 SIM_PYTHON_SNAP7_DIR 时 SKIP。
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: simulator-v2
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: simulator-v2
+      - name: Checkout iec104sim-core upstream (public, dev path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: Karl-Dai/IEC60870-5-104-Simulator
+          ref: main
+          path: IEC60870-5-104-Simulator
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.1"
