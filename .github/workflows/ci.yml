@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# 钉工具链版本（rust-toolchain.toml 是生效源；这里显式表意，两处须同值）。
+# 仓库 MSRV 1.85，本机开发用 1.100.1——CI 跟本机对齐，防「本地绿 CI 红」。
+env-toolchain: &env-toolchain "1.100.1"
+
+jobs:
+  gate:
+    # 基础门禁 = just gate：fmt + clippy(-D warnings) + workspace test +
+    # web-test(node) + schema-check(python) + desktop-console-core 测试。
+    # 全部用 default features（opcua+modbus+iec104+rest+lua），零外部夹具。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: schema-check
+        run: |
+          python3 -m pip install --quiet pyyaml jsonschema
+          python3 tools/check_schema.py
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy -j 2 --workspace --all-targets -- -D warnings
+      - name: workspace test
+        run: cargo test -j 2 --workspace
+      - name: web-test
+        run: node --test crates/simulator/web/test/generation.test.mjs
+      - name: desktop-console-core
+        run: |
+          cargo fmt --manifest-path apps/desktop-console/core/Cargo.toml -- --check
+          cargo clippy -j 2 --manifest-path apps/desktop-console/core/Cargo.toml --all-targets -- -D warnings
+          cargo test -j 2 --manifest-path apps/desktop-console/core/Cargo.toml
+
+  feature-matrix:
+    # 裁剪档守卫（just feature-matrix 的 CI 版）：
+    # - minimal（--no-default-features --features rest）clippy + build + test
+    # - full 档 clippy + build + lib 单测
+    # - modbus-rtu / lua-io-serial 的 serialport 隔离断言（default 档查不到 serialport）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: minimal (rest only)
+        run: |
+          cargo clippy -j 2 -p simulator --no-default-features --features rest --all-targets -- -D warnings
+          cargo build -j 2 -p simulator --no-default-features --features rest
+          cargo test -j 2 -p simulator --no-default-features --features rest
+      - name: full tier
+        run: |
+          cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings
+          cargo build -j 2 -p simulator --features full
+          cargo test -j 2 -p simulator --features full --lib
+      - name: serialport isolation
+        run: |
+          ! cargo tree -p simulator -i serialport
+          cargo tree -p simulator --features modbus-rtu -i serialport
+          cargo tree -p simulator --features lua-io-serial -i serialport
+
+  e2e:
+    # 协议 e2e（just gate-full 的 CI 精选）：全部自建帧/动态端口，不依赖外部
+    # 工装。socat 装 pty 对（RTU/101/PPI/dlt645 串口面）。两套第三方对测的
+    # SKIP 约定照旧：iec104sim-core（path 依赖，直接可用）真实跑；
+    # pmu_e2e 自建帧、python-snap7 interop 无 SIM_PYTHON_SNAP7_DIR 时 SKIP。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install socat (pty pairs for serial faces)
+        run: sudo apt-get update -o Acquire::Retries=3 || true && sudo apt-get install -y socat
+      - name: M3 core protocol e2e
+        run: |
+          cargo test -j 2 -p simulator --test modbus_e2e
+          cargo test -j 2 -p simulator --test opcua_e2e
+          cargo test -j 2 -p simulator --test rest_e2e
+          cargo test -j 2 -p simulator --test cross_protocol
+          cargo test -j 2 -p simulator --test run_smoke
+      - name: M4 driver/IEC104 e2e
+        run: |
+          cargo test -j 2 -p simulator --test driver_manager
+          cargo test -j 2 -p simulator --test config_api
+          cargo test -j 2 -p simulator --test iec104_e2e
+          cargo test -j 2 -p simulator --test iec104_third_party
+          cargo test -j 2 -p simulator --test feature_gates
+      - name: M5 protocol faces
+        run: |
+          cargo test -j 2 -p simulator --features modbus-rtu --test modbus_rtu_e2e
+          cargo test -j 2 -p simulator --features modbus-rtu --test run_smoke
+          cargo test -j 2 -p simulator --features full --test iec101_e2e
+          cargo test -j 2 -p simulator --features full --test pmu_e2e
+          cargo test -j 2 -p simulator --features full --test s7_e2e
+          cargo test -j 2 -p simulator --features full --test eip_e2e
+          cargo test -j 2 -p simulator --features full --test melsec_e2e
+          cargo test -j 2 -p simulator --features full --test fins_e2e
+          cargo test -j 2 -p simulator --features full --test dlms_e2e
+          cargo test -j 2 -p simulator --features full --test run_smoke
+          cargo test -j 2 -p simulator --test migration
+          cargo test -j 2 -p simulator --test differential
+          cargo test -j 2 -p simulator --test examples
+          cargo test -j 2 -p simulator --test quality_projection
+      - name: M6 link supervision / types / boundary
+        run: |
+          cargo test -j 2 -p simulator --test iec104_flow
+          cargo test -j 2 -p simulator --test iec104_types
+          cargo test -j 2 -p sim-core --test intervals
+          cargo test -j 2 -p simulator --features full --test dlms_lifecycle
+          cargo test -j 2 -p simulator --features full --test mapping_guardrails
+          cargo test -j 2 -p simulator --features full --test s7_types
+          cargo test -j 2 -p simulator --features full --test s7_lifecycle
+          cargo test -j 2 -p simulator --features full --test eip_types
+          cargo test -j 2 -p simulator --features full --test eip_rebuild
+          cargo test -j 2 -p simulator --features full --test eip_io
+      - name: M7 config API + embedded console
+        run: |
+          cargo test -j 2 -p sim-core --test config_validation
+          cargo test -j 2 -p sim-core --test driver_point_scope
+          cargo test -j 2 -p sim-core --test device_enabled
+          cargo test -j 2 -p sim-lua --test disabled_device
+          cargo test -j 2 -p simulator --test config_crud_e2e
+          cargo test -j 2 -p simulator --test web_e2e
+          cargo test -j 2 -p simulator --test toggle_matrix
+          cargo test -j 2 -p simulator --test driver_validation
+          cargo test -j 2 -p simulator --test hmi_adapter_e2e
+          cargo test -j 2 -p simulator --features "modbus,s7,rest" --test disabled_projection
+      - name: S7-200 PPI serial face
+        run: |
+          cargo test -j 2 -p simulator --features s7-ppi --test s7ppi_e2e
+          cargo test -j 2 -p simulator --features s7-ppi --test s7ppi_interop
+          cargo test -j 2 -p simulator --features full --lib s7ppi
+      - name: DL/T 645 meter slave
+        run: |
+          cargo test -j 2 -p simulator --features dlt645 --test dlt645_e2e
+          cargo test -j 2 -p simulator --features full --lib dlt645
+      - name: example faces
+        run: cargo test -j 2 -p simulator --features full --test examples_faces

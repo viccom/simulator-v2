@@ -106,7 +106,7 @@ fn process_cpu(pid: u32) -> f64 {
     let mut total = 0.0;
     for entry in fs::read_dir(format!("/proc/{pid}/task")).unwrap() {
         let task = entry.unwrap().path();
-        if let Some(tid) = task.file_name().unwrap().to_str().unwrap().parse().ok() {
+        if let Ok(tid) = task.file_name().unwrap().to_string_lossy().parse::<u32>() {
             total += thread_cpu(pid, tid);
         }
     }
@@ -411,7 +411,7 @@ async fn dlms_100k_register_reads() {
     server.start(DriverCtx { state: sim.state() }).unwrap();
     tokio::time::sleep(Duration::from_millis(1200)).await;
 
-    let link = WrapperTransport::connect(&format!("127.0.0.1:{port}"), 0x10, 0x01)
+    let link = WrapperTransport::connect(format!("127.0.0.1:{port}"), 0x10, 0x01)
         .expect("wrapper connect");
     type PlainClient = Client<WrapperTransport, RustCryptoProvider<OsRandom>>;
     let mut client: PlainClient = Client::connect(
