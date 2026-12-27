@@ -8,9 +8,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# 钉工具链版本（rust-toolchain.toml 是生效源；这里显式表意，两处须同值）。
-# 仓库 MSRV 1.85，本机开发用 1.100.1——CI 跟本机对齐，防「本地绿 CI 红」。
-env-toolchain: &env-toolchain "1.100.1"
+# 钉工具链版本：rust-toolchain.toml（1.100.1）是生效源，各 job 的
+# dtolnay/rust-toolchain 输入与之同值。仓库 MSRV 1.85，本机开发用 1.100.1——
+# CI 跟本机对齐，防「本地绿 CI 红」。
 
 jobs:
   gate:
