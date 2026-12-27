@@ -46,8 +46,11 @@ jobs:
         run: |
           python3 -m pip install --quiet pyyaml jsonschema
           python3 tools/check_schema.py
+      # 逐包 fmt 而非 --all：iec104sim-core 是 dev path 依赖，cargo fmt --all
+      # 会把它扫进来，而上游 main 不是 rustfmt-clean（本机检出带格式化补丁，
+      # 所以本地过了、CI 红了）。逐包只检查本仓 4 个 workspace 成员。
       - name: fmt
-        run: cargo fmt --all -- --check
+        run: cargo fmt -p simulator -p sim-core -p sim-lua -p demo-host -- --check
       - name: clippy
         run: cargo clippy -j 2 --workspace --all-targets -- -D warnings
       - name: workspace test
