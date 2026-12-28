@@ -52,6 +52,43 @@ fn ltm_trace_inactive_dump_is_noop() {
 }
 
 #[test]
+fn ltm_trace_expiry_logs_once() {
+    let observability = Observability::new(16);
+    let registry = TraceRegistry::new(observability.clone());
+    registry.activate("drv", future_ms(-1));
+
+    // Two enumeration passes: the terminal log must land exactly once even
+    // though the expired state stays in the map until stop/clear.
+    assert!(registry.active_ids().is_empty());
+    assert!(registry.active_ids().is_empty());
+    dump(
+        &registry,
+        "drv",
+        Dir::Rx,
+        &[0x01],
+        &TraceContext::new("modbus"),
+    );
+
+    let expired = observability
+        .logs()
+        .query(
+            LogQuery {
+                target: Some("simulator::driver"),
+                ..LogQuery::default()
+            },
+            16,
+        )
+        .into_iter()
+        .filter(|entry| entry.fields.get("event").map(String::as_str) == Some("trace_expired"))
+        .collect::<Vec<_>>();
+    assert_eq!(expired.len(), 1, "{expired:#?}");
+    assert_eq!(
+        expired[0].fields.get("driver_id").map(String::as_str),
+        Some("drv")
+    );
+}
+
+#[test]
 fn ltm_trace_hex_is_space_separated_uppercase() {
     assert_eq!(hex(&[0x01, 0x03, 0x0A, 0xFF]), "01 03 0A FF");
     assert_eq!(hex(&[]), "");

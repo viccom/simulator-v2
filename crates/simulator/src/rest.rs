@@ -596,21 +596,38 @@ async fn trace_get(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_loopback(peer)?;
-    let active = state
-        .trace
+    let active = {
+        let manager = lock_manager(&state);
+        active_trace_rows(&state.trace, &|driver_id| {
+            manager.driver(driver_id).map(|status| status.trace_kind)
+        })
+    };
+    Ok(Json(json!({ "active": active })))
+}
+
+/// Project the registry's live traces into `GET /api/v1/trace` rows, taking
+/// each row's `trace_kind` from the driver rather than hardcoding `raw`. Only
+/// `raw` drivers are activatable today, so the value is always `raw` in
+/// practice; sourcing it from the driver keeps the report honest if a
+/// non-activatable-but-listed kind is ever introduced. Split out from the
+/// handler so the mapping is unit-testable without a live registry.
+fn active_trace_rows(
+    registry: &TraceRegistry,
+    kind_of: &dyn Fn(&str) -> Option<TraceKind>,
+) -> Vec<serde_json::Value> {
+    registry
         .active_ids()
         .into_iter()
         .filter_map(|driver_id| {
-            state.trace.get(&driver_id).map(|trace| {
-                json!({
-                    "driver_id": driver_id,
-                    "deadline_ms": trace.deadline_ms(),
-                    "trace_kind": TraceKind::Raw.as_str(),
-                })
-            })
+            let trace = registry.get(&driver_id)?;
+            let kind = kind_of(&driver_id).unwrap_or(TraceKind::Raw);
+            Some(json!({
+                "driver_id": driver_id,
+                "deadline_ms": trace.deadline_ms(),
+                "trace_kind": kind.as_str(),
+            }))
         })
-        .collect::<Vec<_>>();
-    Ok(Json(json!({ "active": active })))
+        .collect()
 }
 
 async fn trace_delete(
@@ -1121,4 +1138,39 @@ pub(crate) fn lock_manager(state: &AppState) -> std::sync::MutexGuard<'_, Driver
         .manager
         .lock()
         .unwrap_or_else(|error| error.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{active_trace_rows, TraceKind, TraceRegistry};
+    use crate::observability::Observability;
+
+    #[test]
+    fn trace_rows_use_the_live_driver_trace_kind() {
+        let observability = Observability::new(16);
+        let registry = TraceRegistry::new(observability);
+        registry.activate_for("ua1", 60_000);
+
+        let rows = active_trace_rows(&registry, &|_| Some(TraceKind::None));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["driver_id"], "ua1");
+        assert_eq!(
+            rows[0]["trace_kind"], "none",
+            "the report must reflect the driver's real trace_kind, not a constant"
+        );
+        assert!(rows[0]["deadline_ms"].as_i64().unwrap() > 0);
+    }
+
+    #[test]
+    fn trace_rows_skip_expired_and_unknown_keeps_raw_fallback() {
+        let observability = Observability::new(16);
+        let registry = TraceRegistry::new(observability);
+        registry.activate("drv", 0);
+        assert!(active_trace_rows(&registry, &|_| None).is_empty());
+
+        registry.activate_for("mb1", 60_000);
+        let rows = active_trace_rows(&registry, &|_| None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["trace_kind"], "raw");
+    }
 }

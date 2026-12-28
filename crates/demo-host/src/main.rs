@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::Context;
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, Request, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, Request, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{Method, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -14,6 +14,8 @@ use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+use std::net::SocketAddr;
 
 use store::{DemoStore, StoreError};
 
@@ -79,12 +81,15 @@ async fn main() -> anyhow::Result<()> {
         args.seed_dir.display(),
         args.simulator_addr
     );
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
-        .context("serve demo-host")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+    .context("serve demo-host")?;
     Ok(())
 }
 
@@ -386,14 +391,50 @@ async fn simulator_asset(
     proxy_to_simulator(&state, request, target).await
 }
 
+/// demo-host forwards its own API surface to the simulator over loopback, so a
+/// remote client of demo-host would otherwise look loopback to the simulator's
+/// own `require_loopback` guard. demo-host is documented as a loopback-only
+/// unified host (D119); enforce that here for the observability/trace faces,
+/// whose payloads (log lines, packet hex) must not cross the loopback boundary.
+#[must_use]
+fn peer_is_loopback(peer: SocketAddr) -> bool {
+    peer.ip().is_loopback()
+}
+
+fn forwarded_path_is_sensitive(path: &str) -> bool {
+    let path = path.trim_start_matches('/');
+    path == "logs"
+        || path.starts_with("logs/")
+        || path.starts_with("observability/")
+        || path == "trace"
+        // `drivers/{id}/trace` arms/clears a raw packet trace.
+        || path.ends_with("/trace")
+}
+
+fn observability_forbidden() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "status": "error",
+            "code": "observability_loopback_only",
+            "error": "observability and trace endpoints accept loopback peers only",
+        })),
+    )
+        .into_response()
+}
+
 async fn simulator_api(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     AxumPath(path): AxumPath<String>,
     request: Request,
 ) -> Response {
     let path = path.trim_start_matches('/');
     if path.starts_with("user/") {
         return not_found();
+    }
+    if !peer_is_loopback(peer) && forwarded_path_is_sensitive(path) {
+        return observability_forbidden();
     }
     proxy_to_simulator(&state, request, format!("/api/v1/{path}")).await
 }
@@ -674,6 +715,36 @@ fn bad_json(message: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_predicate_matches_only_loopback_peers() {
+        assert!(peer_is_loopback(SocketAddr::from(([127, 0, 0, 1], 5000))));
+        assert!(!peer_is_loopback(SocketAddr::from(([0, 0, 0, 0], 5000))));
+        assert!(!peer_is_loopback(SocketAddr::from(([10, 0, 0, 7], 5000))));
+    }
+
+    #[test]
+    fn sensitive_proxy_paths_cover_logs_observability_and_trace() {
+        for path in [
+            "logs",
+            "logs/recent",
+            "/logs/recent",
+            "observability/stream",
+            "trace",
+            "drivers/mb1/trace",
+        ] {
+            assert!(forwarded_path_is_sensitive(path), "{path} must be guarded");
+        }
+        for path in [
+            "values",
+            "model",
+            "drivers",
+            "drivers/mb1/status",
+            "hmi/devices",
+        ] {
+            assert!(!forwarded_path_is_sensitive(path), "{path} must stay open");
+        }
+    }
 
     #[test]
     fn safe_paths_reject_traversal() {

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 
@@ -107,15 +108,19 @@ impl TraceContext {
 /// Mutable activation record for one driver.
 #[derive(Debug)]
 pub struct TraceState {
-    active: std::sync::atomic::AtomicBool,
+    active: AtomicBool,
     deadline_ms: std::sync::atomic::AtomicI64,
+    /// Set once the terminal "trace expired" log has been emitted, so a trace
+    /// observed through many GET/dump calls logs its expiry exactly once.
+    expiry_logged: AtomicBool,
 }
 
 impl TraceState {
     fn new(deadline_ms: i64) -> Self {
         Self {
-            active: std::sync::atomic::AtomicBool::new(true),
+            active: AtomicBool::new(true),
             deadline_ms: std::sync::atomic::AtomicI64::new(deadline_ms),
+            expiry_logged: AtomicBool::new(false),
         }
     }
 
@@ -137,6 +142,13 @@ impl TraceState {
     #[must_use]
     pub fn deadline_ms(&self) -> i64 {
         self.deadline_ms.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether this state should emit its one-shot "expired" log now. Returns
+    /// true at most once per activation; the caller supplies the registry and
+    /// driver id (this record has no observability handle of its own).
+    fn take_expiry_notice(&self) -> bool {
+        !self.active.load(Ordering::Relaxed) && !self.expiry_logged.swap(true, Ordering::Relaxed)
     }
 }
 
@@ -202,13 +214,39 @@ impl TraceRegistry {
     /// Active, non-expired driver ids.
     #[must_use]
     pub fn active_ids(&self) -> Vec<String> {
-        self.states
+        let states = self
+            .states
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-            .filter(|(_, state)| state.check_alive())
-            .map(|(id, _)| id.clone())
-            .collect()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut active = Vec::new();
+        for (id, state) in states.iter() {
+            if state.check_alive() {
+                active.push(id.clone());
+            } else {
+                self.note_expiry(id, state);
+            }
+        }
+        active
+    }
+
+    /// Emit a terminal `trace_expired` log once when a lazily-observed trace has
+    /// passed its deadline. Without this the operator sees only that `GET
+    /// /api/v1/trace` stopped listing it; the ring keeps a reason.
+    fn note_expiry(&self, driver_id: &str, state: &TraceState) {
+        if !state.take_expiry_notice() {
+            return;
+        }
+        let mut fields = BTreeMap::new();
+        fields.insert("driver_id".to_string(), driver_id.to_string());
+        fields.insert("target".to_string(), "simulator::driver".to_string());
+        fields.insert("event".to_string(), "trace_expired".to_string());
+        self.observability.publish_log(LogEntry {
+            ts: Utc::now().to_rfc3339(),
+            level: "INFO".to_string(),
+            target: "simulator::driver".to_string(),
+            message: format!("raw trace for {driver_id} expired"),
+            fields,
+        });
     }
 
     /// Observability handle used by dumps.
@@ -230,6 +268,7 @@ pub fn dump(
         return;
     };
     if !state.check_alive() {
+        registry.note_expiry(driver_id, &state);
         return;
     }
     let total_len = bytes.len();
