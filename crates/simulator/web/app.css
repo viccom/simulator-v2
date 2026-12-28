@@ -261,6 +261,10 @@ table.data tbody tr:last-child td { border-bottom: 0; }
 table.data tbody tr:hover { background: #f9fbfd; }
 table.data tbody tr.row-bad { background: #fffafa; }
 table.data tbody tr.row-bad:hover { background: #fff5f5; }
+/* 可点击行（协议从站列表 → 打开日志/报文抽屉）：手型游标 + 键盘可达焦点环。 */
+table.data tbody tr.row-click { cursor: pointer; }
+table.data tbody tr.row-click:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+table.data tbody tr.row-click td:first-child .cell-main { font-weight: 640; }
 table.data .cell-main { font-weight: 600; color: var(--ink); }
 table.data .cell-sub { margin-top: 1px; font-size: 10.5px; color: var(--muted); }
 table.data .cell-sub.cell-error { color: var(--bad); }
@@ -577,3 +581,31 @@ details.advanced .textarea { margin-top: 8px; min-height: 110px; font-family: va
   .top-status .chip { display: none; }
   .top-status .btn:not(.icon) { display: none; }
 }
+
+/* ---------- 协议从站「日志 / 报文」抽屉（driver-detail） ---------- */
+/* 复用 .drawer 壳；内部以 seg 页签在 运行日志 / 通讯报文 间切换，实时流合入。 */
+.dd-drawer { gap: 10px; }
+.dd-drawer .toolbar { position: sticky; top: -16px; z-index: 2; background: #fff; padding: 4px 0 8px; margin: -4px 0 0; }
+.dd-panel { display: grid; gap: 8px; min-height: 0; }
+.dd-panel.hidden { display: none !important; }
+.dd-list { display: grid; gap: 2px; align-content: start; }
+.dd-empty { padding: 22px 4px; text-align: center; }
+.dd-trace-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface-2); }
+.dd-trace-actions { display: inline-flex; gap: 6px; }
+/* 运行日志行：级别 / 目标+消息 / 时间 三列。 */
+.dd-log { display: grid; grid-template-columns: 46px minmax(0, 1fr) 62px; gap: 8px; align-items: baseline; padding: 7px 4px; border-bottom: 1px solid var(--line-soft); font-size: 11.5px; }
+.dd-log:last-child { border-bottom: 0; }
+.dd-log-body { display: grid; gap: 1px; min-width: 0; }
+.dd-log .log-message { word-break: break-word; }
+.dd-log .log-time { text-align: right; }
+/* 报文条目：方向徽标 + 长度 + 时间 头部，hex 与 ascii 各一行。 */
+.dd-packet { display: grid; gap: 3px; padding: 8px 4px; border-bottom: 1px solid var(--line-soft); }
+.dd-packet:last-child { border-bottom: 0; }
+.dd-packet-head { display: flex; align-items: center; gap: 8px; font-size: 10px; }
+.pkt-dir { font-family: var(--font-mono); font-weight: 700; font-size: 10px; padding: 1px 6px; border-radius: 4px; letter-spacing: .04em; }
+.pkt-dir.rx { color: var(--teal); background: #e4f6f2; }
+.pkt-dir.tx { color: var(--accent); background: #e8f0fb; }
+.pkt-len, .pkt-pipe, .pkt-ts { color: var(--muted); }
+.pkt-ts { margin-left: auto; }
+.dd-hex { display: block; font-family: var(--font-mono); font-size: 10px; color: var(--ink-2); word-break: break-all; line-height: 1.5; }
+.dd-ascii { display: block; font-size: 10px; color: var(--faint); word-break: break-all; }

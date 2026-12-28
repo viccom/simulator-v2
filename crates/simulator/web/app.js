@@ -298,6 +298,8 @@ function closeOverlays() {
   scrim.classList.remove('open');
   document.body.classList.remove('locked');
   state.editor = null;
+  // 抽屉里可能挂着 observability 实时流；关闭时断开，避免后台泄漏订阅。
+  if (typeof closeDrawerStream === 'function') closeDrawerStream();
 }
 
 function openDrawer(html, editor) {
@@ -828,14 +830,173 @@ async function renderTypeDetail(id) {
 
 /* ---------- drivers ---------- */
 
+/// 把报文的空格分隔 hex 串转成 ASCII 预览（不可打印字节显示为 `.`）。
+function hexToAscii(hex) {
+  const bytes = String(hex || '').split(/\s+/).filter((t) => /^[0-9a-fA-F]{2}$/.test(t));
+  return bytes.map((b) => {
+    const code = parseInt(b, 16);
+    return code >= 32 && code < 127 ? String.fromCharCode(code) : '.';
+  }).join('');
+}
+
+/// 报文行（方向 / 长度 / 时间 / hex / ascii）——抽屉内紧凑展示，结构对齐 rs-iot v2 报文面。
+function packetRowHtml(entry) {
+  const f = entry.fields || {};
+  const dir = String(f.dir || '').toLowerCase();
+  const total = Number(f.total_len);
+  const len = Number.isFinite(total) && total > 0 ? total : (f.hex ? f.hex.split(/\s+/).length : 0);
+  const shown = String(f.hex || '');
+  const truncated = Number.isFinite(total) && total > shown.split(/\s+/).length;
+  return `<div class="dd-packet">
+    <div class="dd-packet-head">
+      <span class="pkt-dir ${dir}">${esc(dir ? dir.toUpperCase() : '—')}</span>
+      <span class="pkt-len mono">${len} B</span>
+      ${f.pipe ? `<span class="pkt-pipe mono">${esc(f.pipe)}</span>` : ''}
+      <span class="pkt-ts mono">${esc(clock(Date.parse(entry.ts) || 0))}</span>
+    </div>
+    <code class="dd-hex">${esc(shown) || '—'}</code>
+    <span class="dd-ascii mono">${esc(hexToAscii(shown))}${truncated ? ' …' : ''}</span>
+  </div>`;
+}
+
+/// 运行日志行（级别 / 目标 / 消息）——复用日志页的 .log-row 视觉，但抽屉内紧凑。
+function ddLogRowHtml(entry) {
+  const level = String(entry.level || '').toLowerCase();
+  const driver = entry.fields?.driver_id || '';
+  return `<div class="dd-log">
+    <span class="log-level ${esc(level)}">${esc(entry.level || '')}</span>
+    <span class="dd-log-body"><span class="log-target">${esc(entry.target || '')}${driver ? ` · ${esc(driver)}` : ''}</span>
+    <span class="log-message">${esc(entry.message || '')}</span></span>
+    <span class="log-time">${esc(clock(Date.parse(entry.ts) || 0))}</span>
+  </div>`;
+}
+
+/// 打开协议从站「日志 / 报文」抽屉。`tab` 为 'logs' | 'packets'。
+/// 数据来自 /api/v1/logs/recent（初始快照）+ /api/v1/observability/stream（实时流）。
+async function openDriverDetailDrawer(id, tab = 'logs') {
+  const live = findRuntime(id) || {};
+  const traceKind = live.trace_kind || 'none';
+  // 初次打开时挂实时流（log + packet），关闭抽屉时由 closeOverlays 断开。
+  closeDrawerStream();
+  openDrawer(`
+    <div class="drawer-head">
+      <div><div class="eyebrow">Driver · ${esc(live.protocol || '')}</div><h2 class="mono">${esc(id)}</h2>
+      <div class="sub">运行日志与通讯报文 · ${traceKind === 'raw' ? '报文 face = raw' : '该协议仅日志'}</div></div>
+      <button class="btn icon" data-action="close-editor" aria-label="关闭" title="关闭">${icon('i-close')}</button>
+    </div>
+    <div class="drawer-body dd-drawer">
+      <div class="toolbar">
+        <div class="segmented" role="tablist">
+          <button class="dd-tab ${tab === 'logs' ? 'active' : ''}" data-action="driver-detail-tab" data-id="${esc(id)}" data-tab="logs">运行日志</button>
+          <button class="dd-tab ${tab === 'packets' ? 'active' : ''}" data-action="driver-detail-tab" data-id="${esc(id)}" data-tab="packets">通讯报文</button>
+        </div>
+        <label class="check-row"><input type="checkbox" id="dd-live" checked> 实时</label>
+        <button class="btn sm ghost" data-action="driver-detail-refresh" data-id="${esc(id)}" data-tab="${tab}">${icon('i-refresh')}刷新</button>
+      </div>
+      <div id="dd-panel-logs" class="dd-panel ${tab === 'logs' ? '' : 'hidden'}">
+        <div class="dd-list" id="dd-logs"><div class="faint dd-empty">加载中…</div></div>
+      </div>
+      <div id="dd-panel-packets" class="dd-panel ${tab === 'packets' ? '' : 'hidden'}">
+        <div class="dd-trace-bar" id="dd-trace-bar"></div>
+        <div class="dd-list" id="dd-packets"><div class="faint dd-empty">加载中…</div></div>
+      </div>
+    </div>`, { driverDetail: id });
+  await refreshDriverDrawer(id, tab);
+  startDrawerStream(id);
+}
+
+/// 拉取并渲染抽屉当前 tab 的快照。
+async function refreshDriverDrawer(id, tab) {
+  if (tab === 'logs') {
+    const logs = await api(`/api/v1/logs/recent?driver_id=${encodeURIComponent(id)}&limit=200`).catch(() => []);
+    const rows = (Array.isArray(logs) ? logs : []).filter((e) => e.target !== 'io_trace');
+    const box = $('#dd-logs');
+    if (box) box.innerHTML = rows.length ? rows.map(ddLogRowHtml).join('') : '<div class="faint dd-empty">暂无日志。</div>';
+    return;
+  }
+  // packets tab：raw 驱动给出激活控制 + 报文列表；none 驱动给出说明。
+  const live = findRuntime(id) || {};
+  const traceKind = live.trace_kind || 'none';
+  const bar = $('#dd-trace-bar');
+  if (traceKind !== 'raw') {
+    if (bar) bar.innerHTML = '<span class="tag outline">该协议不提供报文面（trace_kind=none）</span>';
+    const box = $('#dd-packets');
+    if (box) box.innerHTML = '<div class="faint dd-empty">此驱动无裸报文；详细日志见「运行日志」页签。</div>';
+    return;
+  }
+  const [traceData, packets] = await Promise.all([
+    api('/api/v1/trace').catch(() => ({ active: [] })),
+    api(`/api/v1/logs/recent?target=io_trace&driver_id=${encodeURIComponent(id)}&limit=200`).catch(() => []),
+  ]);
+  const active = (traceData.active || []).find((e) => e.driver_id === id);
+  if (bar) {
+    bar.innerHTML = `<span class="kv"><span class="k">trace</span><span class="v mono">${active ? `active · until ${esc(clock(active.deadline_ms))}` : 'off'}</span></span>
+      <span class="dd-trace-actions">${active
+        ? `<button class="btn sm ghost" data-action="driver-detail-trace-stop" data-id="${esc(id)}">${icon('i-stop')}关闭</button>`
+        : `<button class="btn sm" data-action="driver-detail-trace-start" data-id="${esc(id)}">${icon('i-play')}激活 60s</button>`}</span>`;
+  }
+  const box = $('#dd-packets');
+  if (box) {
+    const rows = Array.isArray(packets) ? packets : [];
+    box.innerHTML = rows.length ? rows.map(packetRowHtml).join('')
+      : `<div class="faint dd-empty">暂无报文；${active ? '收发的字节会实时出现在这里。' : '点「激活 60s」后收发字节会进入 io_trace。'}</div>`;
+  }
+}
+
+/// 抽屉实时流：订阅 observability stream，按 driver_id 过滤，节流合入当前 tab。
+let drawerStream = null;
+let drawerPendingLogs = [];
+let drawerPendingPackets = [];
+let drawerFlush = null;
+function closeDrawerStream() {
+  if (drawerStream) { drawerStream.close(); drawerStream = null; }
+  drawerPendingLogs = []; drawerPendingPackets = [];
+  if (drawerFlush) { clearTimeout(drawerFlush); drawerFlush = null; }
+}
+
+function startDrawerStream(id) {
+  const live = findRuntime(id) || {};
+  const types = live.trace_kind === 'raw' ? 'log,packet' : 'log';
+  const stream = new EventSource(`/api/v1/observability/stream?types=${types}`);
+  drawerStream = stream;
+  const liveOn = () => $('#dd-live')?.checked !== false;
+  const flush = () => {
+    drawerFlush = null;
+    const logsBox = $('#dd-logs');
+    const pktsBox = $('#dd-packets');
+    if (drawerPendingLogs.length && logsBox) {
+      if (logsBox.querySelector('.dd-empty')) logsBox.innerHTML = '';
+      logsBox.insertAdjacentHTML('afterbegin', drawerPendingLogs.slice().reverse().map(ddLogRowHtml).join(''));
+      while (logsBox.childElementCount > 200) logsBox.removeChild(logsBox.lastElementChild);
+    }
+    if (drawerPendingPackets.length && pktsBox) {
+      if (pktsBox.querySelector('.dd-empty')) pktsBox.innerHTML = '';
+      pktsBox.insertAdjacentHTML('afterbegin', drawerPendingPackets.slice().reverse().map(packetRowHtml).join(''));
+      while (pktsBox.childElementCount > 200) pktsBox.removeChild(pktsBox.lastElementChild);
+    }
+    drawerPendingLogs = []; drawerPendingPackets = [];
+  };
+  const schedule = () => { if (!drawerFlush) drawerFlush = setTimeout(flush, 120); };
+  stream.addEventListener('log', (event) => {
+    if (!liveOn()) return;
+    try { const e = JSON.parse(event.data); if (e.fields?.driver_id === id) { drawerPendingLogs.push(e); schedule(); } } catch { /* ignore */ }
+  });
+  stream.addEventListener('packet', (event) => {
+    if (!liveOn()) return;
+    try { const e = JSON.parse(event.data); if (e.fields?.driver_id === id) { drawerPendingPackets.push(e); schedule(); } } catch { /* ignore */ }
+  });
+}
+
 async function renderDrivers() {
   const [data] = await Promise.all([api('/api/v1/config/drivers'), ensureProtocols(), ensureTypes()]);
   state.driversConfig = data.drivers || [];
   const rows = state.driversConfig.map((driver) => {
     const live = findRuntime(driver.id) || {};
     const transport = transportOf(driver);
-    return `<tr class="${live.state === 'failed' ? 'row-bad' : ''}">
-      <td><div class="cell-main mono"><a href="#/drivers/${encodeURIComponent(driver.id)}">${esc(driver.id)}</a></div><div class="cell-sub ${live.state === 'failed' ? 'cell-error' : ''}">${live.state === 'failed' ? esc(live.last_error || '运行失败') : esc(driver.description || '')}</div></td>
+    // 整行点击 → 打开「日志/报文」抽屉（原行为是进入配置详情）。配置详情仍由操作列的
+    // eye 按钮进入（见下方），符合「查看配置保留在操作按钮」的诉求。
+    return `<tr class="row-click ${live.state === 'failed' ? 'row-bad' : ''}" data-action="driver-detail" data-id="${esc(driver.id)}">
+      <td><div class="cell-main mono">${esc(driver.id)}</div><div class="cell-sub ${live.state === 'failed' ? 'cell-error' : ''}">${live.state === 'failed' ? esc(live.last_error || '运行失败') : esc(driver.description || '')}</div></td>
       <td>${protocolTag(driver.protocol, transport)}</td>
       <td><button class="switch ${driver.enabled ? 'on' : ''}" role="switch" aria-checked="${driver.enabled}" aria-label="启用 ${esc(driver.id)}" data-action="driver-toggle" data-id="${esc(driver.id)}" data-enabled="${driver.enabled}"></button></td>
       <td>${live.state ? runtimeStatus(live) : '<span class="faint">—</span>'}</td>
@@ -844,13 +1005,14 @@ async function renderDrivers() {
       <td>${live.apply_mode ? `<span class="tag outline">${esc(live.apply_mode)}</span>` : '<span class="faint">—</span>'}</td>
       <td>${live.state === 'failed' ? '<span class="tag red">运行失败</span>' : '<span class="faint">—</span>'}</td>
       <td><div class="cell-actions">
-        <a class="btn icon" href="#/drivers/${encodeURIComponent(driver.id)}" aria-label="详情">${icon('i-eye')}</a>
-        <button class="btn icon" data-action="driver-edit" data-id="${esc(driver.id)}" aria-label="编辑">${icon('i-edit')}</button>
+        <button class="btn icon" data-action="driver-detail" data-id="${esc(driver.id)}" aria-label="日志 / 报文" title="日志 / 报文">${icon('i-dot-list')}</button>
+        <a class="btn icon" href="#/drivers/${encodeURIComponent(driver.id)}" aria-label="配置详情" title="配置详情">${icon('i-eye')}</a>
+        <button class="btn icon" data-action="driver-edit" data-id="${esc(driver.id)}" aria-label="编辑" title="编辑">${icon('i-edit')}</button>
         ${driver.enabled
           ? (live.state === 'running'
-              ? `<button class="btn icon" data-action="driver-stop" data-id="${esc(driver.id)}" aria-label="停止">${icon('i-stop')}</button>`
-              : `<button class="btn icon" data-action="driver-start" data-id="${esc(driver.id)}" aria-label="启动">${icon('i-play')}</button>`)
-          : `<button class="btn icon danger" data-action="driver-delete" data-id="${esc(driver.id)}" aria-label="删除">${icon('i-trash')}</button>`}
+              ? `<button class="btn icon" data-action="driver-stop" data-id="${esc(driver.id)}" aria-label="停止" title="停止">${icon('i-stop')}</button>`
+              : `<button class="btn icon" data-action="driver-start" data-id="${esc(driver.id)}" aria-label="启动" title="启动">${icon('i-play')}</button>`)
+          : `<button class="btn icon danger" data-action="driver-delete" data-id="${esc(driver.id)}" aria-label="删除" title="删除">${icon('i-trash')}</button>`}
       </div></td>
     </tr>`;
   }).join('');
@@ -2143,6 +2305,21 @@ async function action(name, data, element) {
       await refreshAll();
     } else if (name === 'logs-refresh') {
       await renderLogs();
+    } else if (name === 'driver-detail') {
+      await openDriverDetailDrawer(data.id, 'logs');
+    } else if (name === 'driver-detail-tab') {
+      $$('.dd-panel').forEach((p) => p.classList.add('hidden'));
+      $(`#dd-panel-${data.tab}`)?.classList.remove('hidden');
+      $$('.dd-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === data.tab));
+      await refreshDriverDrawer(data.id, data.tab);
+    } else if (name === 'driver-detail-refresh') {
+      await refreshDriverDrawer(data.id, data.tab);
+    } else if (name === 'driver-detail-trace-start') {
+      await api(`/api/v1/drivers/${encodeURIComponent(data.id)}/trace`, { method: 'POST', body: { duration_secs: 60 } });
+      await refreshDriverDrawer(data.id, 'packets');
+    } else if (name === 'driver-detail-trace-stop') {
+      await api(`/api/v1/drivers/${encodeURIComponent(data.id)}/trace`, { method: 'DELETE' });
+      await refreshDriverDrawer(data.id, 'packets');
     } else if (name === 'trace-start') {
       await api(`/api/v1/drivers/${encodeURIComponent(data.id)}/trace`, { method: 'POST', body: { duration_secs: 60 } });
       await renderDriverDetail(data.id);
