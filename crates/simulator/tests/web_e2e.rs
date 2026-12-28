@@ -191,6 +191,10 @@ async fn the_console_is_embedded_without_external_resources() {
         "observability/stream",
         "trace-start",
         "trace-stop",
+        // The packet list is a snapshot render, so the panel needs its own
+        // refresh; dropping the button would silently leave the operator with a
+        // list that only updates on a full navigation.
+        "trace-refresh",
         "trace_kind",
     ] {
         assert!(js.contains(needle), "app.js must contain {needle}");
@@ -227,6 +231,9 @@ async fn the_console_is_embedded_without_external_resources() {
         ".overview-pair",
         ".log-row",
         ".trace-panel",
+        // `active` is what the real-browser acceptance asserts on, so the
+        // styling hook has to exist or the panel would never light up.
+        ".trace-panel.active",
         ".chip.link",
     ] {
         assert!(css.contains(needle), "app.css must contain {needle}");

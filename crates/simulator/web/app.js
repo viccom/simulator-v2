@@ -1004,9 +1004,9 @@ async function renderDriverDetail(id) {
             <div class="kv"><span class="k">model_version</span><span class="v mono">${runtime.model_version ?? '—'}</span></div>
           </div>
         </section>
-        <section class="panel trace-panel">
-          ${panelHead('报文 Trace', activeTrace ? 'active' : '', '仅 running + trace_kind=raw；默认关闭，60s 惰性过期', traceKind === 'raw'
-            ? `<div class="trace-actions"><button class="btn sm" data-action="trace-start" data-id="${esc(id)}">${icon('i-play')}激活 60s</button><button class="btn sm ghost" data-action="trace-stop" data-id="${esc(id)}">${icon('i-stop')}关闭</button></div>`
+        <section class="panel trace-panel${activeTrace ? ' active' : ''}">
+          ${panelHead('报文 Trace', undefined, '仅 running + trace_kind=raw；默认关闭，60s 惰性过期', traceKind === 'raw'
+            ? `<div class="trace-actions"><button class="btn sm ghost" data-action="trace-refresh" data-id="${esc(id)}">${icon('i-refresh')}刷新报文</button><button class="btn sm" data-action="trace-start" data-id="${esc(id)}">${icon('i-play')}激活 60s</button><button class="btn sm ghost" data-action="trace-stop" data-id="${esc(id)}">${icon('i-stop')}关闭</button></div>`
             : '<span class="tag outline">仅日志</span>')}
           <div class="panel-body stack sm">
             <div class="trace-state"><span class="kv"><span class="k">trace_kind</span><span class="v mono">${esc(traceKind)}</span></span><span class="kv"><span class="k">active</span><span class="v mono">${activeTrace ? `until ${clock(activeTrace.deadline_ms)}` : 'off'}</span></span></div>
@@ -1274,7 +1274,7 @@ async function renderLogs() {
   const rows = state.logs.map((entry) => {
     const fields = Object.entries(entry.fields || {}).map(([key, value]) => `<span><strong>${esc(key)}</strong>=${esc(value)}</span>`).join('');
     const level = String(entry.level || '').toLowerCase();
-    return `<div class="log-row"><span class="log-time">${esc(entry.ts || '')}</span><span class="log-level ${esc(level)}">${esc(entry.level || '')}</span><span class="log-target" title="${esc(entry.target || '')}">${esc(entry.target || '')}</span><span class="log-message">${esc(entry.message || '')}</span><span class="log-fields">${fields}</span></div>`;
+    return `<div class="log-row"><span class="log-time" title="${esc(entry.ts || '')}">${esc(entry.ts || '')}</span><span class="log-level ${esc(level)}">${esc(entry.level || '')}</span><span class="log-target" title="${esc(entry.target || '')}">${esc(entry.target || '')}</span><span class="log-message">${esc(entry.message || '')}</span><span class="log-fields">${fields}</span></div>`;
   }).join('');
   view.innerHTML = `
     <div class="page-head"><div><div class="eyebrow">Diagnostics / Logs</div><h1>日志</h1><div class="page-sub">最近 200 条结构化日志 · 过滤先于 limit · CSV 目标名可直接定位 io_trace</div></div><div class="page-actions"><button class="btn" data-action="logs-refresh">${icon('i-refresh')}刷新</button></div></div>
@@ -2082,6 +2082,8 @@ async function action(name, data, element) {
       await renderDriverDetail(data.id);
     } else if (name === 'trace-stop') {
       await api(`/api/v1/drivers/${encodeURIComponent(data.id)}/trace`, { method: 'DELETE' });
+      await renderDriverDetail(data.id);
+    } else if (name === 'trace-refresh') {
       await renderDriverDetail(data.id);
     } else if (name === 'dismiss-alert') {
       state.alert = null;
