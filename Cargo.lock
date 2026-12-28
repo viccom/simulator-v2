@@ -2327,6 +2327,7 @@ dependencies = [
  "async-opcua-client",
  "async-opcua-types",
  "axum",
+ "chrono",
  "dlms-cosem-kit",
  "ethernetip-connections",
  "ethernetip-logix",

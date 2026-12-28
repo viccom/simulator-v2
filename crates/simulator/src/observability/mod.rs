@@ -4,6 +4,8 @@
 //! separate from the tracing sink: the sink decides what reaches stderr, while
 //! the ring keeps a recent in-memory snapshot that REST/SSE can read later.
 
+pub mod event;
 pub mod log_ring;
 
+pub use event::{Observability, ObservabilityEvent, RingBufferLayer};
 pub use log_ring::{LogEntry, LogQuery, LogRing};

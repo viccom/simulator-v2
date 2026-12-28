@@ -15,6 +15,7 @@ use sim_core::write::{WriteError, WriteSource};
 use tokio::sync::broadcast;
 
 use crate::driver::{DriverCtx, DriverError, DriverState, DriverStatus, ProtocolDriver};
+use crate::observability::Observability;
 use crate::registry::Registry;
 use crate::simulation::{SimulationHandle, SimulationState};
 
@@ -183,10 +184,20 @@ pub struct DriverManager {
     registry: Registry,
     apply_modes: BTreeMap<String, ApplyMode>,
     events: EventHub,
+    observability: Observability,
 }
 
 impl DriverManager {
     pub fn start(model: Arc<Model>) -> anyhow::Result<Self> {
+        let observability = Observability::new(model.log.ring_buffer_capacity);
+        Self::start_with_observability(model, observability)
+    }
+
+    /// Start with the same observability handle that the tracing layer uses.
+    pub fn start_with_observability(
+        model: Arc<Model>,
+        observability: Observability,
+    ) -> anyhow::Result<Self> {
         let disk_fingerprint = std::fs::read(&model.source_path).unwrap_or_default();
         let persisted_plant = model.file.clone();
         let boot_id = fresh_boot_id();
@@ -212,6 +223,7 @@ impl DriverManager {
             registry,
             apply_modes: BTreeMap::new(),
             events,
+            observability,
         };
         manager.emit_started();
         Ok(manager)
@@ -297,6 +309,10 @@ impl DriverManager {
 
     pub fn events(&self) -> EventHub {
         self.events.clone()
+    }
+
+    pub fn observability(&self) -> Observability {
+        self.observability.clone()
     }
 
     pub fn reload_config(&mut self) -> anyhow::Result<ConfigReloadReport> {

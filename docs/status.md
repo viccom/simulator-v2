@@ -13,7 +13,7 @@
 | 阻塞 | 无（T8.6 已于 D109 修复，T8.2 的 Modbus 档阻塞解除）。 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | **D125（2026-12-21）**：`just gate` **EXIT=0**（392 passed）；`io_tcp` 13 / `io_udp` 3 / `io_serial` 2 / `config_validation` 6。<br>↓ 上一条：<br>**D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
-| 最新任务 | **LTM-1 日志配置 + 日志环 done（2026-12-28）**：`log.ring_buffer_capacity`（默认 2000，范围 1..=100000）、`LogEntry`/`LogQuery`/`LogRing`、重启原因；`just gate` EXIT=0。未接 tracing/REST/SSE，LTM-2 继续。 |
+| 最新任务 | **LTM-2 日志环接入 tracing/REST/SSE done（2026-12-28）**：`RingBufferLayer`、`Observability` 有界 SSE 总线、`GET /api/v1/logs/recent`、`GET /api/v1/observability/stream`；`observability_e2e` 6 passed，workspace clippy `-D warnings` 通过。LTM-3 继续。 |
 
 ### 2026-12-20 / 光伏与净水昼夜相位改取本机本地时间（done）
 
@@ -195,6 +195,14 @@
 | T4.4 M4 gate | done | `just gate-full` + 特征矩阵 + 四协议 smoke |
 
 ## 5. 进度日志
+
+### 2026-12-28 / LTM-2 日志环接入 tracing/REST/SSE（done）
+
+- 新增 `Observability`（共享 ring + 256 容量广播总线）、`RingBufferLayer`、`ObservabilityEvent`；ring layer 独立捕获 INFO+ 与 `target=io_trace` 的 TRACE，不受 stderr 的 `log.level` 过滤影响。
+- 新增 `GET /api/v1/logs/recent`（level/level_exact/target/driver_id/device_id/limit，空串视为不过滤，limit 上限 2000）与 `GET /api/v1/observability/stream?types=log,packet`；现有 `/api/v1/events/stream` 的 runtime 语义未改。
+- `DriverManager::start_with_observability` 让 runner 的 tracing layer 与 REST 共享同一 ring；`DriverManager::start` 继续为测试/旧调用创建默认 handle。
+- TDD：先以 `E0432`（`Observability`/`RingBufferLayer` 不存在）确认红灯；绿灯 `observability_e2e` 6/6，ring layer 单测 1、`observability` lib 3、`rest_e2e` 2、`web_e2e` 1。
+- 门禁：`cargo fmt --all -- --check`、`cargo clippy -j 2 --workspace --all-targets -- -D warnings` 通过。未做全量 `just gate`，LTM-12 收口统一跑。详见 `verification.md` 同日条目。
 
 ### 2026-12-28 / LTM-1 日志配置 + 日志环（done）
 

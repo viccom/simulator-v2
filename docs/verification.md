@@ -4669,3 +4669,48 @@ exit 0
 
 结论：pass。已有 IEC104 dev-dependency 的 rustls deprecated 告警仍在，非本任务新增。
 未覆盖：日志环尚未接入 tracing layer、`/logs/recent`、SSE 或控制台；这些属于 LTM-2 及后续任务。
+
+### 2026-12-28 / LTM-2 日志环接入 tracing/REST/SSE（MVS）
+
+**范围**：`RingBufferLayer`、`Observability`/`ObservabilityEvent` 有界总线、
+`GET /api/v1/logs/recent`、`GET /api/v1/observability/stream`。不改变现有 runtime SSE。
+
+**红灯**
+
+```text
+$ cargo test -j 2 -p simulator --test observability_e2e
+error[E0432]: unresolved imports `simulator::observability::Observability`,
+              `simulator::observability::RingBufferLayer`
+error[E0599]: no method named `observability` found for struct MutexGuard<'_, DriverManager>
+```
+
+**绿灯**
+
+```text
+$ cargo test -j 2 -p simulator --test observability_e2e
+running 6 tests ... test result: ok. 6 passed; 0 failed
+# ltm_ring_layer_captures_info_and_io_trace / ignores_below_info /
+# logs_recent_returns_newest_first / observability_stream_emits_log_frame /
+# logs_recent_target_io_trace_returns_packet_entries / filtered_types_only_emit_requested
+
+$ cargo test -j 2 -p simulator --lib observability
+running 3 tests ... test result: ok. 3 passed; 0 failed
+
+$ cargo test -j 2 -p simulator --test rest_e2e
+running 2 tests ... test result: ok. 2 passed; 0 failed
+
+$ cargo test -j 2 -p simulator --test web_e2e
+running 1 test ... test result: ok. 1 passed; 0 failed
+```
+
+**门禁**
+
+```text
+$ cargo fmt --all -- --check
+$ cargo clippy -j 2 --workspace --all-targets -- -D warnings
+Finished `dev` profile ... (仅既有 iec104sim-core rustls deprecated 告警)
+exit 0
+```
+
+结论：pass。日志环已由 tracing layer 接入，REST/SSE 可从同一 ring/总线读取。
+未覆盖：loopback-only 防护、trace 控制、packet 的协议落点、控制台日志页（LTM-6/LTM-7–LTM-11）。

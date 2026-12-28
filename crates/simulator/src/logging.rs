@@ -19,21 +19,35 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::Layer;
 
+use crate::observability::{Observability, RingBufferLayer};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LogFormat {
     Text,
     Json,
 }
 
-pub fn init(log: &LogCfg) -> anyhow::Result<()> {
+/// Install the stderr sink and the structured ring layer together.
+///
+/// The fmt layer keeps its existing `Targets` filter; the ring layer is
+/// deliberately independent so INFO+ and `io_trace` survive `log.level=info`.
+pub fn init_with_observability(log: &LogCfg, observability: &Observability) -> anyhow::Result<()> {
+    install(log, Some(observability.clone()))
+}
+
+fn install(log: &LogCfg, observability: Option<Observability>) -> anyhow::Result<()> {
     let level = parse_level(&log.level)?;
     let format = parse_format(&log.format)?;
     let filter = targets(level);
-    let result = match format {
-        LogFormat::Text => tracing_subscriber::registry()
+    let result = match (format, observability) {
+        (LogFormat::Text, None) => tracing_subscriber::registry()
             .with(fmt::layer().with_writer(io::stderr).with_filter(filter))
             .try_init(),
-        LogFormat::Json => tracing_subscriber::registry()
+        (LogFormat::Text, Some(observability)) => tracing_subscriber::registry()
+            .with(fmt::layer().with_writer(io::stderr).with_filter(filter))
+            .with(RingBufferLayer::new(observability))
+            .try_init(),
+        (LogFormat::Json, None) => tracing_subscriber::registry()
             .with(
                 fmt::layer()
                     .with_writer(io::stderr)
@@ -43,6 +57,18 @@ pub fn init(log: &LogCfg) -> anyhow::Result<()> {
                     .with_span_list(false)
                     .with_filter(filter),
             )
+            .try_init(),
+        (LogFormat::Json, Some(observability)) => tracing_subscriber::registry()
+            .with(
+                fmt::layer()
+                    .with_writer(io::stderr)
+                    .json()
+                    .flatten_event(true)
+                    .with_current_span(false)
+                    .with_span_list(false)
+                    .with_filter(filter),
+            )
+            .with(RingBufferLayer::new(observability))
             .try_init(),
     };
     result.map_err(|error| anyhow!("install tracing subscriber: {error}"))

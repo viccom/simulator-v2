@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{MatchedPath, Path, Request, State};
+use axum::extract::{MatchedPath, Path, Query, Request, State};
 use axum::http::header;
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
@@ -24,6 +24,7 @@ use sim_core::value::{DataType, Value};
 use sim_core::write::{WriteError, WriteSource};
 
 use crate::manager::{available_features, DriverManager};
+use crate::observability::{LogEntry, LogQuery, Observability, ObservabilityEvent};
 
 pub struct RestServer {
     configured_bind: String,
@@ -64,8 +65,13 @@ impl RestServer {
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         self.shutdown = Some(shutdown_tx);
+        let observability = manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .observability();
         let app = router(Arc::new(AppState {
             manager,
+            observability,
             http: Arc::new(Mutex::new(HttpCounters::default())),
         }));
         self.task = Some(tokio::spawn(async move {
@@ -98,6 +104,7 @@ impl Drop for RestServer {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) manager: Arc<Mutex<DriverManager>>,
+    pub(crate) observability: Observability,
     pub(crate) http: Arc<Mutex<HttpCounters>>,
 }
 
@@ -184,6 +191,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/config/reload", post(reload_config))
         .route("/api/v1/config/status", get(config_status))
         .route("/api/v1/events/stream", get(events_stream))
+        .route("/api/v1/logs/recent", get(logs_recent))
+        .route("/api/v1/observability/stream", get(observability_stream))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             count_requests,
@@ -388,6 +397,104 @@ async fn events_stream(
                     .data("event stream lagged"),
             };
             Ok::<_, std::convert::Infallible>(event)
+        });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize, Default)]
+struct RecentLogsQuery {
+    level: Option<String>,
+    level_exact: Option<String>,
+    target: Option<String>,
+    driver_id: Option<String>,
+    device_id: Option<String>,
+    limit: Option<usize>,
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !value.is_empty())
+}
+
+async fn logs_recent(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<RecentLogsQuery>,
+) -> Json<Vec<LogEntry>> {
+    let limit = query.limit.unwrap_or(200).min(2000);
+    Json(state.observability.logs().query(
+        LogQuery {
+            level: non_empty(query.level.as_deref()),
+            level_exact: non_empty(query.level_exact.as_deref()),
+            target: non_empty(query.target.as_deref()),
+            driver_id: non_empty(query.driver_id.as_deref()),
+            device_id: non_empty(query.device_id.as_deref()),
+        },
+        limit,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct ObservabilityQuery {
+    types: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct ObservabilityTypes {
+    log: bool,
+    packet: bool,
+}
+
+impl ObservabilityTypes {
+    fn parse(raw: Option<&str>) -> Self {
+        let Some(raw) = raw else {
+            return Self {
+                log: true,
+                packet: true,
+            };
+        };
+        let mut types = Self {
+            log: false,
+            packet: false,
+        };
+        for item in raw.split(',').map(str::trim) {
+            match item {
+                "log" => types.log = true,
+                "packet" => types.packet = true,
+                _ => {}
+            }
+        }
+        types
+    }
+
+    fn allows(self, event: &ObservabilityEvent) -> bool {
+        match event {
+            ObservabilityEvent::Log(_) => self.log,
+            ObservabilityEvent::Packet(_) => self.packet,
+        }
+    }
+}
+
+async fn observability_stream(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ObservabilityQuery>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let types = ObservabilityTypes::parse(query.types.as_deref());
+    let observability = state.observability.clone();
+    let stream =
+        BroadcastStream::new(observability.subscribe()).filter_map(move |message| match message {
+            Ok(event) if types.allows(&event) => {
+                let frame = Event::default()
+                    .event(event.event_name())
+                    .json_data(event.entry())
+                    .expect("observability entry is serializable");
+                Some(Ok::<_, std::convert::Infallible>(frame))
+            }
+            Ok(_) => None,
+            Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(count)) => {
+                observability.record_dropped(count);
+                Some(Ok::<_, std::convert::Infallible>(
+                    Event::default().event("lagged").data(count.to_string()),
+                ))
+            }
         });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }

@@ -7,12 +7,14 @@ use sim_core::model::Model;
 use sim_lua::runtime::validate_model as validate_lua_model;
 
 use crate::manager::DriverManager;
+use crate::observability::Observability;
 #[cfg(feature = "rest")]
 use crate::rest::RestServer;
 
 pub fn run_plant(path: &str) -> anyhow::Result<()> {
     let model = Arc::new(Model::load(path)?);
-    crate::logging::init(&model.log)?;
+    let observability = Observability::new(model.log.ring_buffer_capacity);
+    crate::logging::init_with_observability(&model.log, &observability)?;
     tracing::debug!(
         plant = %model.plant.id,
         model_version = model.model_version,
@@ -36,7 +38,10 @@ pub fn run_plant(path: &str) -> anyhow::Result<()> {
         .build()
         .map_err(|error| anyhow::anyhow!("build tokio runtime: {error}"))?;
     runtime.block_on(async move {
-        let manager = Arc::new(Mutex::new(DriverManager::start(model)?));
+        let manager = Arc::new(Mutex::new(DriverManager::start_with_observability(
+            model,
+            observability,
+        )?));
         run_async(manager).await
     })
 }
