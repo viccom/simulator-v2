@@ -183,6 +183,14 @@ impl ProtocolDriver for S7PpiServer {
             return Err(DriverError::AlreadyRunning(self.driver_id.clone()));
         }
         let port = serial::open(&self.port_path, &self.link).map_err(|error| {
+            tracing::error!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "s7ppi",
+                event = "server_error",
+                error = %error,
+                "s7ppi serial open failed"
+            );
             self.driver_state = DriverState::Failed;
             self.last_error = Some(error.to_string());
             DriverError::Io(self.driver_id.clone(), error.to_string())
@@ -197,11 +205,14 @@ impl ProtocolDriver for S7PpiServer {
         store.sync_once();
         let scan = self.scan;
         let driver_id = self.driver_id.clone();
-        eprintln!(
-            "[s7ppi] slave on {} at {} station={}",
-            self.port_path,
-            self.link.describe(),
-            self.station
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "s7ppi",
+            event = "server_start",
+            bind = %format!("{} {}", self.port_path, self.link.describe()),
+            station = self.station,
+            "s7ppi server started"
         );
         self.join = Some(
             thread::Builder::new()
@@ -220,6 +231,13 @@ impl ProtocolDriver for S7PpiServer {
             })?;
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "s7ppi",
+            event = "server_stop",
+            "s7ppi server stopped"
+        );
         Ok(())
     }
 

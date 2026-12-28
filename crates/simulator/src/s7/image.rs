@@ -79,12 +79,22 @@ pub struct S7Image {
     /// past the extent, bounding client-controlled sparse allocation.
     areas: Arc<Vec<(u8, usize)>>,
     state: Arc<SimulationState>,
+    driver_id: String,
     /// Points whose missing-name warning was already emitted.
     warned: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 impl S7Image {
     pub fn new(store: DataStore, maps: Vec<S7Map>, state: Arc<SimulationState>) -> Self {
+        Self::new_with_driver_id(store, maps, state, "s7")
+    }
+
+    pub fn new_with_driver_id(
+        store: DataStore,
+        maps: Vec<S7Map>,
+        state: Arc<SimulationState>,
+        driver_id: impl Into<String>,
+    ) -> Self {
         let mut sizes = std::collections::HashMap::new();
         for map in &maps {
             let end = map.byte as usize + map.ty.width();
@@ -103,6 +113,7 @@ impl S7Image {
             maps: Arc::new(maps),
             areas: Arc::new(areas),
             state,
+            driver_id: driver_id.into(),
             warned: Arc::new(std::sync::Mutex::new(HashSet::new())),
         }
     }
@@ -112,6 +123,20 @@ impl S7Image {
     pub fn install_writeback(&self) {
         let image = self.clone();
         self.store.on_write(move |info| image.on_store_write(info));
+        let image = self.clone();
+        self.store.on_read(move |info| {
+            tracing::debug!(
+                target: "simulator::driver",
+                driver_id = image.driver_id.as_str(),
+                protocol = "s7",
+                event = "read",
+                area = info.area,
+                db = info.db_number,
+                start = info.start,
+                count = info.length,
+                "s7 data read"
+            );
+        });
     }
 
     /// Encode the current model snapshot into the DataStore. Returns the
@@ -196,6 +221,18 @@ impl S7Image {
         if !self.areas.iter().any(|(area, _)| *area == info.area) {
             return;
         }
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "s7",
+            event = "write",
+            area = info.area,
+            db = info.db_number,
+            start = info.start,
+            count = info.length,
+            result = "accepted",
+            "s7 data write"
+        );
         let write_start = info.start;
         let write_end = info.start.saturating_add(info.length);
         for map in self.maps.iter() {
@@ -219,9 +256,7 @@ impl S7Image {
                 // The v2 write path enforces owner/access; a Bool client point
                 // carries a bool value, not the legacy f64.
                 let (device, variable) = split_point(&map.point);
-                let _ = self
-                    .state
-                    .write(device, variable, Value::Bool(on), WriteSource::Protocol);
+                self.write_back(device, variable, Value::Bool(on));
             } else {
                 let ty: NumType = map.ty.num_type().expect("validated: non-bool mapping");
                 let width = ty.width();
@@ -235,10 +270,37 @@ impl S7Image {
                     continue;
                 };
                 let (device, variable) = split_point(&map.point);
-                let _ =
-                    self.state
-                        .write(device, variable, Value::Float(value), WriteSource::Protocol);
+                self.write_back(device, variable, Value::Float(value));
             }
+        }
+    }
+
+    fn write_back(&self, device: &str, variable: &str, value: Value) {
+        let result = self
+            .state
+            .write(device, variable, value, WriteSource::Protocol);
+        match result {
+            Ok(()) => tracing::info!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "s7",
+                event = "write",
+                device_id = device,
+                variable = variable,
+                result = "ok",
+                "s7 writeback"
+            ),
+            Err(error) => tracing::warn!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "s7",
+                event = "reject",
+                device_id = device,
+                variable = variable,
+                result = "rejected",
+                error = %error,
+                "s7 writeback rejected"
+            ),
         }
     }
 
@@ -262,8 +324,14 @@ impl S7Image {
             .insert(point_ref.to_string())
         {
             let reason = self.state.absence_reason(point_ref);
-            eprintln!(
-                "[s7] mapped point {point_ref} is not projected ({reason}); reads 0 until it is"
+            tracing::warn!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "s7",
+                event = "mapped_point_missing",
+                point = point_ref,
+                reason = reason,
+                "s7 mapped point is not projected"
             );
         }
     }

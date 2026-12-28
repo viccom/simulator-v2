@@ -276,6 +276,11 @@ path = "tests/ctx_log_e2e.rs"
 required-features = ["lua"]
 
 [[test]]
+name = "driver_logs_e2e"
+path = "tests/driver_logs_e2e.rs"
+required-features = ["opcua", "s7", "eip", "fins"]
+
+[[test]]
 name = "hmi_adapter_e2e"
 path = "tests/hmi_adapter_e2e.rs"
 required-features = ["rest"]

@@ -226,6 +226,7 @@ impl ProtocolDriver for MelsecServer {
             let frame = self.frame;
             let max_connections = self.max_connections;
             let idle_timeout = Duration::from_secs(self.idle_timeout_s);
+            let task_driver_id = self.driver_id.clone();
             runtime.spawn(async move {
                 let result = async {
                     let listener = TcpListener::bind(bind_addr)
@@ -245,7 +246,14 @@ impl ProtocolDriver for MelsecServer {
                         frame,
                     ));
                     let sync = tokio::spawn(sync_loop(image));
-                    eprintln!("[melsec] server listening on {local}");
+                    tracing::info!(
+                        target: "simulator::driver",
+                        driver_id = task_driver_id.as_str(),
+                        protocol = "melsec",
+                        event = "server_start",
+                        bind = %local,
+                        "melsec server started"
+                    );
                     Ok::<_, anyhow::Error>(MelsecHandle { server, sync })
                 }
                 .await;
@@ -261,6 +269,14 @@ impl ProtocolDriver for MelsecServer {
                 )
             })?
             .map_err(|error| {
+                tracing::error!(
+                    target: "simulator::driver",
+                    driver_id = self.driver_id.as_str(),
+                    protocol = "melsec",
+                    event = "server_error",
+                    error = %error,
+                    "melsec setup failed"
+                );
                 self.driver_state = DriverState::Failed;
                 self.last_error = Some(error.to_string());
                 DriverError::Io(self.driver_id.clone(), error.to_string())
@@ -292,6 +308,13 @@ impl ProtocolDriver for MelsecServer {
             }
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "melsec",
+            event = "server_stop",
+            "melsec server stopped"
+        );
         Ok(())
     }
 

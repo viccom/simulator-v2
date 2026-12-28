@@ -783,6 +783,11 @@ reads 100%、跨仓 1K/10K/100K 通知 **100.0000%**；缩短采样间隔在 10 
 - `ctx:log(level, ...)` 不再直接写 stderr，而是发 `target=sim_lua` 的 tracing event，字段带
   `device_id`；字符串参数不再包 `String("...")`，可直接按文本阅读。INFO/WARN/ERROR 进入
   日志环，DEBUG/TRACE 仍只受 stderr sink 的级别过滤。
+- 第一方从站日志统一 `target=simulator::driver`，字段至少 `driver_id`/`protocol`/`event`；
+  四从站和高风险库管协议的 `server_start`/`server_stop`/错误/写回进入 ring。OPC UA 的逐点
+  read 为 DEBUG（不默认进 ring），write 与拒绝为 INFO/WARN；S7 DataStore 的 read 为 DEBUG，
+  write 带 `area/db/start/count`；EIP 只保证本仓生命周期和写回，第三方 `ethernetip_*` target
+  日志保留，不伪造 socket 回调。所有日志都不得包含口令/私钥/完整敏感帧。
 - `log.level`/`log.format` 是重启项，运行中的配置应用会把它们列入 `restart_reasons`。
 
 ## 8. 配置与 schema

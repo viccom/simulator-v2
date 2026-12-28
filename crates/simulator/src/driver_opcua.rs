@@ -236,7 +236,12 @@ impl OpcuaServer {
             .host(advertise_host.clone())
             .port(actual_port)
             .limits(limits)
-            .with_node_manager(sim_node_manager(state, model, self.selected.clone()));
+            .with_node_manager(sim_node_manager(
+                state,
+                model,
+                self.selected.clone(),
+                self.driver_id.clone(),
+            ));
 
         // An explicit pair wins; otherwise keep generating a self-signed sample
         // so a development config needs no certificate management at all.
@@ -348,9 +353,17 @@ impl ProtocolDriver for OpcuaServer {
                     format!("build opcua runtime: {error}"),
                 )
             })?;
+        let task_driver_id = self.driver_id.clone();
         let task = runtime.spawn(async move {
             if let Err(error) = server.run_with(listener).await {
-                eprintln!("[opcua] server stopped: {error}");
+                tracing::error!(
+                    target: "simulator::driver",
+                    driver_id = task_driver_id.as_str(),
+                    protocol = "opcua",
+                    event = "server_error",
+                    error = %error,
+                    "opcua server stopped"
+                );
             }
         });
         self.state = Some(ctx.state);
@@ -359,6 +372,14 @@ impl ProtocolDriver for OpcuaServer {
         self.task = Some(task);
         self.driver_state = DriverState::Running;
         self.last_error = None;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "opcua",
+            event = "server_start",
+            bind = self.bind.as_str(),
+            "opcua server started"
+        );
         Ok(())
     }
 
@@ -412,6 +433,13 @@ impl ProtocolDriver for OpcuaServer {
             }
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "opcua",
+            event = "server_stop",
+            "opcua server stopped"
+        );
         Ok(())
     }
 
@@ -499,17 +527,20 @@ struct SimNodeManager {
     state: Arc<SimulationState>,
     model: Arc<Model>,
     selected: BTreeSet<String>,
+    driver_id: Arc<str>,
 }
 
 fn sim_node_manager(
     state: Arc<SimulationState>,
     model: Arc<Model>,
     selected: BTreeSet<String>,
+    driver_id: String,
 ) -> impl NodeManagerBuilder {
     InMemoryNodeManagerBuilder::new(SimNodeManager {
         state,
         model,
         selected,
+        driver_id: Arc::from(driver_id),
     })
 }
 
@@ -598,17 +629,39 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
             let data_type = variable.data_type;
             let read_device = device_id.clone();
             let read_variable = variable.id.clone();
+            let read_driver_id = self.driver_id.clone();
             implementation.add_read_callback(node_id.clone(), move |_range, timestamps, _age| {
                 READ_CALLBACKS.fetch_add(1, Ordering::Relaxed);
                 let Some(value) = state.value(&read_device, &read_variable) else {
+                    tracing::debug!(
+                        target: "simulator::driver",
+                        driver_id = read_driver_id.as_ref(),
+                        protocol = "opcua",
+                        event = "read",
+                        device_id = read_device.as_str(),
+                        variable = read_variable.as_str(),
+                        result = "missing",
+                        "opcua read"
+                    );
                     return Err(StatusCode::BadNodeIdUnknown);
                 };
+                tracing::debug!(
+                    target: "simulator::driver",
+                    driver_id = read_driver_id.as_ref(),
+                    protocol = "opcua",
+                    event = "read",
+                    device_id = read_device.as_str(),
+                    variable = read_variable.as_str(),
+                    result = "ok",
+                    "opcua read"
+                );
                 Ok(data_value_for_opcua(&value, data_type, timestamps))
             });
             let state = self.state.clone();
             let write_device = device_id;
             let write_variable = variable.id.clone();
             let data_type = variable.data_type;
+            let write_driver_id = self.driver_id.clone();
             implementation.add_write_callback(node_id, move |value, _range| {
                 let Some(variant) = value.value else {
                     return StatusCode::BadNothingToDo;
@@ -617,8 +670,34 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
                     return StatusCode::BadTypeMismatch;
                 };
                 match state.write(&write_device, &write_variable, value, WriteSource::Protocol) {
-                    Ok(()) => StatusCode::Good,
-                    Err(error) => map_write_error(error),
+                    Ok(()) => {
+                        tracing::info!(
+                            target: "simulator::driver",
+                            driver_id = write_driver_id.as_ref(),
+                            protocol = "opcua",
+                            event = "write",
+                            device_id = write_device.as_str(),
+                            variable = write_variable.as_str(),
+                            result = "ok",
+                            "opcua write"
+                        );
+                        StatusCode::Good
+                    }
+                    Err(error) => {
+                        let status = map_write_error(error);
+                        tracing::warn!(
+                            target: "simulator::driver",
+                            driver_id = write_driver_id.as_ref(),
+                            protocol = "opcua",
+                            event = "reject",
+                            device_id = write_device.as_str(),
+                            variable = write_variable.as_str(),
+                            error_class = "write_rejected",
+                            result = "rejected",
+                            "opcua write rejected"
+                        );
+                        status
+                    }
                 }
             });
         }

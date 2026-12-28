@@ -4745,3 +4745,41 @@ exit 0
 
 结论：pass。`ctx:log` 可经 `GET /api/v1/logs/recent?target=sim_lua` 与 SSE 观察，
 `fields.device_id` 可用于按设备过滤。未覆盖：`ctx.io` 客户端报文 trace（本期非目标）。
+
+### 2026-12-28 / LTM-4 高风险库管协议详细日志（MVS）
+
+**范围**：OPC UA/S7/EIP 详细日志，RTU/IEC101/S7PPI/FINS/MELSEC/DLMS 生命周期/错误日志。
+不承诺 OPC UA/S7/EIP 的 socket 裸字节，不伪造 EIP 上游连接回调。
+
+**绿灯**
+
+```text
+$ cargo test -j 2 -p simulator --features "s7,eip,fins" --test driver_logs_e2e
+running 4 tests ... test result: ok. 4 passed; 0 failed
+# opcua write / s7 area write / eip lifecycle+writeback / fins lifecycle+error
+
+$ cargo test -j 2 -p simulator --features "s7" --test s7_e2e
+1 passed
+$ cargo test -j 2 -p simulator --features "eip" --test eip_e2e
+1 passed
+$ cargo test -j 2 -p simulator --features "fins" --test fins_e2e
+3 passed
+$ cargo test -j 2 -p simulator --test opcua_e2e
+3 passed
+$ cargo test -j 2 -p simulator --features "s7,eip" --lib s7::image
+4 passed
+$ cargo test -j 2 -p simulator --features "s7,eip" --lib eip::image
+3 passed
+```
+
+**门禁**
+
+```text
+$ cargo clippy -j 2 -p simulator --all-targets --features full -- -D warnings
+Finished `dev` profile ... (仅既有 iec104sim-core rustls deprecated 告警)
+exit 0
+```
+
+结论：pass（功能与回归）。**TDD 诚实缺口**：LTM-4 的 e2e 与日志实现同批落地，未单独保留
+“日志缺失时 ring 为空”的 red 输出；这是本任务记录缺口，不把绿灯冒充先红后绿。
+未覆盖：OPC UA/S7/EIP raw hex；EIP 上游库无连接回调；DLMS/DLT645 口令完整 payload 不在本任务日志中输出。

@@ -26,6 +26,7 @@ use super::config::{EipAssemblyCfg, EipAssemblyKind, EipAssemblyPointMap, EipTag
 pub struct EipImage {
     inner: Arc<Mutex<ImageState>>,
     state: Arc<SimulationState>,
+    driver_id: String,
     tags: Arc<Vec<EipTagMap>>,
     tag_registry: TagRegistry,
     assemblies: Arc<Vec<EipAssemblyCfg>>,
@@ -53,8 +54,29 @@ impl EipImage {
         assembly_points: Vec<EipAssemblyPointMap>,
         assembly_registry: AssemblyRegistry,
     ) -> Self {
+        Self::new_with_driver_id(
+            state,
+            tags,
+            tag_registry,
+            assemblies,
+            assembly_points,
+            assembly_registry,
+            "eip",
+        )
+    }
+
+    pub fn new_with_driver_id(
+        state: Arc<SimulationState>,
+        tags: Vec<EipTagMap>,
+        tag_registry: TagRegistry,
+        assemblies: Vec<EipAssemblyCfg>,
+        assembly_points: Vec<EipAssemblyPointMap>,
+        assembly_registry: AssemblyRegistry,
+        driver_id: impl Into<String>,
+    ) -> Self {
         Self {
             state,
+            driver_id: driver_id.into(),
             inner: Arc::new(Mutex::new(ImageState {
                 image_snapshot: None,
                 warned: HashSet::new(),
@@ -110,7 +132,7 @@ impl EipImage {
         let mut writes = 0;
         for map in self.tags.iter() {
             let Some(value) = self.read_point(&map.point) else {
-                warn_missing(st, &map.point, &self.state);
+                warn_missing(st, &map.point, &self.state, &self.driver_id);
                 // A tag whose point disappeared must not keep serving
                 // stale bytes after a table swap.
                 let zero = vec![0u8; map.ty.width()];
@@ -124,7 +146,14 @@ impl EipImage {
             let current = match self.tag_registry.get_by_name(&map.tag) {
                 Some(entry) => entry.data,
                 None => {
-                    eprintln!("[eip] tag {} disappeared from registry", map.tag);
+                    tracing::warn!(
+                        target: "simulator::driver",
+                        driver_id = self.driver_id.as_str(),
+                        protocol = "eip",
+                        event = "tag_missing",
+                        tag = map.tag.as_str(),
+                        "eip tag disappeared from registry"
+                    );
                     continue;
                 }
             };
@@ -135,7 +164,6 @@ impl EipImage {
                     // registry at the client's value for this cycle.
                     if let Some(value) = codec::decode(map.ty, &current) {
                         self.write_back(&map.point, map.ty, value);
-                        eprintln!("[eip] tag writeback {} = {value}", map.point);
                     }
                     st.last_tags.insert(map.tag.clone(), current);
                     continue;
@@ -143,7 +171,15 @@ impl EipImage {
             }
             if current != expected {
                 if let Err(e) = self.tag_registry.set_by_name(&map.tag, &expected) {
-                    eprintln!("[eip] tag {} sync failed: {e}", map.tag);
+                    tracing::warn!(
+                        target: "simulator::driver",
+                        driver_id = self.driver_id.as_str(),
+                        protocol = "eip",
+                        event = "sync_error",
+                        tag = map.tag.as_str(),
+                        error = %e,
+                        "eip tag sync failed"
+                    );
                 } else {
                     writes += 1;
                 }
@@ -167,7 +203,7 @@ impl EipImage {
                 continue;
             };
             let Some(value) = self.read_point(&map.point) else {
-                warn_missing(st, &map.point, &self.state);
+                warn_missing(st, &map.point, &self.state, &self.driver_id);
                 continue;
             };
             match asm.kind {
@@ -203,7 +239,17 @@ impl EipImage {
                             Some(last) => {
                                 if last[0] != byte {
                                     self.write_back(&map.point, map.ty, if on { 1.0 } else { 0.0 });
-                                    eprintln!("[eip] assembly writeback {} bit", map.point);
+                                    tracing::info!(
+                                        target: "simulator::driver",
+                                        driver_id = self.driver_id.as_str(),
+                                        protocol = "eip",
+                                        event = "write",
+                                        point = map.point.as_str(),
+                                        assembly = map.assembly,
+                                        offset = map.offset,
+                                        result = "ok",
+                                        "eip assembly writeback"
+                                    );
                                     st.last_output.insert(key, vec![byte]);
                                 }
                             }
@@ -220,9 +266,16 @@ impl EipImage {
                                 if *last != bytes {
                                     if let Some(value) = codec::decode(map.ty, &bytes) {
                                         self.write_back(&map.point, map.ty, value);
-                                        eprintln!(
-                                            "[eip] assembly writeback {} = {value}",
-                                            map.point
+                                        tracing::info!(
+                                            target: "simulator::driver",
+                                            driver_id = self.driver_id.as_str(),
+                                            protocol = "eip",
+                                            event = "write",
+                                            point = map.point.as_str(),
+                                            assembly = map.assembly,
+                                            offset = map.offset,
+                                            result = "ok",
+                                            "eip assembly writeback"
                                         );
                                     }
                                     st.last_output.insert(key, bytes);
@@ -283,8 +336,30 @@ impl EipImage {
         let result = self
             .state
             .write(device, variable, model_value, WriteSource::Protocol);
-        if let Err(error) = result {
-            eprintln!("[eip] write-back refused for {point}: {error}");
+        match result {
+            Ok(()) => tracing::info!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "eip",
+                event = "write",
+                device_id = device,
+                variable = variable,
+                point = point,
+                result = "ok",
+                "eip writeback"
+            ),
+            Err(error) => tracing::warn!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "eip",
+                event = "reject",
+                device_id = device,
+                variable = variable,
+                point = point,
+                result = "rejected",
+                error = %error,
+                "eip writeback rejected"
+            ),
         }
     }
 }
@@ -292,10 +367,23 @@ impl EipImage {
 /// Report a mapping the face is not serving right now, naming the reason
 /// ([`SimulationState::absence_reason`]) so a disabled device is never logged as
 /// a bad config (D93 makes it a legal, lazy reference).
-fn warn_missing(st: &mut ImageState, point: &str, state: &crate::simulation::SimulationState) {
+fn warn_missing(
+    st: &mut ImageState,
+    point: &str,
+    state: &crate::simulation::SimulationState,
+    driver_id: &str,
+) {
     if st.warned.insert(point.to_string()) {
         let reason = state.absence_reason(point);
-        eprintln!("[eip] mapped point {point} is not projected ({reason}); reads 0 until it is");
+        tracing::warn!(
+            target: "simulator::driver",
+            driver_id,
+            protocol = "eip",
+            event = "mapped_point_missing",
+            point,
+            reason = reason,
+            "eip mapped point is not projected"
+        );
     }
 }
 

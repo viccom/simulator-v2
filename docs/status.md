@@ -13,7 +13,7 @@
 | 阻塞 | 无（T8.6 已于 D109 修复，T8.2 的 Modbus 档阻塞解除）。 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | **D125（2026-12-21）**：`just gate` **EXIT=0**（392 passed）；`io_tcp` 13 / `io_udp` 3 / `io_serial` 2 / `config_validation` 6。<br>↓ 上一条：<br>**D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
-| 最新任务 | **LTM-3 `ctx:log` 结构化 done（2026-12-28）**：Lua `ctx:log` 改发 `target=sim_lua` tracing，带 `device_id`，真实 Lua e2e 3/3；`sim-lua` 全套测试与 workspace clippy `-D warnings` 通过。LTM-4 继续。 |
+| 最新任务 | **LTM-4 高风险库管协议详细日志 done（2026-12-28）**：OPC UA 写回调、S7 DataStore 读写、EIP 生命周期/写回、FINS 生命周期/错误日志进入 `target=simulator::driver` ring；`driver_logs_e2e` 4/4，既有 S7/EIP/OPC UA/FINS e2e 全绿。LTM-5 继续。 |
 
 ### 2026-12-20 / 光伏与净水昼夜相位改取本机本地时间（done）
 
@@ -195,6 +195,14 @@
 | T4.4 M4 gate | done | `just gate-full` + 特征矩阵 + 四协议 smoke |
 
 ## 5. 进度日志
+
+### 2026-12-28 / LTM-4 高风险库管协议详细日志（done）
+
+- OPC UA：启动/停止/错误、逐点 read DEBUG、write INFO、拒绝 WARN；字段带 `driver_id`/`device_id`/`variable`/`result`。
+- S7：`DataStore::on_read` 逐次 DEBUG；写回调 INFO 带 `area/db/start/count`，映射点回写带 `device_id`/`variable`/`result`；启动/停止/错误进 ring。
+- EIP：显式 tag/Class 1 生命周期与写回进 ring；第三方 `ethernetip_*` target 日志保留，未伪造 socket 回调。
+- 其余从站：RTU/IEC101/S7PPI/FINS/MELSEC/DLMS 补 server_start/server_stop/错误日志；FINS 增加真实 bind 失败错误断言。
+- 验证：`driver_logs_e2e` 4/4；`s7_e2e` 1、`eip_e2e` 1、`fins_e2e` 3、`opcua_e2e` 3、S7/EIP image 单测 4+3；full-feature `clippy -D warnings` 通过。**TDD 缺口**：本任务 e2e 与日志接入同批补齐，未保留独立的 red 输出；后续任务继续严格要求先红。详见 `verification.md`。
 
 ### 2026-12-28 / LTM-3 `ctx:log` 结构化（done）
 

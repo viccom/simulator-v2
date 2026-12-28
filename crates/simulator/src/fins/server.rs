@@ -261,6 +261,7 @@ impl ProtocolDriver for FinsServer {
             let node = self.node;
             let max_connections = self.max_connections;
             let idle = Duration::from_secs(self.idle_timeout_s);
+            let task_driver_id = self.driver_id.clone();
             runtime.spawn(async move {
                 let result = async {
                     let image = FinsImage::new(ctx.state, (*maps).clone(), order);
@@ -272,7 +273,15 @@ impl ProtocolDriver for FinsServer {
                         let local = socket
                             .local_addr()
                             .map_err(|error| anyhow::anyhow!("fins udp local_addr: {error}"))?;
-                        eprintln!("[fins] UDP server listening on {local}");
+                        tracing::info!(
+                            target: "simulator::driver",
+                            driver_id = task_driver_id.as_str(),
+                            protocol = "fins",
+                            event = "server_start",
+                            pipe = "udp",
+                            bind = %local,
+                            "fins UDP server started"
+                        );
                         (socket, local)
                     } else {
                         (
@@ -292,7 +301,16 @@ impl ProtocolDriver for FinsServer {
                         let local = listener
                             .local_addr()
                             .map_err(|error| anyhow::anyhow!("fins tcp local_addr: {error}"))?;
-                        eprintln!("[fins] TCP server listening on {local} (node {node})");
+                        tracing::info!(
+                            target: "simulator::driver",
+                            driver_id = task_driver_id.as_str(),
+                            protocol = "fins",
+                            event = "server_start",
+                            pipe = "tcp",
+                            bind = %local,
+                            node = node,
+                            "fins TCP server started"
+                        );
                         Some((listener, local))
                     } else {
                         None
@@ -328,6 +346,14 @@ impl ProtocolDriver for FinsServer {
                 )
             })?
             .map_err(|error| {
+                tracing::error!(
+                    target: "simulator::driver",
+                    driver_id = self.driver_id.as_str(),
+                    protocol = "fins",
+                    event = "server_error",
+                    error = %error,
+                    "fins setup failed"
+                );
                 self.driver_state = DriverState::Failed;
                 self.last_error = Some(error.to_string());
                 DriverError::Io(self.driver_id.clone(), error.to_string())
@@ -363,6 +389,13 @@ impl ProtocolDriver for FinsServer {
         self.udp_bind = None;
         self.tcp_bind = None;
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "fins",
+            event = "server_stop",
+            "fins server stopped"
+        );
         Ok(())
     }
 

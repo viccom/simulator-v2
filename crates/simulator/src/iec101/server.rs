@@ -170,6 +170,14 @@ impl ProtocolDriver for Iec101Server {
             return Err(DriverError::AlreadyRunning(self.driver_id.clone()));
         }
         let port = serial::open(&self.port_path, &self.link).map_err(|error| {
+            tracing::error!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "iec101",
+                event = "server_error",
+                error = %error,
+                "iec101 serial open failed"
+            );
             self.driver_state = DriverState::Failed;
             self.last_error = Some(error.to_string());
             DriverError::Io(self.driver_id.clone(), error.to_string())
@@ -189,6 +197,14 @@ impl ProtocolDriver for Iec101Server {
                 .spawn(move || run(port, map, session, state, stop, scan))
                 .map_err(|error| DriverError::Io(driver_id, error.to_string()))?,
         );
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "iec101",
+            event = "server_start",
+            bind = %format!("{} {}", self.port_path, self.link.describe()),
+            "iec101 server started"
+        );
         Ok(())
     }
 
@@ -200,6 +216,13 @@ impl ProtocolDriver for Iec101Server {
             })?;
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "iec101",
+            event = "server_stop",
+            "iec101 server stopped"
+        );
         Ok(())
     }
 

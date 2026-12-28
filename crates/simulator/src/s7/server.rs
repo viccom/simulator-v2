@@ -198,6 +198,7 @@ impl ProtocolDriver for S7Server {
         let idle_timeout = Duration::from_secs(self.idle_timeout_s);
         let cpu_state = self.cpu_state;
         let driver_id = self.driver_id.clone();
+        let task_driver_id = driver_id.clone();
         // This sync trait method may be called from a tokio worker (the test
         // harness is one), so `block_on` is not available. The setup runs on
         // the runtime and the result comes back over a channel; the accepting
@@ -221,16 +222,36 @@ impl ProtocolDriver for S7Server {
                     S7CpuState::Run => snap7_server::store::CpuState::Run,
                     S7CpuState::Stop => snap7_server::store::CpuState::Stop,
                 });
-                let image = S7Image::new(store.clone(), (*maps).clone(), state);
+                let image = S7Image::new_with_driver_id(
+                    store.clone(),
+                    (*maps).clone(),
+                    state,
+                    task_driver_id.clone(),
+                );
                 image.install_writeback();
                 image.sync_once();
+                let server_driver_id = task_driver_id.clone();
                 let server_task = tokio::spawn(async move {
                     if let Err(error) = server.serve(store).await {
-                        eprintln!("[s7] server stopped: {error}");
+                        tracing::error!(
+                            target: "simulator::driver",
+                            driver_id = server_driver_id.as_str(),
+                            protocol = "s7",
+                            event = "server_error",
+                            error = %error,
+                            "s7 server stopped"
+                        );
                     }
                 });
                 let sync_task = tokio::spawn(sync_loop(image));
-                eprintln!("[s7] server listening on {bind}");
+                tracing::info!(
+                    target: "simulator::driver",
+                    driver_id = task_driver_id.as_str(),
+                    protocol = "s7",
+                    event = "server_start",
+                    bind = %bind,
+                    "s7 server started"
+                );
                 Ok::<_, anyhow::Error>(S7Handle {
                     server: server_task,
                     sync: sync_task,
@@ -279,6 +300,13 @@ impl ProtocolDriver for S7Server {
             }
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "s7",
+            event = "server_stop",
+            "s7 server stopped"
+        );
         Ok(())
     }
 

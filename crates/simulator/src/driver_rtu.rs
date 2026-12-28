@@ -181,6 +181,14 @@ impl ProtocolDriver for ModbusRtuServer {
             return Err(DriverError::AlreadyRunning(self.driver_id.clone()));
         }
         let port = serial::open(&self.port_path, &self.link).map_err(|error| {
+            tracing::error!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "modbus-rtu",
+                event = "server_error",
+                error = %error,
+                "modbus rtu open failed"
+            );
             self.driver_state = DriverState::Failed;
             self.last_error = Some(error.to_string());
             DriverError::Io(self.driver_id.clone(), error.to_string())
@@ -199,6 +207,14 @@ impl ProtocolDriver for ModbusRtuServer {
                 .spawn(move || run(port, map, units, state, stop))
                 .map_err(|error| DriverError::Io(driver_id, error.to_string()))?,
         );
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "modbus-rtu",
+            event = "server_start",
+            bind = %format!("{} {}", self.port_path, self.link.describe()),
+            "modbus rtu server started"
+        );
         Ok(())
     }
 
@@ -212,6 +228,13 @@ impl ProtocolDriver for ModbusRtuServer {
             })?;
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "modbus-rtu",
+            event = "server_stop",
+            "modbus rtu server stopped"
+        );
         Ok(())
     }
 

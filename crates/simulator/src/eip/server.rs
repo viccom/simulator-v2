@@ -261,6 +261,7 @@ impl ProtocolDriver for EipServer {
             let assemblies = self.assemblies.clone();
             let assembly_points = self.assembly_points.clone();
             let run_idle_header = self.run_idle_header;
+            let task_driver_id = self.driver_id.clone();
             runtime.spawn(async move {
                 let result = async {
                     let tag_registry = TagRegistry::new();
@@ -281,13 +282,14 @@ impl ProtocolDriver for EipServer {
                                 anyhow::anyhow!("eip assembly {}: {error}", asm.instance)
                             })?;
                     }
-                    let image = EipImage::new(
+                    let image = EipImage::new_with_driver_id(
                         ctx.state.clone(),
                         (*tags).clone(),
                         tag_registry.clone(),
                         (*assemblies).clone(),
                         (*assembly_points).clone(),
                         assembly_registry.clone(),
+                        task_driver_id.clone(),
                     );
                     image.sync_once();
                     let explicit = if let Some(addr) = explicit_addr {
@@ -297,10 +299,14 @@ impl ProtocolDriver for EipServer {
                                 .map_err(|error| {
                                     anyhow::anyhow!("eip explicit bind {addr}: {error}")
                                 })?;
-                        eprintln!(
-                            "[eip] explicit tag server listening on {} ({} tags)",
-                            server.tcp_addr,
-                            tags.len()
+                        tracing::info!(
+                            target: "simulator::driver",
+                            driver_id = task_driver_id.as_str(),
+                            protocol = "eip",
+                            event = "server_start",
+                            bind = %server.tcp_addr,
+                            tags = tags.len(),
+                            "eip explicit tag server started"
                         );
                         Some(server)
                     } else {
@@ -317,11 +323,14 @@ impl ProtocolDriver for EipServer {
                         .map_err(|error| {
                             anyhow::anyhow!("eip Class 1 bind {tcp}/{udp}: {error}")
                         })?;
-                        eprintln!(
-                            "[eip] Class 1 adapter listening on {}/{} ({} assemblies)",
-                            adapter.tcp_addr,
-                            adapter.udp_addr,
-                            assemblies.len()
+                        tracing::info!(
+                            target: "simulator::driver",
+                            driver_id = task_driver_id.as_str(),
+                            protocol = "eip",
+                            event = "server_start",
+                            bind = %format!("{}/{}", adapter.tcp_addr, adapter.udp_addr),
+                            assemblies = assemblies.len(),
+                            "eip Class 1 adapter started"
                         );
                         Some(adapter)
                     } else {
@@ -372,6 +381,13 @@ impl ProtocolDriver for EipServer {
         self.io_tcp_bind = None;
         self.io_udp_bind = None;
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "eip",
+            event = "server_stop",
+            "eip server stopped"
+        );
         Ok(())
     }
 

@@ -469,6 +469,7 @@ impl ProtocolDriver for DlmsDriver {
             let runtime_cfg = self.security_cfg.clone();
             let max_connections = self.max_connections;
             let idle = Duration::from_secs(self.idle_timeout_s);
+            let task_driver_id = self.driver_id.clone();
             runtime.spawn(async move {
                 let result = async {
                     let listener = TcpListener::bind(bind_addr)
@@ -478,10 +479,15 @@ impl ProtocolDriver for DlmsDriver {
                         .local_addr()
                         .map_err(|error| anyhow::anyhow!("dlms local_addr: {error}"))?;
                     let rt = Arc::new(DlmsRuntime::new(ctx.state, (*runtime_cfg).clone())?);
-                    eprintln!(
-                        "[dlms] TCP wrapper server listening on {local} ({} objects, {:?})",
-                        rt.objects.len(),
-                        rt.security.policy
+                    tracing::info!(
+                        target: "simulator::driver",
+                        driver_id = task_driver_id.as_str(),
+                        protocol = "dlms",
+                        event = "server_start",
+                        bind = %local,
+                        objects = rt.objects.len(),
+                        policy = ?rt.security.policy,
+                        "dlms server started"
                     );
                     let semaphore = Arc::new(Semaphore::new(max_connections));
                     let server = tokio::spawn(accept_loop(listener, rt, semaphore, idle));
@@ -500,6 +506,14 @@ impl ProtocolDriver for DlmsDriver {
                 )
             })?
             .map_err(|error| {
+                tracing::error!(
+                    target: "simulator::driver",
+                    driver_id = self.driver_id.as_str(),
+                    protocol = "dlms",
+                    event = "server_error",
+                    error = %error,
+                    "dlms setup failed"
+                );
                 self.driver_state = DriverState::Failed;
                 self.last_error = Some(error.to_string());
                 DriverError::Io(self.driver_id.clone(), error.to_string())
@@ -531,6 +545,13 @@ impl ProtocolDriver for DlmsDriver {
             }
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "dlms",
+            event = "server_stop",
+            "dlms server stopped"
+        );
         Ok(())
     }
 
