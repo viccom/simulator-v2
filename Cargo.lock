@@ -2316,6 +2316,7 @@ dependencies = [
  "serialport",
  "sim-core",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

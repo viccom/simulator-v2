@@ -225,16 +225,24 @@ pub fn install_with_io(
         lua.create_function(move |_, _self: Table| Ok(random_rng.borrow_mut().next_f64()))?,
     )?;
 
+    let log_data = data.clone();
     ctx.set(
         "log",
         lua.create_function(
             move |_, (_self, level, values): (Table, String, mlua::Variadic<LuaValue>)| {
                 let message = values
                     .iter()
-                    .map(|value| format!("{value:?}"))
+                    .map(|value| match value {
+                        LuaValue::String(string) => string
+                            .to_str()
+                            .map(|text| text.to_string())
+                            .unwrap_or_else(|_| format!("{value:?}")),
+                        _ => format!("{value:?}"),
+                    })
                     .collect::<Vec<_>>()
                     .join(" ");
-                eprintln!("[{level}] {message}");
+                let device_id = log_data.borrow().device_id.clone();
+                emit_log(&level, &device_id, &message);
                 Ok(())
             },
         )?,
@@ -244,6 +252,16 @@ pub fn install_with_io(
     }
     lua.globals().set("ctx", ctx.clone())?;
     Ok(ctx)
+}
+
+fn emit_log(level: &str, device_id: &str, message: &str) {
+    match level.to_ascii_lowercase().as_str() {
+        "error" => tracing::error!(target: "sim_lua", device_id, "{}", message),
+        "warn" | "warning" => tracing::warn!(target: "sim_lua", device_id, "{}", message),
+        "debug" => tracing::debug!(target: "sim_lua", device_id, "{}", message),
+        "trace" => tracing::trace!(target: "sim_lua", device_id, "{}", message),
+        _ => tracing::info!(target: "sim_lua", device_id, "{}", message),
+    }
 }
 
 /// Build the per-callback `ctx` table from a cached API table.

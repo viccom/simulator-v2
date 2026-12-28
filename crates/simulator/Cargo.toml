@@ -271,6 +271,11 @@ path = "tests/observability_e2e.rs"
 required-features = ["rest"]
 
 [[test]]
+name = "ctx_log_e2e"
+path = "tests/ctx_log_e2e.rs"
+required-features = ["lua"]
+
+[[test]]
 name = "hmi_adapter_e2e"
 path = "tests/hmi_adapter_e2e.rs"
 required-features = ["rest"]

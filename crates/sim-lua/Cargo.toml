@@ -9,6 +9,7 @@ rust-version.workspace = true
 sim-core.workspace = true
 mlua.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 serialport = { workspace = true, optional = true }
 
 [features]

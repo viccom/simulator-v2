@@ -398,6 +398,8 @@ end
 - 白名单是防误配/防横向移动的第一道门；脚本来自本地文件时风险可控，若将来
   支持在线编辑 Lua，白名单应视为必需。
 - 日志不要打印完整报文中的口令/密钥；Modbus 场景一般没有，但自定义协议要注意。
+- `ctx:log(level, ...)` 走结构化 tracing（target `sim_lua`，字段 `device_id`），可被
+  `/api/v1/logs/recent` 过滤；不要在 message 里拼接 secret。
 
 ## 9. 限制与已知边界
 

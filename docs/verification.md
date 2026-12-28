@@ -4714,3 +4714,34 @@ exit 0
 
 结论：pass。日志环已由 tracing layer 接入，REST/SSE 可从同一 ring/总线读取。
 未覆盖：loopback-only 防护、trace 控制、packet 的协议落点、控制台日志页（LTM-6/LTM-7–LTM-11）。
+
+### 2026-12-28 / LTM-3 `ctx:log` 结构化（MVS）
+
+**范围**：`ctx:log(level, ...)` 从 `eprintln!` 改为 `target=sim_lua` 的 tracing event，
+带 `device_id`，由 LTM-2 的 ring layer 进入日志环；字符串参数按文本而非 Debug 包装输出。
+
+**红灯**
+
+```text
+$ cargo test -j 2 -p simulator --test ctx_log_e2e
+running 3 tests ... test result: FAILED. 0 passed; 3 failed
+# 旧实现 stderr 仍有 [warn] String("warn line")；ring query 结果为空，device_id 断言失败
+```
+
+**绿灯**
+
+```text
+$ cargo test -j 2 -p simulator --test ctx_log_e2e
+running 3 tests ... test result: ok. 3 passed; 0 failed
+# carries_device_id / enters_ring_not_only_stderr / respects_requested_level
+
+$ cargo test -j 2 -p sim-lua
+7 + 5 + 3 + 2 + 2 + 13 + 3 + 4 tests ... 0 failed
+
+$ cargo clippy -j 2 --workspace --all-targets -- -D warnings
+Finished `dev` profile ... (仅既有 iec104sim-core rustls deprecated 告警)
+exit 0
+```
+
+结论：pass。`ctx:log` 可经 `GET /api/v1/logs/recent?target=sim_lua` 与 SSE 观察，
+`fields.device_id` 可用于按设备过滤。未覆盖：`ctx.io` 客户端报文 trace（本期非目标）。

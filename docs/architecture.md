@@ -259,7 +259,7 @@ DataValue {
 | `ctx:now()` | 仿真时间（秒） |
 | `ctx:local_day_sec()` | 本机本地时间当日秒数（0..86399，机器时区；起点取进程启动墙钟，随后由仿真时钟推进） |
 | `ctx:random()` | 每设备 seed 的随机数 |
-| `ctx:log(level, fmt, ...)` | 结构化日志，带设备/脚本字段 |
+| `ctx:log(level, fmt, ...)` | 结构化日志，target `sim_lua`，带 `device_id`；INFO+ 进入 ring/SSE |
 | `ctx:emit(event, data)` | 设备事件（供 SSE/测试观察，不跨设备） |
 | `ctx.io` | opt-in 客户端通讯（D124/D125）：`tcp/udp/serial/request/send/recv/close/connections`，见 §5.5 的 opt-in 客户端通讯 |
 
@@ -780,6 +780,9 @@ reads 100%、跨仓 1K/10K/100K 通知 **100.0000%**；缩短采样间隔在 10 
   `target`/`message` 及事件字段）。两者都写 **stderr**。
 - `tracing-log` 兼容层随全局 subscriber 一起安装，依赖里使用 `log` crate 的记录也会进入同一
   sink；`[simulator] ...` 的 stdout 启动/ready/shutdown 行保持不变，供自动化读取。
+- `ctx:log(level, ...)` 不再直接写 stderr，而是发 `target=sim_lua` 的 tracing event，字段带
+  `device_id`；字符串参数不再包 `String("...")`，可直接按文本阅读。INFO/WARN/ERROR 进入
+  日志环，DEBUG/TRACE 仍只受 stderr sink 的级别过滤。
 - `log.level`/`log.format` 是重启项，运行中的配置应用会把它们列入 `restart_reasons`。
 
 ## 8. 配置与 schema

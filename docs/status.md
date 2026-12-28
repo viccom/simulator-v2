@@ -13,7 +13,7 @@
 | 阻塞 | 无（T8.6 已于 D109 修复，T8.2 的 Modbus 档阻塞解除）。 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | **D125（2026-12-21）**：`just gate` **EXIT=0**（392 passed）；`io_tcp` 13 / `io_udp` 3 / `io_serial` 2 / `config_validation` 6。<br>↓ 上一条：<br>**D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
-| 最新任务 | **LTM-2 日志环接入 tracing/REST/SSE done（2026-12-28）**：`RingBufferLayer`、`Observability` 有界 SSE 总线、`GET /api/v1/logs/recent`、`GET /api/v1/observability/stream`；`observability_e2e` 6 passed，workspace clippy `-D warnings` 通过。LTM-3 继续。 |
+| 最新任务 | **LTM-3 `ctx:log` 结构化 done（2026-12-28）**：Lua `ctx:log` 改发 `target=sim_lua` tracing，带 `device_id`，真实 Lua e2e 3/3；`sim-lua` 全套测试与 workspace clippy `-D warnings` 通过。LTM-4 继续。 |
 
 ### 2026-12-20 / 光伏与净水昼夜相位改取本机本地时间（done）
 
@@ -195,6 +195,13 @@
 | T4.4 M4 gate | done | `just gate-full` + 特征矩阵 + 四协议 smoke |
 
 ## 5. 进度日志
+
+### 2026-12-28 / LTM-3 `ctx:log` 结构化（done）
+
+- `sim-lua` 新增 `tracing` 依赖；`ctx:log(level, ...)` 改为 `target=sim_lua` 的 tracing event，字段带 `device_id`。
+- 保持 `ctx:log` 的 level 语义；字符串参数按文本输出（不再出现 `String("...")`），其他 Lua 值仍用 Debug 形式。
+- TDD：先运行 `ctx_log_e2e`，真实观测到旧实现只写 stderr、ring 为空（0 passed / 3 failed）；实现后 3/3 通过。
+- 验证：`cargo test -j 2 -p sim-lua`（7+5+3+2+2+13+3+4 tests）全绿；`cargo clippy -j 2 --workspace --all-targets -- -D warnings` 通过。未做全量 `just gate`，LTM-12 收口统一跑。详见 `verification.md` 同日条目。
 
 ### 2026-12-28 / LTM-2 日志环接入 tracing/REST/SSE（done）
 
