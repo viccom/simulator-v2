@@ -112,6 +112,10 @@ end
 
 ## 从 v1 迁移
 
+> **默认不迁移（D127）**：本工具保留可用，但日常/联调请**直接按 v2 设备模型手写 `plant.yaml`**
+> （从 `examples/plant-demo.yaml` 起步）——v1 平铺点表机械映射的产出是 1 点 1 设备，形态失真，
+> 人工归组成本 ≈ 重写。以下为确有迁移需求时的说明。
+
 v1 的 `config.yaml` + `points.yaml` 可以一次性转成 v2 的单一 `plant.yaml`：
 
 ```bash

@@ -193,6 +193,8 @@ listener，二次 `start` 直接 `NotRunning`；S7/EIP 在 `start` 内重新 bin
 
 | D126 | **Linux 演示包也带 Tauri 桌面壳，构建使用可复现的 Ubuntu 24.04 容器，运行库由目标系统提供**：新增 `scripts/docker/tauri-linux.Dockerfile`（WebKitGTK 4.1/GTK3 构建依赖 + Xvfb 验证工具）与 `scripts/build-tauri-linux.sh`；`scripts/build-demo-package.sh` 的 Linux 分支构建并复制根 `desktop-console`，Windows 分支保持 `cargo xwin` 产出 `desktop-console.exe`。**修订 D121 的 Linux 构建边界**：本机无 WebKitGTK 不再意味着 Linux 只能出 `consolectl`，Docker 提供构建环境。 | 用户要求补齐 Linux 桌面版，接受装依赖。**为什么不装宿主机系统包**：本机没有 passwordless sudo，直接在宿主安装 WebKitGTK 会引入不可复现的机器状态；Docker 镜像把依赖版本钉在 Ubuntu 24.04，输出可重复，且不改变工作区 Cargo 主锁文件。**为什么不打 AppImage/Flatpak**：本轮目标是“包里有可运行的桌面壳”，动态链接 WebKitGTK/GTK 是 Tauri Linux 的常规交付；打包系统运行库会显著增大产物、引入许可证/更新责任，成本超过本轮需求。包内 `README.txt` 与 `docs/demo-agent-guide.md` 明确要求目标机安装运行库，并提供无 GUI 的 `consolectl` 兜底。**验证边界**：Docker + Xvfb 只能证明 ELF 能被加载、窗口能创建、进程不立即退出；真实桌面交互和用户桌面发行版兼容性仍需在目标 Linux 机器上验收。 |
 
+| D127 | **v1 点表迁移默认不再使用**：`simulator migrate` 子命令保留（代码与测试不动），但**无特别说明不做 v1→v2 点表迁移**。需要 v2 演示/联调数据时直接按 v2 设备模型手写 `plant.yaml`（或从 `examples/plant-demo.yaml` 起步）。**为什么不推广**：v1 是平铺点表、没有设备概念，migrate（D60）只能 1 点 1 设备机械映射，产出的 154 设备 ×1 变量在控制台上形态失真；要还原成物理设备分组必须人工归组（且 v1 的点级协议属性 `unit_id≠1`/`opcua: off` 在合并设备后无法表达，见 2026-12-28 评估），而归组+补语义的工作量与直接按 v2 模型重写相当——v1 点表本就是测试仿真数据，重写更快更干净。**边界**：migrate 的逐点保真（地址/IOA/源/端口）语义维持 D60/D82 不变，谁真要用照旧可用。 | 用户 2026-12-28 裁决（部署 iot-demo 到 v2 时实测 154×1 形态后放弃迁移路线，改用仓库原生已测因果模型 plant-demo.yaml）。改动只落文档，零代码变更。 |
+
 ## 8. 新歧义的默认裁决顺序
 
 1. 保持 D1–D8 不变量。

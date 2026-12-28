@@ -450,6 +450,9 @@ drivers:
 
 ## 7. v1 迁移
 
+> **默认不迁移（D127）**：无特别说明不做 v1→v2 点表迁移，需要数据直接按 v2 模型写 plant.yaml。
+> 本节仅适用于明确有迁移需求的场合。
+
 ```bash
 simulator migrate <v1-config.yaml> [v1-points.yaml] [--out plant.yaml]
 ```
