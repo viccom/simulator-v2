@@ -13,7 +13,7 @@
 | 阻塞 | 无（T8.6 已于 D109 修复，T8.2 的 Modbus 档阻塞解除）。 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | **D125（2026-12-21）**：`just gate` **EXIT=0**（392 passed）；`io_tcp` 13 / `io_udp` 3 / `io_serial` 2 / `config_validation` 6。<br>↓ 上一条：<br>**D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
-| 最新任务 | **LTM-11 最小控制台 done（2026-12-28）**：`#/logs` 日志页 + 驱动 trace 激活/关闭/packet 列表；`web_e2e` 1/1、`node --check` 通过；未做 Chromium CDP 交互。LTM-12 收口。 |
+| 最新任务 | **LTM-2–LTM-12 全部 done（2026-12-28）**：日志环接 tracing/REST/SSE、`ctx:log` 带 device、13 从站结构化日志、四个 raw-trace 从站（Modbus TCP/IEC104/PMU/DLT645）、trace API + loopback、控制台日志页与 trace 面板（真实 Chromium/CDP 验收）。`just gate` 434 passed、`just gate-full` 1015 passed，均 EXIT=0。遗留：IEC104 trace 数值开销未测、SSE 自动追加未断言（见 verification LTM-12）。 |
 
 ### 2026-12-20 / 光伏与净水昼夜相位改取本机本地时间（done）
 
@@ -196,19 +196,30 @@
 
 ## 5. 进度日志
 
-### 2026-12-28 / LTM-11 最小控制台（done，CDP 交互未覆盖）
+### 2026-12-28 / LTM-12 开销基线、复核缺口收口与全量门禁（done）
+
+- 主线程复核退回三处过度声明并全部补齐：LTM-4 补旧提交 RED 复现、LTM-10 补 socat pty 串口 trace e2e、LTM-11 补真实 Chromium/CDP 交互验收。
+- CDP 验收暴露并修掉 4 个真缺陷：`apply_model` 未把 trace registry 注入新 `SimulationState`（config apply 后所有 raw trace 静默 no-op，两级回归覆盖）、控制台激活态样式挂钩失效、`.log-row` 时间列溢出、四个 trace 从站缺 lifecycle 日志（Modbus-only plant 日志页整页空白）。
+- 吞吐基线（release/loopback/单客户端，13 次运行）：Modbus TCP 代价 6.3–18.1%（均值 11.5%）、PMU mgmt 4.5–26.4%（均值 11.2%）；摆动几乎全在 off 臂（PMU off 离散 33%），on 臂离散仅 8%。p50 稳定 +2~7 µs，**p99 在本机噪声内无法判定**。结论只给区间，不给精确百分比（详见 verification.md LTM-12 表）。
+- **IEC104 数值开销未测**：探针以「每请求一次完整 GI」为口径，修好 GI 报文后 off 臂仍挂 6m42s / CPU 1s（阻塞在 socket，非 trace 代码）；按调试熔断删除该探针而非留 landmine。行为级覆盖仍在（`trace_iec104_e2e` 2/2）。
+- `feature-matrix` 档首轮 `gate-full` EXIT=101：串口用例超时 panic 路径丢弃 `socat` 触发 `clippy::zombie_processes`；改为 panic 前 `kill()`+`wait()`，不用 `#[allow]` 压（那会真留僵尸）。
+- 门禁：`cargo fmt --check` EXIT=0；`just gate` **EXIT=0（434 passed / 0 failed / 4 ignored，76 块）**；`just gate-full` **EXIT=0（1015 passed / 0 failed / 6 ignored，145 块）**；full 与 minimal 两档 `clippy -D warnings` EXIT=0。`web_console_cdp` 已进入常规 `just gate`。
+- 未覆盖：IEC104 trace 数值开销、精确开销百分比、SSE 自动追加断言、非四从站与库管协议的 raw hex、语义 trace、日志落盘/轮转、报文持久化、鉴权、非 loopback 访问。
+
+### 2026-12-28 / LTM-11 最小控制台（done，真实浏览器已验收）
 
 - 导航新增 `logs`；`#/logs` 支持级别/target/driver 过滤、最近 200 条、刷新，并连接 `/api/v1/observability/stream?types=log,packet`。
-- 驱动详情新增 `trace_kind`、激活 60s/关闭按钮和 `target=io_trace&driver_id=` packet 列表；非 raw 驱动显示“仅日志”。
+- 驱动详情新增 `trace_kind`、激活 60s/关闭/**刷新报文**按钮和 `target=io_trace&driver_id=` packet 列表；非 raw 驱动显示“仅日志”。
 - TDD：先扩展 `web_e2e` 符号守卫并确认 `renderLogs` 缺失 RED，后实现并转绿；CSP/无内联样式/无外链守卫保持。
-- 验证：`web_e2e` 1/1、`node --check crates/simulator/web/app.js`；未做真实 Chromium CDP 点击流程（未覆盖，不记 pass）。
+- 复核指出仅有静态字符串守卫不能证明 DOM 可运行；补 `tests/web_console_cdp.rs` + `web/test/console-cdp.mjs`（真实 `simulator run` 进程 + headless Chromium over CDP，Node 24 自带 `WebSocket`，未引入 Playwright/npm 依赖），四步断言全走渲染后 DOM 并留两张截图。`web_console_cdp` 1/1；缺 Chromium/node 时显式 SKIP，不记 pass。
+- 未覆盖：SSE 实时**自动追加**未断言（只验证连接已建立与手动刷新后的列表）。
 
-### 2026-12-28 / LTM-10 DLT645 raw trace（done，串口 e2e 未独立覆盖）
+### 2026-12-28 / LTM-10 DLT645 raw trace（done，TCP + 串口均已 e2e）
 
 - `FrameDecoder::next_frame_raw` 提供完整帧原始字节；TCP/serial 统一在完整帧边界 dump，不再把任意 read chunk 当帧。
-- write 帧 trace 用 `redact_write_frame` 将密码/操作者码原始字节置 0；真实帧照发，响应 TX 正常 trace。
-- TDD 记录缺口：e2e 与 hook 同批完成，未保留独立 RED；不把 fixture/socket 调试失败冒充 TDD。
-- 验证：`trace_dlt645_e2e` TCP 2/2（write 脱敏、关闭态无 packet）；串口 `run_serial` hook 已实现，但本任务未独立跑 pty trace e2e（未覆盖项，不记 pass）。
+- write 帧 trace 用 `redact_write_frame` 将密码/操作者码置 0；真实帧照发，响应 TX 正常 trace。
+- 复核指出首版只有 TCP e2e、串口仅凭「与 TCP 共用 `Handler`」推定，而计划 DoD 要求 TCP + 串口；共用 dump 函数不代表串口 worker 接线正确。补 `serial::ltm_dlt645_serial_trace_redacts_write_password_and_operator`（socat pty 对 + `transport: rtu`，读→写→验证读三次交换），断言 dump 的 `14..22` 全零、`total_len` 仍 25、`peer` 为串口路径，且**线上真实帧仍带口令**（否则表计拒写，脱敏就成了 bug 而非特性）。
+- 验证：`trace_dlt645_e2e` **3/3**（TCP 2 + 串口 1）。TDD 缺口：hook 与 e2e 同批落地，未保留独立 RED；串口补测属复核驱动的缺口闭合，不是先红后绿。
 
 ### 2026-12-28 / LTM-9 PMU raw trace（done）
 

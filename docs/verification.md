@@ -4869,30 +4869,63 @@ running 2 tests ... test result: ok. 2 passed; 0 failed
 fixture（unit binding/FC 类型）和 socket 读帧错误，不能算 TDD 证据。功能绿灯有效，
 但不把该过程冒充先红后绿。
 
-### 2026-12-28 / LTM-8 IEC104 raw trace（MVS）
+### 2026-12-28 / LTM-8 IEC104 raw trace（MVS → 复核后补真实 I-frame）
 
-**绿灯**
+**首版的问题（复核发现，非自检）**：用例名写 `captures_startdt_and_i_frame`，实现只发
+STARTDT U-frame，断言也只覆盖 U-frame。名称声称覆盖 I-frame 而证据没有，属过度声明。
+
+**修正**：`interrogate()` 在**同一条连接**上完成 STARTDT 握手后再发 C_IC_NA_1(QOI=20)
+GI I-frame（分两条连接无效：从站在链路未启动时忽略 I-frame），并把断言从「某条 dump 恰好
+等于某帧」改成「按 dir 重组的字节流切回 APDU 后，与线上实际收发逐 APDU 相等」——写边界会
+合并多个 APDU，只有重组后比较才成立。另加 `i_frames > 0`，直接钉住 I-frame 存在。
 
 ```text
-$ cargo test -j 2 -p simulator --test trace_iec104_e2e
+$ cargo test -j 2 -p simulator --features "rest,modbus,iec104" --test trace_iec104_e2e
 running 2 tests ... test result: ok. 2 passed; 0 failed
-# STARTDT RX/TX frames with peer/conn_id；inactive emits none
+# rx == [STARTDT act, GI I-frame]；tx == 从站实际发送的每一 APDU（含编号 I-frame）
+# 关闭态改为跑完整会话（含 GI），仍 0 packet
+```
+
+修正过程中的真实 RED（断言收紧后暴露的实现/期望差异，非 TDD 红）：
+`every slave APDU must be traced, wanted 68 0B ... in [...]`（写合并）、
+`left: [[104,4,11,...], ...] right: [[104,11,...], ...]`（ring 为 newest-first，重组前需
+反序）。两条都是测试自身的口径错误，修的是测试而不是实现。
+
+**TDD 诚实缺口**：hook 与 e2e 同批落地，未保留独立 RED；本轮补的是断言强度，不是先红后绿。
+
+### 2026-12-28 / LTM-9 PMU raw trace（MVS）
+
+```text
+$ cargo test -j 2 -p simulator --features pmu --test trace_pmu_e2e
+running 2 tests ... test result: ok. 2 passed; 0 failed
+# mgmt rx/tx + data tx with pipe fields；inactive emits none
 ```
 
 **TDD 诚实缺口**：hook 与 e2e 同批落地，未保留独立 RED；不把 fixture 调试失败冒充 TDD。
 
-### 2026-12-28 / LTM-10 DLT645 raw trace（TCP 已验证，串口未独立验证）
+### 2026-12-28 / LTM-10 DLT645 raw trace（TCP + 串口，复核后补串口 e2e）
 
 ```text
 $ cargo test -j 2 -p simulator --features dlt645 --test trace_dlt645_e2e
-running 2 tests ... test result: ok. 2 passed; 0 failed
-# complete TCP frame dump, write password/operator bytes zeroed, inactive none
+running 3 tests ... test result: ok. 3 passed; 0 failed
+# tcp frame dump + write password/operator zeroed + inactive none
+# serial (socat pty) frame dump + write password/operator zeroed
 ```
 
-已实现 `run_serial` 的同一完整帧 dump 路径，但本任务没有独立 pty trace e2e；因此不宣称
-串口 trace 已验证。现有 `dlt645_e2e` 串口功能回归仍需在 LTM-12/full gate 中跑。
+**首版缺口（复核点名）**：只有 TCP e2e，串口仅凭「与 TCP 共用 `Handler::handle`」推定可用，
+而计划 DoD 明确要 TCP + 串口。共用 dump 函数不代表串口 worker 的接线正确，推定不能当验证。
 
-### 2026-12-28 / LTM-11 最小控制台（MVS）
+**补齐**：`serial::ltm_dlt645_serial_trace_redacts_write_password_and_operator`——socat pty
+对 + `transport: rtu` 从站，跑读→写→验证读三次交换，断言：
+- 25 字节写帧的 dump 在 `14..22` 全零（口令 + 操作者码），`total_len` 仍为 25；
+- `peer` 字段是串口设备路径（串口的“对端”就是那条线）；
+- 线上真实帧仍带口令（`18..26 == 37 33 33 33 33 33 33 33`，即 +0x33 编码后的
+  `04000000` + 全零操作者码）——若线上也归零，表计会直接拒写，脱敏就成了 bug 而非特性；
+- 同一断言在 TCP 用例里也已存在。
+
+写口径的两次失败是测试自己的偏移算错（忘了 `FE` 前导占 4 字节），修正的是测试。
+
+### 2026-12-28 / LTM-11 最小控制台（MVS → 复核后补真实浏览器验收）
 
 **红灯**
 
@@ -4910,16 +4943,162 @@ $ node --check crates/simulator/web/app.js
 exit 0
 ```
 
-覆盖：`data-nav="logs"`、`#/logs` 过滤/刷新、`observability/stream` SSE、驱动详情
-`trace_kind`/`trace-start`/`trace-stop`、packet 列表、CSP/无外链/无内联样式守卫。
-未覆盖：真实 Chromium CDP 的点击、SSE 追加和视觉截图；本轮未宣称该交互已验证。
+**首版缺口（复核点名）**：只有 `web_e2e` 静态字符串守卫 + `node --check`，没有任何真实浏览器
+执行。静态守卫能证明标识符存在，不能证明 DOM 代码跑起来。本机有 Chromium，属可补而非不可达。
 
-### 2026-12-28 / LTM-9 PMU raw trace（MVS）
+**补齐——真实浏览器 e2e**：`crates/simulator/tests/web_console_cdp.rs` 启动真实
+`simulator run` 进程（解析其自报 REST 地址），再用 `web/test/console-cdp.mjs` 通过 CDP
+驱动 headless Chromium（`--remote-debugging-port=0` + `DevToolsActivePort`，Node 24 自带
+`WebSocket`，不引入 Playwright/npm 依赖）。断言四步，全部走渲染后的 DOM：
+
+1. `#/logs` 渲染出 `.log-row`（不是空态），并截图；
+2. 驱动详情 `trace_kind` 单元格读出 `raw`；
+3. 点 `[data-action="trace-start"]` → 面板带 `active`；跑一次真实 Modbus FC=04 →
+   点「刷新报文」→ `.packet-row >= 2` 且同时含 `rx`/`tx`，再截图；
+4. 点 `[data-action="trace-stop"]` → `active` 消失。
 
 ```text
-$ cargo test -j 2 -p simulator --features pmu --test trace_pmu_e2e
-running 2 tests ... test result: ok. 2 passed; 0 failed
-# mgmt rx/tx + data tx with pipe fields；inactive emits none
+$ cargo test -j 2 -p simulator --features "rest,modbus" --test web_console_cdp -- --nocapture
+screenshot: /tmp/simulator-v2-console-cdp-<pid>-run/artifacts/logs.png
+screenshot: /tmp/simulator-v2-console-cdp-<pid>-run/artifacts/trace-active.png
+test the_console_logs_and_trace_panels_work_in_a_real_browser ... ok
+test result: ok. 1 passed; 0 failed
+
+$ node crates/simulator/web/test/console-cdp.mjs --base http://127.0.0.1:<port> \
+    --chromium /home/ncpe/.local/bin/chromium --artifacts /tmp/ltm11-artifacts3
+{"status":"ok","log_rows":1,"log_heading":"日志","trace_kind":"raw","packets":2, ...}
 ```
 
-**TDD 诚实缺口**：hook 与 e2e 同批落地，未保留独立 RED；不把 fixture 调试失败冒充 TDD。
+**真实浏览器验收暴露的三个缺陷（都不是推演，是截图/超时逼出来的）**：
+
+1. **激活态样式挂钩从未生效**：`panelHead('报文 Trace', activeTrace ? 'active' : '', …)`
+   把 `active` 传成了**计数徽标**参数，面板 class 始终是 `trace-panel`。CDP 等
+   `.trace-panel.active` 直接超时才发现。改为 class 拼接，并补
+   `.trace-panel.active { border-color: …; box-shadow: inset 3px 0 0 var(--accent); }`。
+2. **日志行三列重叠溢出**：`.log-row` 时间列固定 76px，装不下 RFC3339 纳秒时间戳，
+   截图里时间与 target 文字叠在一起。列宽改 186px + 溢出省略号 + `title` 提示。
+3. **四个 trace 从站没有任何 lifecycle 日志**：Modbus TCP/IEC104/PMU/DLT645 只 `eprintln!`
+   或不打印，ring 里没有 `simulator::driver` 事件。结果是日志页在最常见的
+   Modbus-only plant 上整页空白。按既有约定（与 RTU/OPC UA 同 shape）补齐四面
+   `server_start`/`server_stop`（DLT645 的 TCP 与串口两条 start 都覆盖）。
+
+`web_e2e` 静态守卫同步钉住 `trace-refresh` 与 `.trace-panel.active`，避免这三个修复再退化。
+未覆盖：SSE 实时**追加**（脚本只验证连接已建立与手动刷新后的列表，没断言不点刷新也会自动增长）。
+
+
+
+### 2026-12-28 / LTM-12 trace 开销基线、串口/浏览器缺口收口与全量门禁（MVS 收口）
+
+**执行方式**：LTM-2–LTM-11 由子 Agent 自主实现并提交；主线程逐段复核，
+下列三处缺口是**复核发现的**，由主线程退回后补齐，不是 Agent 自检发现。
+
+**复核发现并修正的三处过度声明**
+
+| 编号 | Agent 原状态 | 事实 | 处置 |
+|---|---|---|---|
+| R1 | LTM-4 done | e2e 与实现同批落地，无 RED | 在旧提交 `4b79170` 的临时 worktree 复跑同一用例得 4/4 RED，修复后 4/4 绿（`589ce42` 记录） |
+| R2 | LTM-10 done | 只有 TCP e2e，串口凭“与 TCP 共用 `Handler`”推定 | 补 socat pty 串口 trace 用例（3/3），并断言线上真实帧仍带口令 |
+| R3 | LTM-11 done | 只有静态字符串守卫 + `node --check` | 补真实 Chromium/CDP 用例，暴露 3 个真缺陷（见 LTM-11 条目） |
+
+LTM-8 另有一处名称与证据不符（`captures_startdt_and_i_frame` 实际只发 U-frame），
+已改为在同一条连接上跑完整 GI 并按 APDU 重组逐帧比对。
+
+**trace 关闭/开启吞吐基线（release，loopback，单客户端，`--test-threads=1`）**
+
+命令：
+
+```text
+cargo test -j 2 --release -p simulator --features "modbus,pmu" --test trace_perf_probe \
+  -- --ignored --nocapture --test-threads=1
+```
+
+跑了 **13 次**（Modbus 7 次 / PMU 6 次），每次 3 轮 off/on 交替。汇总（off→on，req/s）：
+
+| 面 | off 范围 | on 范围 | 代价范围 | 代价均值 |
+|---|---|---|---|---|
+| Modbus TCP | 26632–30402 | 23902–25842 | **6.3–18.1%** | 11.5% |
+| PMU mgmt | 24434–33325 | 22710–24511 | **4.5–26.4%** | 11.2% |
+
+关键读法：**on 臂其实很稳**（Modbus 23.9k–25.8k、PMU 22.7k–24.5k，离散 8%），
+摆动几乎全在 **off 臂**（PMU off 24434–33325，离散 33%）。因此百分比是被
+off 臂噪声放大的，不能拿单次数字当结论。
+
+延迟（同批运行的 p50/p99 均值差）：p50 稳定 **+2 至 +7 µs**（两侧均值约 +3.5 µs）；
+**p99 无可测增量**——逐次差值落在 −22 至 +27 µs、均值约 0，即在本机噪声之内，
+不声称 p99 变差，也不声称它没变（分辨率不够）。
+
+结论（已验证）：
+
+- arm trace 的吞吐代价**均值约 11%**，观测范围 4.5–26.4%；没有出现数量级塌陷。
+- p50 延迟代价稳定在几微秒量级；p99 在本机噪声内，无法判定。
+- 关闭态也不是零成本：每帧仍取一次 registry 读锁——这是所有操作员的常态基线。
+- 未验证：精确百分比。本机噪声（off 臂 33% 离散）大于要测的效应本身，不硬造。
+
+**更正**：提交 `1db09e7` 的提交信息写的是「single-digit to ~18%」，那是基于当时
+3 次观测；随后的运行里 PMU 到过一次 **26.4%**（off 33325 的离群轮）。以本表为准。
+
+**IEC104 吞吐未测（诚实边界）**：探针以「每请求一次完整 GI 事务」为口径，跑不通。
+已验证的事实是：修好 GI 报文（见下）之后，**未 arm trace 的 off 臂**仍挂起 6 分 42 秒、
+CPU 只用了 1 秒（`ps`：ELAPSED 06:42 / TIME 00:00:01 / %CPU 0.4），即阻塞在 socket 等待上，
+而不是在 trace 代码上——所以这个探针测不到 trace 代价。已删除该探针，而不是留一个
+会挂十几分钟的 landmine 或把无关数字写进结论。
+推断（未验证，不写成结论）：等待点大概是监视方向的 `push_ms` 节拍 / k=12 窗口，
+但本轮没有证据指认，不再深挖。
+排查过程共改 4 处，前 3 处都没修到根因：① `#[test]` → `#[tokio::test]`（`start()` 里的
+`TcpListener::from_std` 需要 reactor，这是真错但非卡点）；② 每臂新建连接 → 全程复用一条
+（避免撞 `max_connections`）；③ 改为随收随 ack（避免塞满 k=12 窗口）；④ 才是根因——
+GI 的 ASDU 少了 3 字节 IOA，`check_gi` 要求 body 恰为 IOA(3)+QOI(1)，所以从站按规范回了
+`ACTCON|NEG`。根因是靠临时打印实际收到的帧（`68 0B ... 64 01 47 ...`，`0x47` = 7|0x40）
+定位的，不是靠推演。调试用的 `eprintln!` 已从测试文件移除（`grep` 全仓 0 命中），
+其余调试产物都在仓库外的 `/tmp`，未进入提交。
+IEC104 的 raw trace 仍有行为级覆盖（`trace_iec104_e2e` 2/2，逐 APDU 比对），
+**数值开销未测**。
+
+**顺带修掉的真实缺陷（由 CDP 验收暴露，非推演）**
+
+- `apply_model` 重建的 `SimulationState` 没有带上进程级 trace registry：config apply
+  之后**所有** raw trace 变成静默 no-op，直到重启。补 `set_trace` 注入，两级回归
+  （`trace_survives_a_config_apply` 走 manager、`..._over_rest` 走 REST）。
+- 控制台 `panelHead` 的 `active` 被当成计数徽标传入，激活态样式从未生效。
+- `.log-row` 时间列 76px 装不下 RFC3339 时间戳，三列重叠溢出。
+- 四个 trace 从站没有任何进 ring 的 lifecycle 日志，最常见的 Modbus-only plant
+  日志页整页空白；补齐四面 `server_start`/`server_stop`（DLT645 TCP + 串口两条 start 都覆盖）。
+
+**feature-matrix 档的真实 lint 失败与修法**
+
+`just gate-full` 首轮 **EXIT=101**：新增串口用例的 `spawn_pty_pair` 在超时 `panic!`
+路径上丢弃了仍在运行的 `socat`，触发 `clippy::zombie_processes`（`-D warnings`）。
+`PtyPair::drop` 只覆盖成功路径。修法是在 panic 前 `kill()` + `wait()`，
+**不用** `#[allow]` 压掉（那会真的留僵尸）。
+
+**全量门禁（真实输出）**
+
+```text
+$ cargo fmt --all -- --check        → EXIT=0
+$ just gate                          → EXIT=0（434 passed / 0 failed / 4 ignored，76 个测试块）
+$ just gate-full                     → EXIT=0（1015 passed / 0 failed / 6 ignored，145 个测试块）
+$ cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings → EXIT=0
+$ cargo clippy -j 2 -p simulator --no-default-features --features rest --all-targets -- -D warnings → EXIT=0
+```
+
+`just gate` 已包含 `web_console_cdp`（真实浏览器用例进入常规门禁，不是手工一次性验收）。
+既有 IEC104 dev-dependency 的 rustls deprecated 告警仍在，非本轮新增。
+
+**LTM-2–LTM-12 定向测试（主线程独立复跑）**
+
+```text
+trace_api_e2e      6 passed   trace_modbus_e2e   2 passed   trace_iec104_e2e  2 passed
+trace_pmu_e2e      2 passed   trace_dlt645_e2e   3 passed   trace_core        7 passed
+observability_e2e  6 passed   ctx_log_e2e        3 passed   driver_logs_e2e   4 passed
+web_e2e            1 passed   web_console_cdp    1 passed   trace_perf_probe  2 passed (ignored by default)
+```
+
+**未覆盖 / 未做（不为凑数冒充完成）**
+
+- IEC104 / OPC UA / S7 / EIP 的 raw 报文 hex：非目标（库或 vendor 管 socket，无字节回调）。
+- Modbus RTU、IEC101、S7PPI、FINS、MELSEC、DLMS 的 raw hex：非目标，只有结构化日志。
+- IEC104 的 trace 数值开销：未测（见上）。
+- 精确的 trace 开销百分比：机器噪声不支持，只给区间。
+- 语义 trace、日志落盘/轮转、跨重启历史回放、报文持久化、JWT/RBAC、非 loopback 访问。
+- 控制台 SSE 实时**自动追加**：只验证连接已建立与手动刷新后的列表，未断言不点刷新也会增长。
+- EIP 上游库无连接级回调：只有生命周期与写回日志，未伪造 per-connection 事件。
