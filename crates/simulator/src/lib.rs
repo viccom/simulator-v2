@@ -43,6 +43,7 @@ pub mod manager;
 #[cfg(feature = "melsec")]
 pub mod melsec;
 pub mod migrate;
+pub mod observability;
 #[cfg(any(feature = "s7", feature = "eip", feature = "s7-ppi"))]
 pub mod plc_common;
 #[cfg(feature = "pmu")]

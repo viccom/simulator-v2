@@ -640,6 +640,13 @@ fn validate_log(log: &LogCfg) -> Result<()> {
     if !matches!(log.format.as_str(), "text" | "json") {
         return Err(ValidationError::new("/log/format", "must be one of text, json").into());
     }
+    if !(1..=100_000).contains(&log.ring_buffer_capacity) {
+        return Err(ValidationError::new(
+            "/log/ring_buffer_capacity",
+            "must be between 1 and 100000",
+        )
+        .into());
+    }
     Ok(())
 }
 

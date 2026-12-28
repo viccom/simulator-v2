@@ -4614,3 +4614,58 @@ desktop-console: 13 + 12 + 3 passed; 0 failed
 全部 test result: 0 failed（workspace 基线 392 passed；仅既有的 IEC104 dev-dependency
 deprecated 告警，无新增失败）
 ```
+
+### 2026-12-28 / LTM-1 日志配置 + 日志环（MVS）
+
+**范围**：`LogCfg.ring_buffer_capacity`（默认 2000）、`LogEntry`/`LogQuery`/`LogRing`、
+容量变更进入 `restart_reasons`；本任务不接 tracing/REST/SSE，不触碰协议从站。
+
+**红灯**
+
+```text
+$ cargo test -j 2 -p sim-core --test config_validation log_ring
+error[E0609]: no field `ring_buffer_capacity` on type `LogCfg`
+
+$ cargo test -j 2 -p simulator --test observability_log
+error[E0432]: unresolved import `simulator::observability`
+
+$ cargo test -j 2 -p simulator --lib log_ring_capacity_change_requires_restart
+assertion `left == right` failed
+  left: []
+ right: ["log.ring_buffer_capacity"]
+```
+
+**绿灯**
+
+```text
+$ cargo test -j 2 -p sim-core --test config_validation
+running 7 tests ... test result: ok. 7 passed; 0 failed
+
+$ cargo test -j 2 -p simulator --test observability_log
+running 5 tests ... test result: ok. 5 passed; 0 failed
+
+$ cargo test -j 2 -p simulator --no-default-features --features rest --test observability_log
+running 5 tests ... test result: ok. 5 passed; 0 failed
+
+$ cargo test -j 2 -p simulator --lib observability::log_ring
+running 2 tests ... test result: ok. 2 passed; 0 failed
+
+$ cargo test -j 2 -p simulator --lib log_ring_capacity_change_requires_restart
+running 1 test ... test result: ok. 1 passed; 0 failed
+```
+
+**门禁**
+
+```text
+$ just gate
+cargo fmt --all -- --check
+cargo clippy -j 2 --workspace --all-targets -- -D warnings
+cargo test -j 2 --workspace
+node --test crates/simulator/web/test/generation.test.mjs  (13 passed)
+python3 tools/check_schema.py  (ok: 2 example(s), 10 face example(s), 1 sub-example(s), 8 type template(s))
+desktop-console: 13 + 12 + 3 passed; 0 failed
+exit 0
+```
+
+结论：pass。已有 IEC104 dev-dependency 的 rustls deprecated 告警仍在，非本任务新增。
+未覆盖：日志环尚未接入 tracing layer、`/logs/recent`、SSE 或控制台；这些属于 LTM-2 及后续任务。

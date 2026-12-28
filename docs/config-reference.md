@@ -31,6 +31,8 @@ drivers: { ... }
 - `log.format`：`text` / `json`，默认 `text`。JSON 每条日志一行输出到 **stderr**；
   `[simulator] ...` 的启动/ready/shutdown 行仍留在 stdout，供脚本和测试读取。
   `log.level`/`log.format` 改动需要重启（配置应用时归入 `restart_reasons`）。
+- `log.ring_buffer_capacity`：内存结构化日志环容量，默认 `2000`，范围 `1..=100000`。
+  只保留最近快照，进程重启清空，不落盘；报文 trace 也占用同一环容量。改动需要重启。
 
 ## 2. Device 与 Variable
 

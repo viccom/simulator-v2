@@ -249,6 +249,14 @@ $defs:
         type: string
         enum: [text, json]
         default: text
+      ring_buffer_capacity:
+        type: integer
+        minimum: 1
+        maximum: 100000
+        default: 2000
+        description: >-
+          内存结构化日志环的容量。只保留最近快照，不落盘；进程重启清空。
+          全进程共享，packet trace 也会占用同一容量。
 
   bindings:
     type: object

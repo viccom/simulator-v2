@@ -1,0 +1,9 @@
+//! Process-level observability: structured logs and packet traces.
+//!
+//! LTM-1 lands the protocol-independent log ring first. The ring is deliberately
+//! separate from the tracing sink: the sink decides what reaches stderr, while
+//! the ring keeps a recent in-memory snapshot that REST/SSE can read later.
+
+pub mod log_ring;
+
+pub use log_ring::{LogEntry, LogQuery, LogRing};

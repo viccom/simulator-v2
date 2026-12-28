@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sim_core::config::LogCfg;
 use sim_core::model::Model;
 
 fn project(name: &str, body: &str) -> PathBuf {
@@ -96,6 +97,12 @@ devices: [{ id: d1, type: t }]
     let path = project("log", &minimal("log: { level: verbose }", "", ""));
     assert!(error(&path).contains("/log/level"));
 
+    let path = project(
+        "log-ring-capacity-zero",
+        &minimal("log: { ring_buffer_capacity: 0 }", "", ""),
+    );
+    assert!(error(&path).contains("/log/ring_buffer_capacity"));
+
     let path = project("rest", &minimal("rest: { bind: not-a-host-port }", "", ""));
     assert!(error(&path).contains("/rest/bind"));
 
@@ -127,6 +134,11 @@ devices: [{ id: d1, type: t }]
         &minimal("lua: { io: { allow: [\"\"] } }", "", ""),
     );
     assert!(error(&path).contains("/lua/io/allow/0"));
+}
+
+#[test]
+fn log_config_defaults_to_2000_ring_entries() {
+    assert_eq!(LogCfg::default().ring_buffer_capacity, 2000);
 }
 
 #[test]

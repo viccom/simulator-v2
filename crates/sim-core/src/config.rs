@@ -264,6 +264,12 @@ pub struct LogCfg {
     pub level: String,
     #[serde(default = "default_log_format")]
     pub format: String,
+    /// Maximum number of entries retained by the in-memory observability ring.
+    ///
+    /// The ring is a recent-snapshot facility, not durable storage. It is
+    /// process-wide and is cleared when the simulator restarts.
+    #[serde(default = "default_log_ring_capacity")]
+    pub ring_buffer_capacity: usize,
 }
 
 impl Default for LogCfg {
@@ -271,6 +277,7 @@ impl Default for LogCfg {
         Self {
             level: default_log_level(),
             format: default_log_format(),
+            ring_buffer_capacity: default_log_ring_capacity(),
         }
     }
 }
@@ -507,6 +514,15 @@ pub fn default_log_level() -> String {
 
 pub fn default_log_format() -> String {
     "text".to_string()
+}
+
+/// Default number of structured log entries retained in memory.
+pub const DEFAULT_LOG_RING_CAPACITY: usize = 2000;
+
+/// Serde default for [`LogCfg::ring_buffer_capacity`].
+#[must_use]
+pub fn default_log_ring_capacity() -> usize {
+    DEFAULT_LOG_RING_CAPACITY
 }
 
 pub fn default_mem_limit_mb() -> u64 {

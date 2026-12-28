@@ -1035,6 +1035,9 @@ fn restart_reasons(before: &PlantFile, after: &PlantFile) -> Vec<String> {
     if before.log.format != after.log.format {
         reasons.push("log.format".to_string());
     }
+    if before.log.ring_buffer_capacity != after.log.ring_buffer_capacity {
+        reasons.push("log.ring_buffer_capacity".to_string());
+    }
     reasons
 }
 
@@ -1427,4 +1430,28 @@ pub fn available_features() -> Vec<&'static str> {
         "lua",
     ];
     features.to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{restart_reasons, PlantFile};
+
+    fn plant(ring_buffer_capacity: usize) -> PlantFile {
+        let yaml = format!(
+            r#"
+version: 1
+plant: {{ id: restart-reasons }}
+device_types: {{}}
+devices: []
+log: {{ level: info, format: text, ring_buffer_capacity: {ring_buffer_capacity} }}
+"#
+        );
+        serde_yaml::from_str(&yaml).expect("test plant must parse")
+    }
+
+    #[test]
+    fn log_ring_capacity_change_requires_restart() {
+        let reasons = restart_reasons(&plant(2000), &plant(2001));
+        assert_eq!(reasons, vec!["log.ring_buffer_capacity"]);
+    }
 }

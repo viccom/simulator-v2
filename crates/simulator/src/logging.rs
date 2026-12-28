@@ -156,6 +156,7 @@ mod tests {
         let cfg = LogCfg {
             level: level.to_string(),
             format: format.to_string(),
+            ..LogCfg::default()
         };
         let buffer = Buffer::default();
         let dispatch = dispatch(&cfg, buffer.clone()).expect("dispatcher");
@@ -188,6 +189,7 @@ mod tests {
         let cfg = LogCfg {
             level: "info".to_string(),
             format: "text".to_string(),
+            ..LogCfg::default()
         };
         let buffer = Buffer::default();
         let dispatch = dispatch(&cfg, buffer.clone()).expect("dispatcher");
@@ -207,6 +209,7 @@ mod tests {
         let cfg = LogCfg {
             level: "debug".to_string(),
             format: "text".to_string(),
+            ..LogCfg::default()
         };
         let buffer = Buffer::default();
         let dispatch = dispatch(&cfg, buffer.clone()).expect("dispatcher");
@@ -260,6 +263,7 @@ mod tests {
             &LogCfg {
                 level: "verbose".to_string(),
                 format: "text".to_string(),
+                ..LogCfg::default()
             },
             buffer.clone(),
         )
@@ -268,6 +272,7 @@ mod tests {
             &LogCfg {
                 level: "info".to_string(),
                 format: "xml".to_string(),
+                ..LogCfg::default()
             },
             buffer,
         )
