@@ -256,6 +256,7 @@ impl ProtocolDriver for ModbusServer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accept_loop(
     listener: TcpListener,
     map: Arc<ModbusMap>,

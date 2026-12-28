@@ -392,6 +392,7 @@ impl Drop for ActiveGuard {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_connection(
     stream: TcpStream,
     addr: SocketAddr,
@@ -507,6 +508,7 @@ impl OutItem {
 /// writer for at most t1 and then gets disconnected — never the global push
 /// loop, never another peer, and never the read half that would have to carry
 /// the S-frame reopening the window.
+#[allow(clippy::too_many_arguments)]
 async fn run_writer(
     mut sock: OwnedWriteHalf,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<OutItem>,
@@ -680,6 +682,7 @@ async fn wait_window(conn: &Arc<ConnShared>, k: u16, t1: Duration, monitor: bool
 
 /// The reader: socket intake, the protocol machine, and the three timers that
 /// do not involve sending numbered frames (t2 ack, t3 heartbeat, t1 reply wait).
+#[allow(clippy::too_many_arguments)]
 async fn run_reader(
     mut sock: tokio::net::tcp::OwnedReadHalf,
     map: Arc<Iec104Map>,
