@@ -45,11 +45,11 @@
       }
     },
     "runtime_driver": {
-      "required": ["id", "protocol", "enabled", "state", "bind", "devices", "points", "model_version", "last_error", "apply_mode"],
+      "required": ["id", "protocol", "enabled", "state", "bind", "devices", "points", "model_version", "trace_kind", "last_error", "apply_mode"],
       "types": {
         "id": "string", "protocol": "string", "enabled": "bool", "state": "string",
         "bind": "string|null", "devices": "number", "points": "number", "model_version": "number",
-        "last_error": "string|null", "apply_mode": "string|null"
+        "trace_kind": "string", "last_error": "string|null", "apply_mode": "string|null"
       }
     },
     "device_list": {
