@@ -111,6 +111,7 @@ async fn the_console_is_embedded_without_external_resources() {
     assert!(body.contains("src=\"/assets/app.js\""));
     for needle in [
         "data-nav=\"overview\"",
+        "data-nav=\"logs\"",
         "id=\"view\"",
         "id=\"drawer\"",
         "id=\"modal\"",
@@ -185,6 +186,12 @@ async fn the_console_is_embedded_without_external_resources() {
         "syncDemoNavLinks",
         "startsWith('/simulator/')",
         "/hmi/",
+        "renderLogs",
+        "logs/recent",
+        "observability/stream",
+        "trace-start",
+        "trace-stop",
+        "trace_kind",
     ] {
         assert!(js.contains(needle), "app.js must contain {needle}");
     }
@@ -218,6 +225,8 @@ async fn the_console_is_embedded_without_external_resources() {
         ".live-table-wrap",
         ".pager",
         ".overview-pair",
+        ".log-row",
+        ".trace-panel",
         ".chip.link",
     ] {
         assert!(css.contains(needle), "app.css must contain {needle}");

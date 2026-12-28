@@ -13,7 +13,7 @@
 | 阻塞 | 无（T8.6 已于 D109 修复，T8.2 的 Modbus 档阻塞解除）。 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | **D125（2026-12-21）**：`just gate` **EXIT=0**（392 passed）；`io_tcp` 13 / `io_udp` 3 / `io_serial` 2 / `config_validation` 6。<br>↓ 上一条：<br>**D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
-| 最新任务 | **LTM-10 DLT645 raw trace done（2026-12-28）**：完整帧 TCP dump，write 密码/操作者码脱敏；`trace_dlt645_e2e` 2/2。串口 hook 已接入但未独立 e2e，见 verification。LTM-11 继续。 |
+| 最新任务 | **LTM-11 最小控制台 done（2026-12-28）**：`#/logs` 日志页 + 驱动 trace 激活/关闭/packet 列表；`web_e2e` 1/1、`node --check` 通过；未做 Chromium CDP 交互。LTM-12 收口。 |
 
 ### 2026-12-20 / 光伏与净水昼夜相位改取本机本地时间（done）
 
@@ -195,6 +195,13 @@
 | T4.4 M4 gate | done | `just gate-full` + 特征矩阵 + 四协议 smoke |
 
 ## 5. 进度日志
+
+### 2026-12-28 / LTM-11 最小控制台（done，CDP 交互未覆盖）
+
+- 导航新增 `logs`；`#/logs` 支持级别/target/driver 过滤、最近 200 条、刷新，并连接 `/api/v1/observability/stream?types=log,packet`。
+- 驱动详情新增 `trace_kind`、激活 60s/关闭按钮和 `target=io_trace&driver_id=` packet 列表；非 raw 驱动显示“仅日志”。
+- TDD：先扩展 `web_e2e` 符号守卫并确认 `renderLogs` 缺失 RED，后实现并转绿；CSP/无内联样式/无外链守卫保持。
+- 验证：`web_e2e` 1/1、`node --check crates/simulator/web/app.js`；未做真实 Chromium CDP 点击流程（未覆盖，不记 pass）。
 
 ### 2026-12-28 / LTM-10 DLT645 raw trace（done，串口 e2e 未独立覆盖）
 

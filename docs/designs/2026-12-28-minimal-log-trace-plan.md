@@ -466,7 +466,7 @@ DELETE /api/v1/drivers/{id}/trace
 | LTM-8 | IEC104 raw trace | LTM-6 | done（2026-12-28；trace_iec104_e2e 2/2） |
 | LTM-9 | PMU raw trace | LTM-6 | done（2026-12-28；trace_pmu_e2e 2/2） |
 | LTM-10 | DLT645 raw trace（TCP + 串口） | LTM-6 | done（2026-12-28；TCP e2e 2/2；串口 hook 未独立 e2e） |
-| LTM-11 | 最小控制台 | LTM-2、LTM-6、LTM-7–LTM-10（至少一个） | todo |
+| LTM-11 | 最小控制台 | LTM-2、LTM-6、LTM-7–LTM-10（至少一个） | done（2026-12-28；web_e2e 1/1 + node check；未做 CDP 交互） |
 | LTM-12 | 文档、性能与收口 | LTM-1–LTM-11 | todo |
 
 ## 6. 测试金字塔与命令

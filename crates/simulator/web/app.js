@@ -37,6 +37,9 @@ const state = {
   liveFilter: { text: '', device: '', quality: '', writable: false },
   liveDeviceQuery: '',
   livePage: 0,
+  logs: [],
+  logFilter: { level: '', target: '', driver_id: '' },
+  trace: { active: [] },
   sse: { values: 'idle', events: 'idle' },
   alert: null,
   editor: null,
@@ -50,6 +53,7 @@ const routes = {
   types: { label: '设备类型', parent: 'types', render: (parts) => parts[1] ? renderTypeDetail(decodeURIComponent(parts[1])) : renderTypes() },
   drivers: { label: '协议从站', parent: 'drivers', render: (parts) => parts[1] ? renderDriverDetail(decodeURIComponent(parts[1])) : renderDrivers() },
   live: { label: '实时数据', render: () => renderLive() },
+  logs: { label: '日志', parent: 'logs', render: () => renderLogs() },
   config: { label: '配置与事件', render: () => renderConfig() },
 };
 
@@ -913,6 +917,10 @@ function mappingInfo(driver, point) {
 
 async function renderDriverDetail(id) {
   const data = await api(`/api/v1/config/drivers/${encodeURIComponent(id)}`);
+  const [traceData, packetData] = await Promise.all([
+    api('/api/v1/trace').catch(() => ({ active: [] })),
+    api(`/api/v1/logs/recent?target=io_trace&driver_id=${encodeURIComponent(id)}&limit=50`).catch(() => []),
+  ]);
   const runtime = findRuntime(id) || {};
   const resolved = data.resolved || {};
   const driver = data.driver;
@@ -931,6 +939,13 @@ async function renderDriverDetail(id) {
     </tr>`;
   }).join('');
   const warningRows = warnings.map((warning) => `<div class="inline-note warn">${icon('i-alert')}<span><strong>${esc(warning.code)}</strong> · <span class="mono">${esc(warning.pointer || '')}</span><br>${esc(warning.message || '')}</span></div>`).join('');
+  const traceKind = runtime.trace_kind || 'none';
+  const activeTrace = (traceData.active || []).find((entry) => entry.driver_id === id);
+  const packets = Array.isArray(packetData) ? packetData : [];
+  const packetRows = packets.map((entry) => {
+    const fields = entry.fields || {};
+    return `<div class="packet-row"><span>${esc(fields.dir || '—')}</span><span>${esc(fields.pipe || '—')}</span><span class="packet-hex">${esc(fields.hex || '')}</span></div>`;
+  }).join('');
   view.innerHTML = `
     <a class="back-link" href="#/drivers">${icon('i-arrow-left')}协议从站</a>
     <div class="detail-head">
@@ -987,6 +1002,15 @@ async function renderDriverDetail(id) {
             <div class="kv"><span class="k">apply_mode</span><span class="v">${runtime.apply_mode ? `<span class="tag outline">${esc(runtime.apply_mode)}</span>` : '—'}</span></div>
             <div class="kv"><span class="k">last_error</span><span class="v ${runtime.last_error ? 'mono' : 'faint'}">${esc(runtime.last_error || '—')}</span></div>
             <div class="kv"><span class="k">model_version</span><span class="v mono">${runtime.model_version ?? '—'}</span></div>
+          </div>
+        </section>
+        <section class="panel trace-panel">
+          ${panelHead('报文 Trace', activeTrace ? 'active' : '', '仅 running + trace_kind=raw；默认关闭，60s 惰性过期', traceKind === 'raw'
+            ? `<div class="trace-actions"><button class="btn sm" data-action="trace-start" data-id="${esc(id)}">${icon('i-play')}激活 60s</button><button class="btn sm ghost" data-action="trace-stop" data-id="${esc(id)}">${icon('i-stop')}关闭</button></div>`
+            : '<span class="tag outline">仅日志</span>')}
+          <div class="panel-body stack sm">
+            <div class="trace-state"><span class="kv"><span class="k">trace_kind</span><span class="v mono">${esc(traceKind)}</span></span><span class="kv"><span class="k">active</span><span class="v mono">${activeTrace ? `until ${clock(activeTrace.deadline_ms)}` : 'off'}</span></span></div>
+            ${packets.length ? `<div class="packet-list">${packetRows}</div>` : empty(traceKind === 'raw' ? '暂无报文；激活后收发字节会进入 io_trace。' : '该驱动不支持 raw 报文，详细日志见日志页。')}
           </div>
         </section>
         <section class="panel">
@@ -1236,6 +1260,42 @@ async function renderLive() {
   };
   $('#live-search').addEventListener('input', (event) => { state.liveFilter.text = event.target.value; refresh(); });
   $('#live-writable').addEventListener('change', (event) => { state.liveFilter.writable = event.target.checked; refresh(); });
+}
+
+/* ---------- logs ---------- */
+
+async function renderLogs() {
+  const params = new URLSearchParams({ limit: '200' });
+  for (const [key, value] of Object.entries(state.logFilter)) {
+    if (value) params.set(key, value);
+  }
+  const logs = await api(`/api/v1/logs/recent?${params.toString()}`);
+  state.logs = Array.isArray(logs) ? logs : [];
+  const rows = state.logs.map((entry) => {
+    const fields = Object.entries(entry.fields || {}).map(([key, value]) => `<span><strong>${esc(key)}</strong>=${esc(value)}</span>`).join('');
+    const level = String(entry.level || '').toLowerCase();
+    return `<div class="log-row"><span class="log-time">${esc(entry.ts || '')}</span><span class="log-level ${esc(level)}">${esc(entry.level || '')}</span><span class="log-target" title="${esc(entry.target || '')}">${esc(entry.target || '')}</span><span class="log-message">${esc(entry.message || '')}</span><span class="log-fields">${fields}</span></div>`;
+  }).join('');
+  view.innerHTML = `
+    <div class="page-head"><div><div class="eyebrow">Diagnostics / Logs</div><h1>日志</h1><div class="page-sub">最近 200 条结构化日志 · 过滤先于 limit · CSV 目标名可直接定位 io_trace</div></div><div class="page-actions"><button class="btn" data-action="logs-refresh">${icon('i-refresh')}刷新</button></div></div>
+    <div class="toolbar">
+      <select class="select" id="log-level-filter" aria-label="级别"><option value="">全部级别</option><option value="error">Error</option><option value="warn">Warn 及以上</option><option value="info">Info 及以上</option><option value="debug">Debug 及以上</option></select>
+      <input class="input" id="log-target-filter" placeholder="target，如 simulator::driver" value="${esc(state.logFilter.target)}">
+      <input class="input" id="log-driver-filter" placeholder="driver_id" value="${esc(state.logFilter.driver_id)}">
+      <span class="caption">实时流 <span class="mono">/api/v1/observability/stream</span></span>
+    </div>
+    <section class="panel"><div class="panel-head"><div class="panel-title"><h2>最近日志</h2><span class="count">${state.logs.length}</span></div><div class="panel-sub">target=io_trace 时显示报文条目；同一条目可在驱动详情中按 driver_id 过滤。</div></div>${rows ? `<div class="log-list">${rows}</div>` : empty('暂无日志。')}</section>`;
+  $('#log-level-filter').value = state.logFilter.level;
+  $('#log-level-filter').addEventListener('change', (event) => { state.logFilter.level = event.target.value; renderLogs().catch(fail); });
+  for (const [id, key] of [['log-target-filter', 'target'], ['log-driver-filter', 'driver_id']]) {
+    $(`#${id}`).addEventListener('change', (event) => { state.logFilter[key] = event.target.value.trim(); renderLogs().catch(fail); });
+  }
+  if (!state.es.logs) {
+    const stream = new EventSource('/api/v1/observability/stream?types=log,packet');
+    state.es.logs = stream;
+    stream.addEventListener('log', () => { if (routeParts()[0] === 'logs') renderLogs().catch(fail); });
+    stream.addEventListener('packet', () => { if (routeParts()[0] === 'logs') renderLogs().catch(fail); });
+  }
 }
 
 /* ---------- config & events ---------- */
@@ -2015,6 +2075,14 @@ async function action(name, data, element) {
   try {
     if (name === 'refresh' || name === 'refresh-status') {
       await refreshAll();
+    } else if (name === 'logs-refresh') {
+      await renderLogs();
+    } else if (name === 'trace-start') {
+      await api(`/api/v1/drivers/${encodeURIComponent(data.id)}/trace`, { method: 'POST', body: { duration_secs: 60 } });
+      await renderDriverDetail(data.id);
+    } else if (name === 'trace-stop') {
+      await api(`/api/v1/drivers/${encodeURIComponent(data.id)}/trace`, { method: 'DELETE' });
+      await renderDriverDetail(data.id);
     } else if (name === 'dismiss-alert') {
       state.alert = null;
       updateAlert();

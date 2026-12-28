@@ -4892,6 +4892,28 @@ running 2 tests ... test result: ok. 2 passed; 0 failed
 已实现 `run_serial` 的同一完整帧 dump 路径，但本任务没有独立 pty trace e2e；因此不宣称
 串口 trace 已验证。现有 `dlt645_e2e` 串口功能回归仍需在 LTM-12/full gate 中跑。
 
+### 2026-12-28 / LTM-11 最小控制台（MVS）
+
+**红灯**
+
+```text
+$ cargo test -j 2 -p simulator --test web_e2e
+app.js must contain renderLogs
+```
+
+**绿灯**
+
+```text
+$ cargo test -j 2 -p simulator --test web_e2e
+running 1 test ... test result: ok. 1 passed; 0 failed
+$ node --check crates/simulator/web/app.js
+exit 0
+```
+
+覆盖：`data-nav="logs"`、`#/logs` 过滤/刷新、`observability/stream` SSE、驱动详情
+`trace_kind`/`trace-start`/`trace-stop`、packet 列表、CSP/无外链/无内联样式守卫。
+未覆盖：真实 Chromium CDP 的点击、SSE 追加和视觉截图；本轮未宣称该交互已验证。
+
 ### 2026-12-28 / LTM-9 PMU raw trace（MVS）
 
 ```text
