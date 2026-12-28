@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sim_core::model::Model;
-use simulator::manager::DriverManager;
+use simulator::manager::{ApplyMode, DriverManager};
+use simulator::observability::LogQuery;
 use simulator::rest::{is_loopback, RestServer};
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -85,10 +86,21 @@ impl Harness {
     }
 
     fn http(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        self.http_timeout(method, path, body, Duration::from_secs(4))
+    }
+
+    /// `http` with a caller-chosen read timeout. A config apply reboots every
+    /// face (OPC UA alone takes seconds), so the endpoints that run `apply_model`
+    /// need to be waited on longer than a plain read.
+    fn http_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        timeout: Duration,
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(&self.addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(4)))
-            .unwrap();
+        stream.set_read_timeout(Some(timeout)).unwrap();
         let body = body.unwrap_or("");
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -215,4 +227,135 @@ async fn ltm_trace_is_cleared_by_stop_and_lazy_expiry() {
     assert_eq!(status, 200);
     let (_, body) = h.http("GET", "/api/v1/trace", None);
     assert!(json(&body)["active"].as_array().unwrap().is_empty());
+}
+
+/// FC=04 read of one input register at address 0 (the plant's only point).
+const MB_FC4_READ: [u8; 12] = [
+    0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x04, 0x00, 0x00, 0x00, 0x01,
+];
+
+/// Drive one Modbus request against `bind` and return the response bytes.
+fn modbus_roundtrip(bind: &str) -> Vec<u8> {
+    let mut stream = TcpStream::connect(bind).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stream.write_all(&MB_FC4_READ).unwrap();
+    let mut header = [0u8; 7];
+    stream.read_exact(&mut header).unwrap();
+    let len = u16::from_be_bytes([header[4], header[5]]) as usize;
+    let mut body = vec![0u8; len - 1];
+    stream.read_exact(&mut body).unwrap();
+    let mut response = header.to_vec();
+    response.extend(body);
+    response
+}
+
+fn packet_count(observability: &simulator::observability::Observability, driver_id: &str) -> usize {
+    observability
+        .logs()
+        .query(
+            LogQuery {
+                target: Some("io_trace"),
+                driver_id: Some(driver_id),
+                ..LogQuery::default()
+            },
+            64,
+        )
+        .len()
+}
+
+/// A config apply rebuilds the simulation, and the fresh `SimulationState` must
+/// carry the process trace registry: drivers resolve the registry through the
+/// state they were started with, so an un-injected state turns every raw trace
+/// into a silent no-op for the rest of the process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ltm_trace_survives_a_config_apply() {
+    let dir = temp_dir("apply-manager");
+    let path = project(&dir);
+    let model = Arc::new(Model::load(&path).unwrap());
+    let mut manager = DriverManager::start(model).unwrap();
+    let observability = manager.observability();
+    let trace = manager.trace();
+
+    // Arm the trace, then prove an apply disarms it: activation is scoped to a
+    // running face, and apply replaces the face.
+    trace.activate_for("mb1", 60_000);
+    assert_eq!(trace.active_ids(), vec!["mb1".to_string()]);
+    let live = manager.model().drivers["mb1"].clone();
+    assert_eq!(
+        manager.apply_driver_cfg("mb1", live).unwrap(),
+        ApplyMode::Live
+    );
+    assert!(
+        trace.active_ids().is_empty(),
+        "a config apply must clear activations, got {:?}",
+        trace.active_ids()
+    );
+
+    // The regression itself: re-arming after the apply must still capture the
+    // bytes the rebuilt face puts on the wire.
+    trace.activate_for("mb1", 60_000);
+    let bind = manager
+        .driver("mb1")
+        .and_then(|status| status.bind)
+        .expect("mb1 must be running after the apply");
+    let response = modbus_roundtrip(&bind);
+    assert_eq!(response.len(), 11, "FC4 must answer one register");
+    assert_eq!(
+        packet_count(&observability, "mb1"),
+        2,
+        "one apply must leave the trace registry wired to the new state"
+    );
+    trace.clear();
+    manager.stop();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Same contract through the public config API, because the console arms a
+/// trace and an operator edits a driver with no restart in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ltm_trace_survives_a_config_apply_over_rest() {
+    let h = Harness::new("apply-rest").await;
+
+    let (status, body) = h.http_timeout(
+        "PUT",
+        "/api/v1/drivers/mb1",
+        Some(r#"{"protocol":"modbus","bind":"127.0.0.1:0","devices":["dev_mb"]}"#),
+        // The apply rebinds the OPC UA face too, which costs seconds.
+        Duration::from_secs(60),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["apply"], "live", "{body}");
+
+    let (status, body) = h.http(
+        "POST",
+        "/api/v1/drivers/mb1/trace",
+        Some(r#"{"duration_secs":60}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = h.http("GET", "/api/v1/drivers", None);
+    assert_eq!(status, 200, "{body}");
+    let bind = json(&body)["drivers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "mb1")
+        .and_then(|row| row["bind"].as_str())
+        .expect("mb1 must report its live bind")
+        .to_string();
+
+    let response = modbus_roundtrip(&bind);
+    assert_eq!(response.len(), 11, "FC4 must answer one register");
+    let observability = h
+        .manager
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .observability();
+    assert_eq!(
+        packet_count(&observability, "mb1"),
+        2,
+        "trace must still capture after a REST config apply"
+    );
 }

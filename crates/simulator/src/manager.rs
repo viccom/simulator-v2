@@ -976,6 +976,11 @@ impl DriverManager {
         let old_state = self.simulation.state();
         let mut new_simulation =
             SimulationHandle::new_with_snapshot(candidate.clone(), Some(previous))?;
+        // Drivers resolve the trace registry through the state they were started
+        // with, so the fresh state needs the process registry before its faces
+        // boot. Without this every raw trace turns into a silent no-op after the
+        // first config apply, for the rest of the process.
+        new_simulation.state().set_trace(self.trace.clone());
 
         for driver in self.drivers.values_mut() {
             let _ = driver.stop();
