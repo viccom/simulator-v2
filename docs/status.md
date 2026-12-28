@@ -13,7 +13,7 @@
 | 阻塞 | 无（T8.6 已于 D109 修复，T8.2 的 Modbus 档阻塞解除）。 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | **D125（2026-12-21）**：`just gate` **EXIT=0**（392 passed）；`io_tcp` 13 / `io_udp` 3 / `io_serial` 2 / `config_validation` 6。<br>↓ 上一条：<br>**D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
-| 最新任务 | **LTM-2–LTM-12 全部 done（2026-12-28）**：日志环接 tracing/REST/SSE、`ctx:log` 带 device、13 从站结构化日志、四个 raw-trace 从站（Modbus TCP/IEC104/PMU/DLT645）、trace API + loopback、控制台日志页与 trace 面板（真实 Chromium/CDP 验收）。`just gate` 434 passed、`just gate-full` 1015 passed，均 EXIT=0。遗留：IEC104 trace 数值开销未测、SSE 自动追加未断言（见 verification LTM-12）。 |
+| 最新任务 | **LTM-2–LTM-12 全部 done（2026-12-28）**：日志环接 tracing/REST/SSE、`ctx:log` 带 device、13 从站结构化日志、四个 raw-trace 从站（Modbus TCP/IEC104/PMU/DLT645）、trace API + loopback、控制台日志页与 trace 面板（真实 Chromium/CDP 验收）。门禁在**最终树 `9afb5b6`** 复跑：`just gate` **EXIT=0（434 passed / 4 ignored / 76 块）**、`just gate-full` **EXIT=0（1015 passed / 6 ignored / 145 块）**；复跑曾抓出两处收口回归（主线程误丢弃的 clippy 修复、config-apply 断言与 Tx dump 竞态），均已修并记录。遗留：IEC104 trace 数值开销未测、SSE 自动追加未断言（见 verification LTM-12）。 |
 
 ### 2026-12-20 / 光伏与净水昼夜相位改取本机本地时间（done）
 
@@ -204,6 +204,7 @@
 - **IEC104 数值开销未测**：探针以「每请求一次完整 GI」为口径，修好 GI 报文后 off 臂仍挂 6m42s / CPU 1s（阻塞在 socket，非 trace 代码）；按调试熔断删除该探针而非留 landmine。行为级覆盖仍在（`trace_iec104_e2e` 2/2）。
 - `feature-matrix` 档首轮 `gate-full` EXIT=101：串口用例超时 panic 路径丢弃 `socat` 触发 `clippy::zombie_processes`；改为 panic 前 `kill()`+`wait()`，不用 `#[allow]` 压（那会真留僵尸）。
 - 门禁：`cargo fmt --check` EXIT=0；`just gate` **EXIT=0（434 passed / 0 failed / 4 ignored，76 块）**；`just gate-full` **EXIT=0（1015 passed / 0 failed / 6 ignored，145 块）**；full 与 minimal 两档 `clippy -D warnings` EXIT=0。`web_console_cdp` 已进入常规 `just gate`。
+- **收口复跑抓出两处回归（先前数字不可复现）**：① `tests/trace_modbus_e2e.rs:161-162` 的 `get(..).is_some()` 触发 clippy `unnecessary_option`（主线程曾把 `contains_key` 修复当 no-op 用 `git checkout --` 丢弃）→ `28fe08c`；② 两条 config-apply 断言与 `driver_modbus.rs:362-366` 的 Tx dump 竞态，全仓并行时 `1 != 2`、单跑却绿 → `9afb5b6` 改 2s 有界轮询，`trace_api_e2e` 10/10 复跑后两档门禁重新 EXIT=0。
 - 未覆盖：IEC104 trace 数值开销、精确开销百分比、SSE 自动追加断言、非四从站与库管协议的 raw hex、语义 trace、日志落盘/轮转、报文持久化、鉴权、非 loopback 访问。
 
 ### 2026-12-28 / LTM-11 最小控制台（done，真实浏览器已验收）

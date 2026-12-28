@@ -5069,6 +5069,8 @@ IEC104 的 raw trace 仍有行为级覆盖（`trace_iec104_e2e` 2/2，逐 APDU �
 - `.log-row` 时间列 76px 装不下 RFC3339 时间戳，三列重叠溢出。
 - 四个 trace 从站没有任何进 ring 的 lifecycle 日志，最常见的 Modbus-only plant
   日志页整页空白；补齐四面 `server_start`/`server_stop`（DLT645 TCP + 串口两条 start 都覆盖）。
+- 两条 config-apply trace 断言在 `write_all` 与 Tx dump 之间竞态，全仓并行时读到
+  `1 != 2`（单跑绿，掩盖了它）；改为 2s 有界轮询后 10/10 绿。见下「收口复跑」。
 
 **feature-matrix 档的真实 lint 失败与修法**
 
@@ -5087,8 +5089,36 @@ $ cargo clippy -j 2 -p simulator --features full --all-targets -- -D warnings �
 $ cargo clippy -j 2 -p simulator --no-default-features --features rest --all-targets -- -D warnings → EXIT=0
 ```
 
+后两条 clippy 与首条 workspace clippy 都在 `just gate-full` 的 `feature-matrix` /
+`gate` recipe 内执行（日志行 2 / 2542 / 2753），不是额外手跑的旁路。
+
 `just gate` 已包含 `web_console_cdp`（真实浏览器用例进入常规门禁，不是手工一次性验收）。
 既有 IEC104 dev-dependency 的 rustls deprecated 告警仍在，非本轮新增。
+
+**收口复跑（`9afb5b6`）——上面两行数字曾经不可复现**
+
+上述 EXIT=0 记录的是当时的树。收口阶段在**最终树**上复跑，`just gate` 连续两次红：
+
+| 现象 | 真实输出 | 根因 | 修复 |
+|---|---|---|---|
+| clippy 失败 | `error: unnecessary use of \`get("peer").is_some()\``（`tests/trace_modbus_e2e.rs:161:23`、`:162:26`） | 主线程曾把 `contains_key` 版修复误判为 no-op 并用 `git checkout --` 丢弃，HEAD 变红 | `28fe08c`：改回 `contains_key`（值本就不读，`is_some()` 触发 `unnecessary_option` + `-D warnings`） |
+| 用例失败 | `assertion left == right failed: trace must still capture after a REST config apply / left: 1 / right: 2`（`tests/trace_api_e2e.rs:356`，同文件 `:306` 同型）；5 passed / 1 failed | **不是随机 flaky，是测试侧竞态**：从站在 `write_all` **之后**才 dump Tx（`src/driver_modbus.rs:362-366`），客户端拿到应答即断言时调度器一推迟就只看到 Rx；单跑恰好绿，所以之前的「6 passed」掩盖了它 | `9afb5b6`：加 `wait_for_packets`（20ms 间隔、上限 2s 的有界轮询），两处断言改用；计数仍严格 `== 2`，registry 真没接上照样失败 |
+
+Tx dump 放在 `write_all` 之后是**正确顺序**（先把字节交出去，再记账），故改测试不改实现。
+其他 trace 用例（iec104/pmu/dlt645/modbus）在往返后都有 80–150ms 等待，因此不受该窗口影响
+（逐个核对过 `grep sleep`）。
+
+修复后的复跑证据（最终树，真实输出）：
+
+```text
+$ for i in 1..10: cargo test -j 2 -p simulator --test trace_api_e2e
+  → 10/10 全部 "test result: ok. 6 passed; 0 failed"（7.84s–14.82s，无一次 FAILED）
+$ just gate      → EXIT=0（434 passed / 0 failed / 4 ignored，76 块）
+$ just gate-full → EXIT=0（1015 passed / 0 failed / 6 ignored，145 块）
+```
+
+即上文两行门禁数字在**最终树上重新成立**（此前是旧树上的读数，中间被我自己引入的
+clippy 回归和这条竞态打断过）。
 
 **LTM-2–LTM-12 定向测试（主线程独立复跑）**
 

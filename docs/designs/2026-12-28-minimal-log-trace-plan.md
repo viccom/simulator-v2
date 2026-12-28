@@ -467,7 +467,7 @@ DELETE /api/v1/drivers/{id}/trace
 | LTM-9 | PMU raw trace | LTM-6 | done（2026-12-28；trace_pmu_e2e 2/2） |
 | LTM-10 | DLT645 raw trace（TCP + 串口） | LTM-6 | done（2026-12-28；TCP + socat pty 串口 e2e 3/3，写帧口令脱敏双向断言） |
 | LTM-11 | 最小控制台 | LTM-2、LTM-6、LTM-7–LTM-10（至少一个） | done（2026-12-28；web_e2e 1/1 + 真实 Chromium/CDP 1/1） |
-| LTM-12 | 文档、性能与收口 | LTM-1–LTM-11 | done（2026-12-28；`just gate` 434 / `gate-full` 1015 passed；IEC104 开销未测已记录） |
+| LTM-12 | 文档、性能与收口 | LTM-1–LTM-11 | done（2026-12-28；最终树 `9afb5b6` 复跑 `just gate` 434 / `gate-full` 1015 passed，均 EXIT=0；复跑抓出的 2 处收口回归已修，见 verification LTM-12；IEC104 开销未测已记录） |
 
 ## 6. 测试金字塔与命令
 
