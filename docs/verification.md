@@ -4881,6 +4881,17 @@ running 2 tests ... test result: ok. 2 passed; 0 failed
 
 **TDD 诚实缺口**：hook 与 e2e 同批落地，未保留独立 RED；不把 fixture 调试失败冒充 TDD。
 
+### 2026-12-28 / LTM-10 DLT645 raw trace（TCP 已验证，串口未独立验证）
+
+```text
+$ cargo test -j 2 -p simulator --features dlt645 --test trace_dlt645_e2e
+running 2 tests ... test result: ok. 2 passed; 0 failed
+# complete TCP frame dump, write password/operator bytes zeroed, inactive none
+```
+
+已实现 `run_serial` 的同一完整帧 dump 路径，但本任务没有独立 pty trace e2e；因此不宣称
+串口 trace 已验证。现有 `dlt645_e2e` 串口功能回归仍需在 LTM-12/full gate 中跑。
+
 ### 2026-12-28 / LTM-9 PMU raw trace（MVS）
 
 ```text

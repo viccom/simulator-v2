@@ -305,6 +305,11 @@ name = "trace_pmu_e2e"
 path = "tests/trace_pmu_e2e.rs"
 required-features = ["pmu"]
 
+[[test]]
+name = "trace_dlt645_e2e"
+path = "tests/trace_dlt645_e2e.rs"
+required-features = ["dlt645"]
+
 
 [[test]]
 name = "hmi_adapter_e2e"

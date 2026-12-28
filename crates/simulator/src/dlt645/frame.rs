@@ -149,8 +149,8 @@ impl FrameDecoder {
         }
     }
 
-    /// Drain the next complete, valid frame if one is buffered.
-    pub fn next_frame(&mut self) -> Option<Frame> {
+    /// Drain the next complete, valid frame with its exact wire bytes.
+    pub fn next_frame_raw(&mut self) -> Option<(Frame, Vec<u8>)> {
         loop {
             let Some(pos) = self.buf.iter().position(|&byte| byte == START) else {
                 self.buf.clear();
@@ -194,14 +194,36 @@ impl FrameDecoder {
                 .iter()
                 .map(|byte| byte.wrapping_sub(DATA_OFFSET))
                 .collect();
+            let raw = self.buf[..total].to_vec();
             self.buf.drain(..total);
-            return Some(Frame {
-                addr: MeterAddr(addr),
-                control,
-                data,
-            });
+            return Some((
+                Frame {
+                    addr: MeterAddr(addr),
+                    control,
+                    data,
+                },
+                raw,
+            ));
         }
     }
+
+    /// Drain the next complete, valid decoded frame.
+    pub fn next_frame(&mut self) -> Option<Frame> {
+        self.next_frame_raw().map(|(frame, _)| frame)
+    }
+}
+
+/// Trace-only redaction: zero the password and operator code bytes in a
+/// complete write request. The returned copy is never sent on the wire; the
+/// real frame keeps its credentials and checksum.
+#[must_use]
+pub fn redact_write_frame(raw: &[u8]) -> Vec<u8> {
+    let mut out = raw.to_vec();
+    if out.len() >= 22 && out.get(8) == Some(&CTL_WRITE) {
+        // Header 10 + DI 4 = password at 14..18, operator at 18..22.
+        out[14..22].fill(0);
+    }
+    out
 }
 
 #[cfg(test)]

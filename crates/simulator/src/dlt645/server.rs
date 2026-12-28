@@ -26,6 +26,7 @@ use sim_core::write::{WriteError, WriteSource};
 use crate::driver::{
     DriverCtx, DriverError, DriverResult, DriverState, DriverStatus, ProtocolDriver,
 };
+use crate::observability::{dump, Dir, TraceContext, TraceRegistry};
 use crate::serial;
 use crate::simulation::SimulationState;
 
@@ -184,12 +185,15 @@ impl ProtocolDriver for Dlt645Server {
         }
         self.stop = Arc::new(AtomicBool::new(false));
         self.last_error = None;
+        let trace = ctx.state.trace();
         let handler = Arc::new(Handler {
             station: self.station,
             password: self.password,
             maps: self.maps.clone(),
             warned: self.warned.clone(),
             state: ctx.state,
+            trace,
+            driver_id: self.driver_id.clone(),
         });
         let stop = self.stop.clone();
         let driver_id = self.driver_id.clone();
@@ -220,9 +224,10 @@ impl ProtocolDriver for Dlt645Server {
                     .map_err(|error| self.fail(format!("dlt645 serial open: {error}")))?;
                 let path = self.bind.clone();
                 let link = self.link;
+                let serial_peer = path.clone();
                 let join = thread::Builder::new()
                     .name(format!("dlt645-{driver_id}"))
-                    .spawn(move || run_serial(port, handler, stop))
+                    .spawn(move || run_serial(port, handler, stop, serial_peer))
                     .map_err(|error| self.fail(format!("dlt645 worker spawn: {error}")))?;
                 self.join = Some(join);
                 self.driver_state = DriverState::Running;
@@ -293,10 +298,24 @@ struct Handler {
     maps: Arc<BTreeMap<DataId, ResolvedMap>>,
     warned: Arc<Mutex<HashSet<String>>>,
     state: Arc<SimulationState>,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
 }
 
 impl Handler {
-    fn handle(&self, frame: Frame) -> Option<Vec<u8>> {
+    fn handle(&self, frame: Frame, raw: &[u8], peer: Option<&str>) -> Option<Vec<u8>> {
+        let mut context = TraceContext::new("dlt645");
+        if let Some(peer) = peer {
+            context = context.with_peer(peer).with_conn_id(peer);
+        }
+        if let Some(trace) = &self.trace {
+            let shown = if frame.control == CTL_WRITE {
+                frame::redact_write_frame(raw)
+            } else {
+                raw.to_vec()
+            };
+            dump(trace, &self.driver_id, Dir::Rx, &shown, &context);
+        }
         if frame.addr != self.station {
             return None;
         }
@@ -305,7 +324,11 @@ impl Handler {
             CTL_WRITE => self.write(&frame.data),
             _ => return None,
         };
-        frame::encode(self.station, control, &data).ok()
+        let response = frame::encode(self.station, control, &data).ok();
+        if let (Some(trace), Some(response)) = (&self.trace, &response) {
+            dump(trace, &self.driver_id, Dir::Tx, response, &context);
+        }
+        response
     }
 
     fn read(&self, data: &[u8]) -> (u8, Vec<u8>) {
@@ -420,7 +443,7 @@ fn accept_loop(
 ) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
                 if active.fetch_add(1, Ordering::SeqCst) >= max_connections {
                     active.fetch_sub(1, Ordering::SeqCst);
                     drop(stream);
@@ -434,7 +457,7 @@ fn accept_loop(
                     .spawn(move || {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                        serve_tcp(stream, &handler, &stop);
+                        serve_tcp(stream, &handler, &stop, peer);
                         active.fetch_sub(1, Ordering::SeqCst);
                     });
             }
@@ -446,7 +469,7 @@ fn accept_loop(
     }
 }
 
-fn serve_tcp(mut stream: TcpStream, handler: &Handler, stop: &AtomicBool) {
+fn serve_tcp(mut stream: TcpStream, handler: &Handler, stop: &AtomicBool, peer: SocketAddr) {
     let mut decoder = FrameDecoder::default();
     let mut chunk = [0u8; 512];
     while !stop.load(Ordering::SeqCst) {
@@ -455,8 +478,8 @@ fn serve_tcp(mut stream: TcpStream, handler: &Handler, stop: &AtomicBool) {
             Ok(read) => {
                 decoder.feed(&chunk[..read]);
                 let mut wrote = false;
-                while let Some(frame) = decoder.next_frame() {
-                    if let Some(response) = handler.handle(frame) {
+                while let Some((frame, raw)) = decoder.next_frame_raw() {
+                    if let Some(response) = handler.handle(frame, &raw, Some(&peer.to_string())) {
                         if stream.write_all(&response).is_err() {
                             return;
                         }
@@ -482,7 +505,12 @@ fn serve_tcp(mut stream: TcpStream, handler: &Handler, stop: &AtomicBool) {
     }
 }
 
-fn run_serial(mut port: Box<dyn SerialPort>, handler: Arc<Handler>, stop: Arc<AtomicBool>) {
+fn run_serial(
+    mut port: Box<dyn SerialPort>,
+    handler: Arc<Handler>,
+    stop: Arc<AtomicBool>,
+    peer: String,
+) {
     let mut decoder = FrameDecoder::default();
     let mut chunk = [0u8; 512];
     while !stop.load(Ordering::SeqCst) {
@@ -492,8 +520,8 @@ fn run_serial(mut port: Box<dyn SerialPort>, handler: Arc<Handler>, stop: Arc<At
             Ok(serial::LineRead::Bytes(read)) => {
                 decoder.feed(&chunk[..read]);
                 let mut wrote = false;
-                while let Some(frame) = decoder.next_frame() {
-                    if let Some(response) = handler.handle(frame) {
+                while let Some((frame, raw)) = decoder.next_frame_raw() {
+                    if let Some(response) = handler.handle(frame, &raw, Some(peer.as_str())) {
                         if port.write_all(&response).is_err() {
                             return;
                         }
