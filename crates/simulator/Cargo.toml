@@ -291,6 +291,12 @@ path = "tests/trace_api_e2e.rs"
 required-features = ["rest", "modbus", "opcua"]
 
 [[test]]
+name = "trace_perf_probe"
+path = "tests/trace_perf_probe.rs"
+# Ignored throughput probes; run them against a release build (see the module docs).
+required-features = ["modbus", "pmu"]
+
+[[test]]
 name = "web_console_cdp"
 path = "tests/web_console_cdp.rs"
 # Needs the real `simulator run` binary (REST + console) and a Modbus face.

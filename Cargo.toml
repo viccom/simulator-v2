@@ -30,7 +30,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 async-opcua = { version = "=0.19.0", default-features = false, features = ["server"] }
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+# Declared because `observability::TraceIo` calls `AsyncWriteExt` directly. It is
+# not load-bearing today — dropping it still compiles, because axum -> hyper-util
+# and the dev-dependencies unify `io-util` onto this package — but building on
+# that is a feature-unification accident, so the direct need is stated here.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["fmt", "json", "tracing-log"] }
