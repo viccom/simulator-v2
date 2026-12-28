@@ -788,6 +788,9 @@ reads 100%、跨仓 1K/10K/100K 通知 **100.0000%**；缩短采样间隔在 10 
   read 为 DEBUG（不默认进 ring），write 与拒绝为 INFO/WARN；S7 DataStore 的 read 为 DEBUG，
   write 带 `area/db/start/count`；EIP 只保证本仓生命周期和写回，第三方 `ethernetip_*` target
   日志保留，不伪造 socket 回调。所有日志都不得包含口令/私钥/完整敏感帧。
+- 可观测端点 `logs/recent`、`observability/stream`、`trace` 只接受 loopback 对端；
+  `POST /api/v1/drivers/{id}/trace` 仅对 `state=running && trace_kind=raw` 生效，默认 60s、
+  上限 300s；`GET /api/v1/trace` 惰性过滤过期项，stop/reload/config apply 清除对应 trace。
 - `log.level`/`log.format` 是重启项，运行中的配置应用会把它们列入 `restart_reasons`。
 
 ## 8. 配置与 schema

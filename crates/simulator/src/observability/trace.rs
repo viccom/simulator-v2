@@ -40,12 +40,13 @@ impl Dir {
 }
 
 /// Trace capability advertised by a driver status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TraceKind {
     /// Raw TX/RX bytes can be dumped.
     Raw,
     /// No raw trace is available; logs are the diagnostic surface.
+    #[default]
     None,
 }
 
@@ -178,6 +179,14 @@ impl TraceRegistry {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(driver_id);
+    }
+
+    /// Deactivate every driver trace.
+    pub fn clear(&self) {
+        self.states
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
     }
 
     /// Fetch a driver's state, if present.

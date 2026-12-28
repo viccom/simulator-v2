@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use sim_core::model::Model;
 
+use crate::observability::TraceKind;
 use crate::simulation::SimulationState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -42,6 +43,8 @@ pub struct DriverStatus {
     /// the driver's own table can see what the live model removed.
     pub points: usize,
     pub model_version: u64,
+    #[serde(default)]
+    pub trace_kind: TraceKind,
     pub last_error: Option<String>,
 }
 

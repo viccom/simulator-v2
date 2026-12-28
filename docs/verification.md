@@ -4808,3 +4808,34 @@ running 7 tests ... test result: ok. 7 passed; 0 failed
 
 结论：pass。trace 关闭时 `dump` 只查一次 registry；4096 截断、`total_len` 与脱敏契约已 pin。
 未覆盖：HTTP trace API、驱动 `trace_kind`、四从站接入（LTM-6/LTM-7–LTM-10）。
+
+### 2026-12-28 / LTM-6 Trace API、状态与 loopback（MVS）
+
+**范围**：trace 控制端点、`DriverStatus.trace_kind`、loopback-only、stop/reload/TTL 清理。
+
+**红灯**
+
+```text
+$ cargo test -j 2 -p simulator --test trace_api_e2e
+error[E0432]: unresolved import `simulator::rest::is_loopback`
+```
+
+**绿灯**
+
+```text
+$ cargo test -j 2 -p simulator --test trace_api_e2e
+running 4 tests ... test result: ok. 4 passed; 0 failed
+# lifecycle+status / unknown-stopped-unsupported / stop+lazy expiry / loopback predicate
+
+$ cargo test -j 2 -p simulator --test observability_e2e
+6 passed
+$ cargo test -j 2 -p simulator --test rest_e2e
+2 passed
+$ cargo test -j 2 -p simulator --test web_e2e
+1 passed
+$ cargo clippy -j 2 -p simulator --all-targets --features full -- -D warnings
+Finished `dev` profile ... exit 0
+```
+
+结论：pass。Loopback 以 `ConnectInfo` 对端判定，`0.0.0.0`/LAN 对端不视为 loopback；
+纯谓词用单测覆盖，未在本机用非 loopback 地址做实际 HTTP 连接（未覆盖项）。

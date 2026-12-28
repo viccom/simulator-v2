@@ -255,6 +255,7 @@ impl ProtocolDriver for ModbusRtuServer {
             devices,
             points: self.map.points.len(),
             model_version: self.model_version,
+            trace_kind: crate::observability::TraceKind::None,
             last_error: self.last_error.clone(),
         }
     }

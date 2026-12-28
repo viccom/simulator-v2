@@ -1000,6 +1000,7 @@ impl ProtocolDriver for PmuServer {
             devices: self.devices,
             points: self.points,
             model_version: self.model_version,
+            trace_kind: crate::observability::TraceKind::Raw,
             last_error: self.last_error.clone(),
         }
     }

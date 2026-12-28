@@ -1,11 +1,12 @@
 //! REST, SSE and dynamic configuration projection of the live manager.
 
 use std::collections::BTreeMap;
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{MatchedPath, Path, Query, Request, State};
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, MatchedPath, Path, Query, Request, State};
 use axum::http::header;
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
@@ -24,7 +25,9 @@ use sim_core::value::{DataType, Value};
 use sim_core::write::{WriteError, WriteSource};
 
 use crate::manager::{available_features, DriverManager};
-use crate::observability::{LogEntry, LogQuery, Observability, ObservabilityEvent};
+use crate::observability::{
+    LogEntry, LogQuery, Observability, ObservabilityEvent, TraceKind, TraceRegistry,
+};
 
 pub struct RestServer {
     configured_bind: String,
@@ -65,17 +68,22 @@ impl RestServer {
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         self.shutdown = Some(shutdown_tx);
-        let observability = manager
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .observability();
+        let (observability, trace) = {
+            let manager = manager.lock().unwrap_or_else(|error| error.into_inner());
+            (manager.observability(), manager.trace())
+        };
         let app = router(Arc::new(AppState {
             manager,
             observability,
+            trace,
             http: Arc::new(Mutex::new(HttpCounters::default())),
         }));
         self.task = Some(tokio::spawn(async move {
-            let served = axum::serve(listener, app).with_graceful_shutdown(async {
+            let served = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
                 let _ = shutdown_rx.await;
             });
             if let Err(error) = served.await {
@@ -105,6 +113,7 @@ impl Drop for RestServer {
 pub(crate) struct AppState {
     pub(crate) manager: Arc<Mutex<DriverManager>>,
     pub(crate) observability: Observability,
+    pub(crate) trace: TraceRegistry,
     pub(crate) http: Arc<Mutex<HttpCounters>>,
 }
 
@@ -193,6 +202,11 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/events/stream", get(events_stream))
         .route("/api/v1/logs/recent", get(logs_recent))
         .route("/api/v1/observability/stream", get(observability_stream))
+        .route("/api/v1/trace", get(trace_get))
+        .route(
+            "/api/v1/drivers/{id}/trace",
+            post(trace_post).delete(trace_delete),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             count_requests,
@@ -417,10 +431,12 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 
 async fn logs_recent(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(query): Query<RecentLogsQuery>,
-) -> Json<Vec<LogEntry>> {
+) -> Result<Json<Vec<LogEntry>>, ApiError> {
+    require_loopback(peer)?;
     let limit = query.limit.unwrap_or(200).min(2000);
-    Json(state.observability.logs().query(
+    Ok(Json(state.observability.logs().query(
         LogQuery {
             level: non_empty(query.level.as_deref()),
             level_exact: non_empty(query.level_exact.as_deref()),
@@ -429,7 +445,7 @@ async fn logs_recent(
             device_id: non_empty(query.device_id.as_deref()),
         },
         limit,
-    ))
+    )))
 }
 
 #[derive(Deserialize, Default)]
@@ -475,8 +491,11 @@ impl ObservabilityTypes {
 
 async fn observability_stream(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(query): Query<ObservabilityQuery>,
-) -> Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>> {
+) -> Result<Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError>
+{
+    require_loopback(peer)?;
     let types = ObservabilityTypes::parse(query.types.as_deref());
     let observability = state.observability.clone();
     let stream =
@@ -496,7 +515,115 @@ async fn observability_stream(
                 ))
             }
         });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+/// Loopback predicate for the observability/trace faces.
+///
+/// `0.0.0.0` is not loopback: a direct LAN client must not receive packet hex
+/// just because the listener was bound on all interfaces. Proxies that come
+/// back over loopback are the supported deployment shape.
+#[must_use]
+pub fn is_loopback(peer: SocketAddr) -> bool {
+    peer.ip().is_loopback()
+}
+
+fn require_loopback(peer: SocketAddr) -> Result<(), ApiError> {
+    if is_loopback(peer) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::FORBIDDEN,
+        "observability_loopback_only",
+        "observability and trace endpoints accept loopback peers only",
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct TraceBody {
+    duration_secs: Option<u64>,
+}
+
+async fn trace_post(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(driver_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_loopback(peer)?;
+    let status = lock_manager(&state)
+        .driver(&driver_id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown driver {driver_id:?}")))?;
+    if status.state != crate::driver::DriverState::Running {
+        return Err(ApiError::conflict_code(
+            "driver_not_running",
+            format!("driver {driver_id:?} is {}", status.state),
+        ));
+    }
+    if status.trace_kind != TraceKind::Raw {
+        return Err(ApiError::conflict_code(
+            "trace_unsupported",
+            format!("driver {driver_id:?} does not support raw trace"),
+        ));
+    }
+    let duration_secs = if body.is_empty() {
+        60
+    } else {
+        serde_json::from_slice::<TraceBody>(&body)
+            .map_err(|error| ApiError::bad_request(format!("invalid trace body: {error}")))?
+            .duration_secs
+            .unwrap_or(60)
+    }
+    .clamp(1, 300);
+    state
+        .trace
+        .activate_for(&driver_id, (duration_secs as i64) * 1000);
+    let deadline_ms = state
+        .trace
+        .get(&driver_id)
+        .map(|trace| trace.deadline_ms())
+        .unwrap_or(0);
+    Ok(Json(json!({
+        "status": "ok",
+        "driver_id": driver_id,
+        "deadline_ms": deadline_ms,
+        "trace_kind": TraceKind::Raw.as_str(),
+    })))
+}
+
+async fn trace_get(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_loopback(peer)?;
+    let active = state
+        .trace
+        .active_ids()
+        .into_iter()
+        .filter_map(|driver_id| {
+            state.trace.get(&driver_id).map(|trace| {
+                json!({
+                    "driver_id": driver_id,
+                    "deadline_ms": trace.deadline_ms(),
+                    "trace_kind": TraceKind::Raw.as_str(),
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "active": active })))
+}
+
+async fn trace_delete(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(driver_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_loopback(peer)?;
+    if lock_manager(&state).driver(&driver_id).is_none() {
+        return Err(ApiError::not_found(format!("unknown driver {driver_id:?}")));
+    }
+    state.trace.deactivate(&driver_id);
+    Ok(Json(json!({ "status": "ok", "driver_id": driver_id })))
 }
 
 fn values_frame(manager: &DriverManager) -> serde_json::Value {
@@ -746,6 +873,7 @@ async fn drivers(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> 
                 "devices": driver.devices,
                 "points": driver.points,
                 "model_version": driver.model_version,
+                "trace_kind": driver.trace_kind.as_str(),
                 "last_error": driver.last_error,
                 "apply_mode": manager
                     .apply_modes()

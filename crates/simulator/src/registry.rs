@@ -5,6 +5,7 @@ use sim_core::config::DriverCfg;
 use sim_core::transport::Transport;
 
 use crate::driver::{DriverResult, DriverState, DriverStatus};
+use crate::observability::TraceKind;
 
 pub struct DriverHandle {
     pub id: String,
@@ -15,6 +16,7 @@ pub struct DriverHandle {
     pub devices: usize,
     pub points: usize,
     pub model_version: u64,
+    pub trace_kind: TraceKind,
     /// Transport face parsed from `cfg.options`; `cfg.protocol` alone cannot
     /// name the face, so status and the compile check both key on this pair.
     pub transport: Transport,
@@ -38,6 +40,7 @@ impl Registry {
                 .map(|(id, cfg)| {
                     // Resolved before `cfg` moves into the handle.
                     let transport = transport_of(&cfg);
+                    let trace_kind = trace_kind_for(cfg.protocol, transport);
                     (
                         id.clone(),
                         DriverHandle {
@@ -50,6 +53,7 @@ impl Registry {
                             devices: 0,
                             points: 0,
                             model_version: 0,
+                            trace_kind,
                         },
                     )
                 })
@@ -118,6 +122,7 @@ impl Registry {
             handle.points = status.points;
             handle.model_version = status.model_version;
             handle.last_error = status.last_error;
+            handle.trace_kind = status.trace_kind;
         }
     }
 
@@ -142,6 +147,7 @@ impl Registry {
                 devices: handle.devices,
                 points: handle.points,
                 model_version: handle.model_version,
+                trace_kind: handle.trace_kind,
                 last_error: handle.last_error.clone(),
             })
             .collect()
@@ -211,6 +217,17 @@ fn face_name(protocol: sim_core::config::Protocol, transport: Transport) -> &'st
     match (protocol, transport) {
         (Protocol::Modbus, Transport::Serial) => "modbus-rtu",
         _ => protocol_name(protocol),
+    }
+}
+
+fn trace_kind_for(protocol: sim_core::config::Protocol, transport: Transport) -> TraceKind {
+    use sim_core::config::Protocol;
+    match (protocol, transport) {
+        (Protocol::Modbus, Transport::Tcp)
+        | (Protocol::Iec104, _)
+        | (Protocol::Pmu, _)
+        | (Protocol::Dlt645, _) => TraceKind::Raw,
+        _ => TraceKind::None,
     }
 }
 

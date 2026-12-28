@@ -15,7 +15,7 @@ use sim_core::write::{WriteError, WriteSource};
 use tokio::sync::broadcast;
 
 use crate::driver::{DriverCtx, DriverError, DriverState, DriverStatus, ProtocolDriver};
-use crate::observability::Observability;
+use crate::observability::{Observability, TraceRegistry};
 use crate::registry::Registry;
 use crate::simulation::{SimulationHandle, SimulationState};
 
@@ -185,6 +185,7 @@ pub struct DriverManager {
     apply_modes: BTreeMap<String, ApplyMode>,
     events: EventHub,
     observability: Observability,
+    trace: TraceRegistry,
 }
 
 impl DriverManager {
@@ -203,6 +204,7 @@ impl DriverManager {
         let boot_id = fresh_boot_id();
         let simulation = SimulationHandle::new(model.clone())?;
         let events = EventHub::new();
+        let trace = TraceRegistry::new(observability.clone());
         let (drivers, registry) = match start_driver_set(&model, simulation.state(), &events) {
             Ok(set) => set,
             Err(error) => {
@@ -224,6 +226,7 @@ impl DriverManager {
             apply_modes: BTreeMap::new(),
             events,
             observability,
+            trace,
         };
         manager.emit_started();
         Ok(manager)
@@ -313,6 +316,10 @@ impl DriverManager {
 
     pub fn observability(&self) -> Observability {
         self.observability.clone()
+    }
+
+    pub fn trace(&self) -> TraceRegistry {
+        self.trace.clone()
     }
 
     pub fn reload_config(&mut self) -> anyhow::Result<ConfigReloadReport> {
@@ -649,6 +656,7 @@ impl DriverManager {
     /// Stop exactly one face and drop its instance, mirroring what
     /// `start_driver_set` does for a face that boots disabled.
     fn stop_one_face(&mut self, driver_id: &str) -> anyhow::Result<DriverStatus> {
+        self.trace.deactivate(driver_id);
         if let Some(driver) = self.drivers.get_mut(driver_id) {
             let outcome = driver.stop();
             let status = driver.status();
@@ -770,6 +778,7 @@ impl DriverManager {
     /// path runs `apply_model`, which stops the whole set and re-binds every
     /// driver (D50/D65), so it is not an isolated operation.
     pub fn stop_driver(&mut self, driver_id: &str) -> Result<DriverStatus, DriverLifecycleError> {
+        self.trace.deactivate(driver_id);
         let current = self.instance_status(driver_id)?;
         if current.state != DriverState::Running {
             return Err(DriverLifecycleError::WrongState {
@@ -830,6 +839,7 @@ impl DriverManager {
         driver_id: &str,
         event: &str,
     ) -> Result<DriverStatus, DriverLifecycleError> {
+        self.trace.deactivate(driver_id);
         // Clone the shared handles first: `driver_or_error` holds a mutable
         // borrow of `self` for as long as the driver reference lives.
         let state = self.simulation.state();
@@ -907,6 +917,7 @@ impl DriverManager {
                     "devices": driver.devices,
                     "points": driver.points,
                     "model_version": driver.model_version,
+                    "trace_kind": driver.trace_kind.as_str(),
                     "last_error": driver.last_error,
                     "apply_mode": self.apply_modes.get(&driver.id).map(|mode| mode.as_str()),
                 })
@@ -923,6 +934,7 @@ impl DriverManager {
     }
 
     pub fn stop(&mut self) {
+        self.trace.clear();
         self.simulation.state().set_ready(false);
         for driver in self.drivers.values_mut() {
             let _ = driver.stop();
@@ -957,6 +969,7 @@ impl DriverManager {
     }
 
     fn apply_model(&mut self, candidate: Arc<Model>) -> anyhow::Result<()> {
+        self.trace.clear();
         let previous = self.simulation.state().snapshot();
         let old_model = self.model.clone();
         let old_state = self.simulation.state();

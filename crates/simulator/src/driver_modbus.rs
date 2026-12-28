@@ -211,6 +211,7 @@ impl ProtocolDriver for ModbusServer {
             devices,
             points: self.map.points.len(),
             model_version: self.model_version,
+            trace_kind: crate::observability::TraceKind::Raw,
             last_error: self.last_error.clone(),
         }
     }

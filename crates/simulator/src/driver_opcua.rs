@@ -453,6 +453,7 @@ impl ProtocolDriver for OpcuaServer {
             devices: self.selected.len(),
             points: self.point_count,
             model_version: self.model_version,
+            trace_kind: crate::observability::TraceKind::None,
             last_error: self.last_error.clone(),
         }
     }
