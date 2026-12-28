@@ -4880,3 +4880,13 @@ running 2 tests ... test result: ok. 2 passed; 0 failed
 ```
 
 **TDD 诚实缺口**：hook 与 e2e 同批落地，未保留独立 RED；不把 fixture 调试失败冒充 TDD。
+
+### 2026-12-28 / LTM-9 PMU raw trace（MVS）
+
+```text
+$ cargo test -j 2 -p simulator --features pmu --test trace_pmu_e2e
+running 2 tests ... test result: ok. 2 passed; 0 failed
+# mgmt rx/tx + data tx with pipe fields；inactive emits none
+```
+
+**TDD 诚实缺口**：hook 与 e2e 同批落地，未保留独立 RED；不把 fixture 调试失败冒充 TDD。

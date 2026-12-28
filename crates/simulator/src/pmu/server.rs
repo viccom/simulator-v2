@@ -43,6 +43,7 @@ use super::types::PmuCfg;
 use crate::driver::{
     DriverCtx, DriverError, DriverResult, DriverState, DriverStatus, ProtocolDriver,
 };
+use crate::observability::{dump, Dir, TraceContext, TraceRegistry};
 use crate::simulation::SimulationState;
 use sim_core::config::Protocol;
 use sim_core::model::Model;
@@ -523,6 +524,7 @@ pub async fn spawn(
     bind: SocketAddr,
     data: SocketAddr,
     fps: u16,
+    driver_id: String,
 ) -> std::io::Result<PmuHandle> {
     let mgmt_addr = bind;
     let data_addr = data;
@@ -532,8 +534,15 @@ pub async fn spawn(
 
     let cfg = Arc::new(cfg);
     let gate = Arc::new(StreamGate::new(fps));
-    let mgmt = tokio::spawn(mgmt_task(mgmt_listener, cfg.clone(), gate.clone()));
-    let data = tokio::spawn(data_task(data_listener, gate.clone()));
+    let trace = state.trace();
+    let mgmt = tokio::spawn(mgmt_task(
+        mgmt_listener,
+        cfg.clone(),
+        gate.clone(),
+        trace.clone(),
+        driver_id.clone(),
+    ));
+    let data = tokio::spawn(data_task(data_listener, gate.clone(), trace, driver_id));
     let stream = tokio::spawn(stream_task(state, cfg, gate));
     Ok(PmuHandle { mgmt, data, stream })
 }
@@ -549,12 +558,22 @@ fn bind_nonblocking(addr: &SocketAddr) -> std::io::Result<TcpListener> {
 /// loop only returns to `accept()` after the current master's read
 /// loop ends, so a second master waits in the TCP backlog. A master
 /// hanging up disarms the stream (the data pipe itself stays open).
-async fn mgmt_task(listener: TcpListener, cfg: Arc<PmuCfg>, gate: Arc<StreamGate>) {
+async fn mgmt_task(
+    listener: TcpListener,
+    cfg: Arc<PmuCfg>,
+    gate: Arc<StreamGate>,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
+) {
     loop {
         match listener.accept().await {
             Ok((sock, addr)) => {
                 eprintln!("[pmu] master connected (mgmt) {addr}");
-                serve_master(sock, &cfg, &gate).await;
+                let context = TraceContext::new("pmu")
+                    .with_peer(addr.to_string())
+                    .with_conn_id(addr.to_string())
+                    .with_pipe("mgmt");
+                serve_master(sock, &cfg, &gate, trace.as_ref(), &driver_id, &context).await;
                 gate.running.store(false, Ordering::SeqCst);
                 eprintln!("[pmu] master disconnected (mgmt), data stream stopped: {addr}");
             }
@@ -583,7 +602,14 @@ const MGMT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// SIZE desyncs the byte stream: drop the connection (no resync
 /// sentinel exists in the protocol; the master retries). Reading also
 /// carries the idle timeout above — `Ok(0)`/errors break as before.
-async fn serve_master(mut sock: TcpStream, cfg: &PmuCfg, gate: &StreamGate) {
+async fn serve_master(
+    mut sock: TcpStream,
+    cfg: &PmuCfg,
+    gate: &StreamGate,
+    trace: Option<&TraceRegistry>,
+    driver_id: &str,
+    context: &TraceContext,
+) {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; READ_CHUNK];
     loop {
@@ -597,6 +623,9 @@ async fn serve_master(mut sock: TcpStream, cfg: &PmuCfg, gate: &StreamGate) {
             Ok(Ok(0)) | Ok(Err(_)) => break,
             Ok(Ok(n)) => n,
         };
+        if let Some(trace) = trace {
+            dump(trace, driver_id, Dir::Rx, &chunk[..n], context);
+        }
         buf.extend_from_slice(&chunk[..n]);
         loop {
             match take_next_frame(&mut buf) {
@@ -625,6 +654,9 @@ async fn serve_master(mut sock: TcpStream, cfg: &PmuCfg, gate: &StreamGate) {
                         if sock.write_all(&bytes).await.is_err() {
                             return; // master went away mid-reply
                         }
+                        if let Some(trace) = trace {
+                            dump(trace, driver_id, Dir::Tx, &bytes, context);
+                        }
                     }
                 }
             }
@@ -638,14 +670,29 @@ async fn serve_master(mut sock: TcpStream, cfg: &PmuCfg, gate: &StreamGate) {
 /// socket task exits and TCP closes). The replaced side never observes
 /// an error frame; it simply sees EOF, matching the field behaviour of
 /// the reference implementations the plan analysed.
-async fn data_task(listener: TcpListener, gate: Arc<StreamGate>) {
+async fn data_task(
+    listener: TcpListener,
+    gate: Arc<StreamGate>,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
+) {
     loop {
         match listener.accept().await {
             Ok((sock, addr)) => {
                 eprintln!("[pmu] data client connected (stream target) {addr}");
                 let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
                 *gate.writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-                tokio::spawn(data_conn_task(sock, rx));
+                let context = TraceContext::new("pmu")
+                    .with_peer(addr.to_string())
+                    .with_conn_id(addr.to_string())
+                    .with_pipe("data");
+                tokio::spawn(data_conn_task(
+                    sock,
+                    rx,
+                    trace.clone(),
+                    driver_id.clone(),
+                    context,
+                ));
             }
             Err(e) => {
                 eprintln!("[pmu] data accept error: {e}");
@@ -659,10 +706,19 @@ async fn data_task(listener: TcpListener, gate: Arc<StreamGate>) {
 /// channel closes (a newer client took over) or a write fails (peer
 /// gone); in the write-failure case the dropped receiver makes the
 /// next stream tick's `send` fail, which clears the stale slot.
-async fn data_conn_task(mut sock: TcpStream, mut rx: mpsc::UnboundedReceiver<Vec<u8>>) {
+async fn data_conn_task(
+    mut sock: TcpStream,
+    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
+    context: TraceContext,
+) {
     while let Some(frame) = rx.recv().await {
         if sock.write_all(&frame).await.is_err() {
             break;
+        }
+        if let Some(trace) = &trace {
+            dump(trace, &driver_id, Dir::Tx, &frame, &context);
         }
     }
 }
@@ -941,8 +997,9 @@ impl ProtocolDriver for PmuServer {
         let cfg = (*self.cfg).clone();
         let state = ctx.state;
         let fps = self.fps;
+        let driver_id = self.driver_id.clone();
         runtime.spawn(async move {
-            let _ = tx.send(spawn(state, cfg, mgmt_addr, data_addr, fps).await);
+            let _ = tx.send(spawn(state, cfg, mgmt_addr, data_addr, fps, driver_id).await);
         });
         let handle = rx
             .recv()

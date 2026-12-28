@@ -300,6 +300,11 @@ name = "trace_iec104_e2e"
 path = "tests/trace_iec104_e2e.rs"
 required-features = ["iec104"]
 
+[[test]]
+name = "trace_pmu_e2e"
+path = "tests/trace_pmu_e2e.rs"
+required-features = ["pmu"]
+
 
 [[test]]
 name = "hmi_adapter_e2e"
