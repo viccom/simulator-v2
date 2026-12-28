@@ -218,6 +218,15 @@ impl ProtocolDriver for Dlt645Server {
                 self.join = Some(join);
                 self.driver_state = DriverState::Running;
                 eprintln!("[dlt645] slave on {} station={}", self.bind, self.station);
+                tracing::info!(
+                    target: "simulator::driver",
+                    driver_id = self.driver_id.as_str(),
+                    protocol = "dlt645",
+                    event = "server_start",
+                    bind = %self.bind,
+                    station = %self.station,
+                    "dlt645 server started"
+                );
             }
             Transport::Serial => {
                 let port = serial::open(&self.bind, &self.link)
@@ -237,6 +246,15 @@ impl ProtocolDriver for Dlt645Server {
                     link.describe(),
                     self.station
                 );
+                tracing::info!(
+                    target: "simulator::driver",
+                    driver_id = self.driver_id.as_str(),
+                    protocol = "dlt645",
+                    event = "server_start",
+                    bind = %format!("{} {}", path, link.describe()),
+                    station = %self.station,
+                    "dlt645 server started"
+                );
             }
         }
         Ok(())
@@ -250,6 +268,13 @@ impl ProtocolDriver for Dlt645Server {
             })?;
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "dlt645",
+            event = "server_stop",
+            "dlt645 server stopped"
+        );
         Ok(())
     }
 

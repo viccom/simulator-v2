@@ -1018,6 +1018,14 @@ impl ProtocolDriver for PmuServer {
         self.handle = Some(handle);
         self.driver_state = DriverState::Running;
         self.last_error = None;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "pmu",
+            event = "server_start",
+            bind = %format!("{}/{}", self.mgmt_bind, self.data_bind),
+            "pmu server started"
+        );
         Ok(())
     }
 
@@ -1041,6 +1049,13 @@ impl ProtocolDriver for PmuServer {
             }
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "pmu",
+            event = "server_stop",
+            "pmu server stopped"
+        );
         Ok(())
     }
 

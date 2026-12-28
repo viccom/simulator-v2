@@ -194,6 +194,14 @@ impl ProtocolDriver for ModbusServer {
                 })
                 .map_err(|error| DriverError::Io(driver_id, error.to_string()))?,
         );
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.config.driver_id.as_str(),
+            protocol = "modbus",
+            event = "server_start",
+            bind = %self.config.bind,
+            "modbus server started"
+        );
         Ok(())
     }
 
@@ -205,6 +213,13 @@ impl ProtocolDriver for ModbusServer {
             })?;
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.config.driver_id.as_str(),
+            protocol = "modbus",
+            event = "server_stop",
+            "modbus server stopped"
+        );
         Ok(())
     }
 

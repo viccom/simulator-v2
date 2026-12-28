@@ -257,6 +257,14 @@ impl ProtocolDriver for Iec104Server {
             .await;
         }));
         self.runtime = Some(runtime);
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "iec104",
+            event = "server_start",
+            bind = %self.bind,
+            "iec104 server started"
+        );
         Ok(())
     }
 
@@ -278,6 +286,13 @@ impl ProtocolDriver for Iec104Server {
             }
         }
         self.driver_state = DriverState::Stopped;
+        tracing::info!(
+            target: "simulator::driver",
+            driver_id = self.driver_id.as_str(),
+            protocol = "iec104",
+            event = "server_stop",
+            "iec104 server stopped"
+        );
         Ok(())
     }
 
