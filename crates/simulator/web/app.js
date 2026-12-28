@@ -1095,7 +1095,7 @@ async function renderDrivers() {
       <td>${live.state === 'failed' ? '<span class="tag red">运行失败</span>' : '<span class="faint">—</span>'}</td>
       <td><div class="cell-actions">
         <button class="btn icon" data-action="driver-detail" data-id="${esc(driver.id)}" aria-label="日志 / 报文" title="日志 / 报文">${icon('i-dot-list')}</button>
-        <a class="btn icon" href="#/drivers/${encodeURIComponent(driver.id)}" aria-label="配置详情" title="配置详情">${icon('i-eye')}</a>
+        <button class="btn icon" data-action="driver-config" data-id="${esc(driver.id)}" aria-label="配置详情" title="配置详情">${icon('i-eye')}</button>
         <button class="btn icon" data-action="driver-edit" data-id="${esc(driver.id)}" aria-label="编辑" title="编辑">${icon('i-edit')}</button>
         ${driver.enabled
           ? (live.state === 'running'
@@ -2398,6 +2398,9 @@ async function action(name, data, element) {
       await renderLogs();
     } else if (name === 'driver-detail') {
       await openDriverDetailDrawer(data.id, 'logs');
+    } else if (name === 'driver-config') {
+      location.hash = `#/drivers/${encodeURIComponent(data.id)}`;
+      await renderRoute();
     } else if (name === 'driver-detail-tab') {
       $$('.dd-panel').forEach((p) => p.classList.add('hidden'));
       $(`#dd-panel-${data.tab}`)?.classList.remove('hidden');
