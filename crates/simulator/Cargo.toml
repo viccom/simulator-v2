@@ -291,6 +291,12 @@ path = "tests/trace_api_e2e.rs"
 required-features = ["rest", "modbus", "opcua"]
 
 [[test]]
+name = "web_console_cdp"
+path = "tests/web_console_cdp.rs"
+# Needs the real `simulator run` binary (REST + console) and a Modbus face.
+required-features = ["rest", "modbus"]
+
+[[test]]
 name = "trace_modbus_e2e"
 path = "tests/trace_modbus_e2e.rs"
 required-features = ["modbus"]
