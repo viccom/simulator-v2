@@ -857,7 +857,7 @@ function packetRowHtml(entry) {
   const len = Number.isFinite(total) && total > 0 ? total : (full ? full.split(/\s+/).length : 0);
   const shown = full.length > INLINE_HEX_MAX ? full.slice(0, INLINE_HEX_MAX) : full;
   const moreBytes = shown === full ? 0 : (full.length - INLINE_HEX_MAX) / 3 | 0;
-  return `<div class="dd-packet">
+  return `<div class="dd-packet" data-dir="${esc(dir)}">
     <div class="dd-packet-head">
       <span class="pkt-dir ${dir}">${esc(dir ? dir.toUpperCase() : '—')}</span>
       <span class="pkt-len mono">${len} B</span>
@@ -881,11 +881,53 @@ function ddLogRowHtml(entry) {
   </div>`;
 }
 
+/// 抽屉内过滤器状态（移植 rs-iot 实例详情抽屉的过滤语义：日志级别 chips + 搜索；
+/// 报文方向 chips + hex/ASCII 搜索）。过滤在**已缓冲行**上做，不改后端查询。
+const ddFilter = { logLevel: 'all', logQ: '', pktDir: 'all', pktQ: '' };
+const DD_LEVELS = [['all', '全部'], ['info', 'Info'], ['warn', 'Warn'], ['error', 'Error']];
+const DD_DIRS = [['all', '全部'], ['tx', 'TX'], ['rx', 'RX']];
+
+/// 一行日志是否通过当前过滤器（级别 + 文本）。级别阈值语义：选 info 显示 info 及以上。
+function ddLogPasses(html) {
+  if (!ddFilter.logQ) return true;
+  return html.textContent.toLowerCase().includes(ddFilter.logQ);
+}
+/// 按当前过滤器重扫抽屉缓冲（不重新取数，纯前端过滤）。
+function applyDrawerFilters() {
+  const logsBox = $('#dd-logs');
+  if (logsBox) {
+    const lvl = ddFilter.logLevel;
+    for (const el of logsBox.querySelectorAll('.dd-log')) {
+      const level = (el.querySelector('.log-level')?.textContent || '').trim().toLowerCase();
+      let ok = ddLogPasses(el);
+      if (ok && lvl !== 'all') {
+        // 阈值语义：info 命中 info/warn/error；warn 命中 warn/error；error 仅 error。
+        const rank = { error: 3, warn: 2, info: 1 }[level] ?? 1;
+        const min = { info: 1, warn: 2, error: 3 }[lvl];
+        ok = rank >= min;
+      }
+      el.classList.toggle('hidden', !ok);
+    }
+  }
+  const pktsBox = $('#dd-packets');
+  if (pktsBox) {
+    // 每次按**当前**过滤条件重算（不能只读插入时的 data-pass，否则切 chip 不生效）。
+    for (const el of pktsBox.querySelectorAll('.dd-packet')) {
+      const dir = (el.dataset.dir || '').toLowerCase();
+      let ok = ddFilter.pktDir === 'all' || dir === ddFilter.pktDir;
+      if (ok && ddFilter.pktQ) ok = el.textContent.toLowerCase().includes(ddFilter.pktQ);
+      el.classList.toggle('hidden', !ok);
+    }
+  }
+}
+
 /// 打开协议从站「日志 / 报文」抽屉。`tab` 为 'logs' | 'packets'。
 /// 数据来自 /api/v1/logs/recent（初始快照）+ /api/v1/observability/stream（实时流）。
 async function openDriverDetailDrawer(id, tab = 'logs') {
   const live = findRuntime(id) || {};
   const traceKind = live.trace_kind || 'none';
+  // 每次打开抽屉重置过滤器（与 rs-iot 打开实例详情时一致）。
+  ddFilter.logLevel = 'all'; ddFilter.logQ = ''; ddFilter.pktDir = 'all'; ddFilter.pktQ = '';
   // 初次打开时挂实时流（log + packet），关闭抽屉时由 closeOverlays 断开。
   closeDrawerStream();
   openDrawer(`
@@ -904,13 +946,24 @@ async function openDriverDetailDrawer(id, tab = 'logs') {
         <button class="btn sm ghost" data-action="driver-detail-refresh" data-id="${esc(id)}" data-tab="${tab}">${icon('i-refresh')}刷新</button>
       </div>
       <div id="dd-panel-logs" class="dd-panel ${tab === 'logs' ? '' : 'hidden'}">
+        <div class="toolbar dd-filter">
+          <div class="btn-group" role="group" aria-label="日志级别">${DD_LEVELS.map(([v, l]) => `<button class="${ddFilter.logLevel === v ? 'active' : ''}" data-action="dd-filter-level" data-level="${v}">${l}</button>`).join('')}</div>
+          <label class="searchbox">${icon('i-search')}<span class="sr-only">搜索日志</span><input type="search" id="dd-log-search" placeholder="搜索日志…" value=""></label>
+        </div>
         <div class="dd-list" id="dd-logs"><div class="faint dd-empty">加载中…</div></div>
       </div>
       <div id="dd-panel-packets" class="dd-panel ${tab === 'packets' ? '' : 'hidden'}">
         <div class="dd-trace-bar" id="dd-trace-bar"></div>
+        <div class="toolbar dd-filter">
+          <div class="btn-group" role="group" aria-label="报文方向">${DD_DIRS.map(([v, l]) => `<button class="${ddFilter.pktDir === v ? 'active' : ''}" data-action="dd-filter-dir" data-dir="${v}">${l}</button>`).join('')}</div>
+          <label class="searchbox">${icon('i-search')}<span class="sr-only">搜索报文</span><input type="search" id="dd-pkt-search" placeholder="搜索 hex / ASCII…" value=""></label>
+        </div>
         <div class="dd-list" id="dd-packets"><div class="faint dd-empty">加载中…</div></div>
       </div>
     </div>`, { driverDetail: id });
+  // 过滤输入绑定（搜索框用 input 事件即时过滤）。
+  $('#dd-log-search')?.addEventListener('input', (e) => { ddFilter.logQ = e.target.value.trim().toLowerCase(); applyDrawerFilters(); });
+  $('#dd-pkt-search')?.addEventListener('input', (e) => { ddFilter.pktQ = e.target.value.trim().toLowerCase(); applyDrawerFilters(); });
   await refreshDriverDrawer(id, tab);
   startDrawerStream(id);
 }
@@ -924,6 +977,7 @@ async function refreshDriverDrawer(id, tab) {
     const rows = Array.isArray(logs) ? logs : [];
     const box = $('#dd-logs');
     if (box) box.innerHTML = rows.length ? rows.map(ddLogRowHtml).join('') : '<div class="faint dd-empty">暂无日志。</div>';
+    applyDrawerFilters();
     return;
   }
   // packets tab：raw 驱动给出激活控制 + 报文列表；none 驱动给出说明。
@@ -953,6 +1007,7 @@ async function refreshDriverDrawer(id, tab) {
     box.innerHTML = rows.length ? rows.map(packetRowHtml).join('')
       : `<div class="faint dd-empty">暂无报文；${active ? '收发的字节会实时出现在这里。' : '点「激活 60s」后收发字节会进入 io_trace。'}</div>`;
   }
+  applyDrawerFilters();
 }
 
 /// 抽屉实时流：订阅 observability stream，按 driver_id 过滤，节流合入当前 tab。
@@ -995,6 +1050,8 @@ function startDrawerStream(id) {
       while (pktsBox.childElementCount > DRAWER_PACKET_MAX) pktsBox.removeChild(pktsBox.lastElementChild);
     }
     drawerPendingLogs = []; drawerPendingPackets = [];
+    // 新插入的行也要遵守当前过滤条件（级别/方向/搜索）。
+    applyDrawerFilters();
   };
   const schedule = () => { if (!drawerFlush) drawerFlush = setTimeout(flush, 120); };
   stream.addEventListener('log', (event) => {
@@ -2348,6 +2405,18 @@ async function action(name, data, element) {
       await refreshDriverDrawer(data.id, data.tab);
     } else if (name === 'driver-detail-refresh') {
       await refreshDriverDrawer(data.id, data.tab);
+    } else if (name === 'dd-filter-level') {
+      ddFilter.logLevel = data.level;
+      const group = element.closest('.btn-group');
+      group?.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+      element.classList.add('active');
+      applyDrawerFilters();
+    } else if (name === 'dd-filter-dir') {
+      ddFilter.pktDir = data.dir;
+      const group = element.closest('.btn-group');
+      group?.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+      element.classList.add('active');
+      applyDrawerFilters();
     } else if (name === 'driver-detail-trace-start') {
       await api(`/api/v1/drivers/${encodeURIComponent(data.id)}/trace`, { method: 'POST', body: { duration_secs: 60 } });
       await refreshDriverDrawer(data.id, 'packets');

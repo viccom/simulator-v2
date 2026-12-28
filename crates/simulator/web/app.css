@@ -505,13 +505,13 @@ details.advanced .textarea { margin-top: 8px; min-height: 110px; font-family: va
 .scrim { position: fixed; inset: 0; z-index: 80; background: rgba(8, 17, 29, .46); backdrop-filter: blur(2px); opacity: 0; pointer-events: none; transition: opacity .16s ease; }
 .scrim.open { opacity: 1; pointer-events: auto; }
 .drawer {
-  position: fixed; top: 0; right: 0; bottom: 0; z-index: 90; width: min(80vw, 100vw);
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 90; width: min(70vw, 100vw);
   display: flex; flex-direction: column; background: #fff;
   box-shadow: -18px 0 44px rgba(8, 17, 29, .18);
   transform: translateX(102%); transition: transform .2s ease;
 }
-/* 窄屏（<720px）下 80vw 会挤掉内容，回落到整屏宽。 */
-@media (max-width: 720px) { .drawer { width: 100vw; } }
+/* 窄屏（<640px）下 70vw 会挤掉内容，回落到整屏宽。 */
+@media (max-width: 640px) { .drawer { width: 100vw; } }
 .drawer.open { transform: none; }
 .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 18px 13px; border-bottom: 1px solid var(--line-soft); }
 .drawer-head h2 { margin-top: 3px; font-size: 16px; font-weight: 680; }
@@ -611,3 +611,8 @@ details.advanced .textarea { margin-top: 8px; min-height: 110px; font-family: va
 .pkt-ts { margin-left: auto; }
 .dd-hex { display: block; font-family: var(--font-mono); font-size: 10px; color: var(--ink-2); word-break: break-all; line-height: 1.5; }
 .dd-ascii { display: block; font-size: 10px; color: var(--faint); word-break: break-all; }
+
+/* 抽屉内过滤器工具条（日志级别 / 报文方向 chips + 搜索），移植 rs-iot 实例详情抽屉语义。 */
+.dd-drawer .dd-filter { gap: 8px; align-items: center; }
+.dd-drawer .dd-filter .searchbox { flex: 1; min-width: 140px; }
+.dd-drawer .dd-filter .btn-group button { height: 26px; padding: 0 9px; font-size: 11px; }
