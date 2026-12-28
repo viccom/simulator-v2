@@ -158,8 +158,8 @@ fn ltm_modbus_trace_captures_fc3_rx_tx_exact_bytes() {
         Some(response.len().to_string().as_str())
     );
     assert_eq!(rx.fields.get("driver_id").map(String::as_str), Some("mb1"));
-    assert!(rx.fields.get("peer").is_some());
-    assert!(rx.fields.get("conn_id").is_some());
+    assert!(rx.fields.contains_key("peer"));
+    assert!(rx.fields.contains_key("conn_id"));
 }
 
 #[test]
