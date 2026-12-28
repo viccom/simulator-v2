@@ -281,6 +281,11 @@ path = "tests/driver_logs_e2e.rs"
 required-features = ["opcua", "s7", "eip", "fins"]
 
 [[test]]
+name = "trace_core"
+path = "tests/trace_core.rs"
+required-features = []
+
+[[test]]
 name = "hmi_adapter_e2e"
 path = "tests/hmi_adapter_e2e.rs"
 required-features = ["rest"]

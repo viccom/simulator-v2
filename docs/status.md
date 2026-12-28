@@ -13,7 +13,7 @@
 | 阻塞 | 无（T8.6 已于 D109 修复，T8.2 的 Modbus 档阻塞解除）。 |
 | 最近代码提交 | M7：`c23d97c` 设计批准 + D89–D94（T7.0）、`95a5564` C1+C5（T7.1）、`b51b997` C2+C3+C6（T7.2）、`9567551` C4+C7（T7.3）、`8361993` 配置 CRUD + 内嵌控制台（T7.4–T7.6）、`5eb681a` M7 收口与全量门禁、`8ac3848` 总览计数、`6198327` 地址耗尽 422、`6781b83` 契约缺口 + 浏览器验收、`44b944f` 控制台视觉稿落地。M6-B：`0c54436` M5 示例 + D84；`093d0bc` 边界补测 + D82/D83；`3a286be` REST T6.2；`6a3bc3d` EIP T6.13；`0821b68` S7 `cpu_state` + T6.12；`3955ab7` IEC104 非数值映射 + SQ。M6-A：`346647b`、`6ee63fb`。M5：`376ffad` IEC101、`8203a25` PMU、`d41fa61` S7、`7ea0d26` EIP、`f0dc3f4` MELSEC、`1210f9a` FINS、`2781328` DLMS、`981dc64` RTU、`52eead5` migration、`6a8afb2` type library |
 | 门禁 | **D125（2026-12-21）**：`just gate` **EXIT=0**（392 passed）；`io_tcp` 13 / `io_udp` 3 / `io_serial` 2 / `config_validation` 6。<br>↓ 上一条：<br>**D116（2026-12-19）**：vendor 发布节拍修复；`just gate` **EXIT=0**；`opcua_publish_cadence` 250/250；跨仓 1K/10K/100K 全部 100.0000%。<br>↓ 上一条：<br>**D115（2026-12-19）**：T8.2 压测落表 + 加载期修复；`just gate` **EXIT=0**（`iec_map_scale` 2 + `protocol_map_scale` 4 + `iec104_flow` 12 全绿）；`bench.py smoke` 18 种夹具 check 通过。<br>↓ 上一条：<br>**D114（2026-12-19）**：vendor 采样器修复；`just gate` EXIT=0；100K reads 100%、`queue_size=10` 通知 99.8%。 |
-| 最新任务 | **LTM-4 高风险库管协议详细日志 done（2026-12-28）**：OPC UA 写回调、S7 DataStore 读写、EIP 生命周期/写回、FINS 生命周期/错误日志进入 `target=simulator::driver` ring；`driver_logs_e2e` 4/4，既有 S7/EIP/OPC UA/FINS e2e 全绿。LTM-5 继续。 |
+| 最新任务 | **LTM-5 Trace 核心 done（2026-12-28）**：`TraceRegistry`/`TraceState`/`TraceKind`/`Dir`、4096 截断、`total_len`、DLT645 字节脱敏、同步 dump + Tokio `TraceIo`；`trace_core` 7/7。LTM-6 继续。 |
 
 ### 2026-12-20 / 光伏与净水昼夜相位改取本机本地时间（done）
 
@@ -195,6 +195,13 @@
 | T4.4 M4 gate | done | `just gate-full` + 特征矩阵 + 四协议 smoke |
 
 ## 5. 进度日志
+
+### 2026-12-28 / LTM-5 Trace 核心（done）
+
+- 新增 `observability/trace.rs`：按 `driver_id` 的 `TraceRegistry`、惰性 `TraceState` TTL、`TraceKind::{Raw,None}`、`Dir::{Tx,Rx}`、`TraceContext`。
+- `dump` 未激活时零格式化快速返回；激活后写 `target=io_trace` 的 `LogEntry`，hex 大写空格分隔，单条上限 4096，原始长度走 `total_len`。
+- 提供 `redact_bytes`（字节串全出现置 0）、`TraceIo<T>`（tokio AsyncRead/AsyncWrite）与 `write_all_redacted`（真实写原始、dump 脱敏副本）。
+- TDD：先红 `E0432`（trace 符号不存在），完成后 `trace_core` 7/7；覆盖 TTL、关闭态 no-op、hex、4096/total_len、DLT645 脱敏、trace_kind、TraceIo 双向。详见 `verification.md`。
 
 ### 2026-12-28 / LTM-4 高风险库管协议详细日志（done）
 

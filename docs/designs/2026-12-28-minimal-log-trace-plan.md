@@ -1,6 +1,6 @@
 # simulator-v2 最小日志环与四从站报文 Trace 实施方案
 
-> 状态：实施中；LTM-1/LTM-2/LTM-3/LTM-4 已实施（2026-12-28），其余任务未实施
+> 状态：实施中；LTM-1/LTM-2/LTM-3/LTM-4/LTM-5 已实施（2026-12-28），其余任务未实施
 > 基线：`simulator-v2` HEAD `22285f2`
 > 范围：最小可用（MVS），不是完整 `rs-iot` 可观测面等价物
 > 参考：`rs-iot/src/log_ringbuffer.rs`、`rs-iot/src/io_trace.rs`、`rs-iot/docs/reference/rest-api.md` §4.10
@@ -460,7 +460,7 @@ DELETE /api/v1/drivers/{id}/trace
 | LTM-2 | ring layer、日志 REST、可观测 SSE | LTM-1 | done（2026-12-28；目标 e2e + workspace clippy） |
 | LTM-3 | `ctx:log` 结构化 | LTM-2 | done（2026-12-28；ctx_log_e2e 3/3） |
 | LTM-4 | 高风险库管协议详细日志 + 其余基础日志 | LTM-2、LTM-3 | done（2026-12-28；driver_logs_e2e 4/4） |
-| LTM-5 | Trace 核心 | LTM-2 | todo |
+| LTM-5 | Trace 核心 | LTM-2 | done（2026-12-28；trace_core 7/7） |
 | LTM-6 | Trace API、driver status、loopback 防护 | LTM-2、LTM-5 | todo |
 | LTM-7 | Modbus TCP raw trace | LTM-6 | todo |
 | LTM-8 | IEC104 raw trace | LTM-6 | todo |

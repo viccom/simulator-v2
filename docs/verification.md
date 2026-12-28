@@ -4783,3 +4783,28 @@ exit 0
 结论：pass（功能与回归）。**TDD 诚实缺口**：LTM-4 的 e2e 与日志实现同批落地，未单独保留
 “日志缺失时 ring 为空”的 red 输出；这是本任务记录缺口，不把绿灯冒充先红后绿。
 未覆盖：OPC UA/S7/EIP raw hex；EIP 上游库无连接回调；DLMS/DLT645 口令完整 payload 不在本任务日志中输出。
+
+### 2026-12-28 / LTM-5 Trace 核心（MVS）
+
+**范围**：`TraceRegistry`/`TraceState`、`TraceKind`/`Dir`/`dump`/`hex`/`redact_bytes`、
+Tokio `TraceIo`。不接 trace API，也不落任何协议从站。
+
+**红灯**
+
+```text
+$ cargo test -j 2 -p simulator --test trace_core
+error[E0432]: unresolved imports `simulator::observability::dump`, `...::TraceRegistry`
+```
+
+**绿灯**
+
+```text
+$ cargo test -j 2 -p simulator --test trace_core
+running 7 tests ... test result: ok. 7 passed; 0 failed
+# activates_and_expires_lazily / inactive_dump_is_noop / hex_is_space_separated_uppercase /
+# caps_at_4096_and_keeps_total_len / redacts_dlt645_password_bytes /
+# trace_kind_serializes_raw_none / trace_io_dumps_tx_and_rx
+```
+
+结论：pass。trace 关闭时 `dump` 只查一次 registry；4096 截断、`total_len` 与脱敏契约已 pin。
+未覆盖：HTTP trace API、驱动 `trace_kind`、四从站接入（LTM-6/LTM-7–LTM-10）。
