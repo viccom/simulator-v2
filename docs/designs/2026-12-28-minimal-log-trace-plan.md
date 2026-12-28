@@ -463,7 +463,7 @@ DELETE /api/v1/drivers/{id}/trace
 | LTM-5 | Trace 核心 | LTM-2 | done（2026-12-28；trace_core 7/7） |
 | LTM-6 | Trace API、driver status、loopback 防护 | LTM-2、LTM-5 | done（2026-12-28；trace_api_e2e 4/4） |
 | LTM-7 | Modbus TCP raw trace | LTM-6 | done（2026-12-28；trace_modbus_e2e 2/2） |
-| LTM-8 | IEC104 raw trace | LTM-6 | todo |
+| LTM-8 | IEC104 raw trace | LTM-6 | done（2026-12-28；trace_iec104_e2e 2/2） |
 | LTM-9 | PMU raw trace | LTM-6 | todo |
 | LTM-10 | DLT645 raw trace（TCP + 串口） | LTM-6 | todo |
 | LTM-11 | 最小控制台 | LTM-2、LTM-6、LTM-7–LTM-10（至少一个） | todo |

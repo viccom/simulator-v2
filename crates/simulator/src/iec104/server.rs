@@ -43,6 +43,7 @@ use crate::driver::{
     DriverCtx, DriverError, DriverResult, DriverState, DriverStatus, ProtocolDriver,
 };
 use crate::iec104::{asdu, link};
+use crate::observability::{dump, Dir, TraceContext, TraceRegistry};
 use crate::simulation::SimulationState;
 
 /// Cause-of-transmission pseudo codes for a rejected-but-plausible command:
@@ -223,6 +224,8 @@ impl ProtocolDriver for Iec104Server {
         self.last_error = None;
         let map = self.map.clone();
         let state = ctx.state;
+        let trace = state.trace();
+        let driver_id = self.driver_id.clone();
         let config = Config {
             max_connections: self.max_connections,
             push_ms: self.push_ms,
@@ -242,7 +245,16 @@ impl ProtocolDriver for Iec104Server {
                 )
             })?;
         self.task = Some(runtime.spawn(async move {
-            run_server(tokio_listener, map, state, config, stop_rx).await;
+            run_server(
+                tokio_listener,
+                map,
+                state,
+                config,
+                stop_rx,
+                trace,
+                driver_id,
+            )
+            .await;
         }));
         self.runtime = Some(runtime);
         Ok(())
@@ -339,6 +351,8 @@ async fn run_server(
     state: Arc<SimulationState>,
     config: Config,
     mut stop: watch::Receiver<bool>,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
     while !*stop.borrow() {
@@ -356,9 +370,14 @@ async fn run_server(
                 let state = state.clone();
                 let config = config.clone();
                 let stop = stop.clone();
+                let trace = trace.clone();
+                let driver_id = driver_id.clone();
                 tokio::spawn(async move {
                     let _guard = guard;
-                    let _ = serve_connection(stream, addr, map, state, config, stop).await;
+                    let _ = serve_connection(
+                        stream, addr, map, state, config, stop, trace, driver_id,
+                    )
+                    .await;
                 });
             }
         }
@@ -380,6 +399,8 @@ async fn serve_connection(
     state: Arc<SimulationState>,
     config: Config,
     stop: watch::Receiver<bool>,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
 ) -> anyhow::Result<()> {
     let (reader, writer) = stream.into_split();
     let shared = Arc::new(ConnShared {
@@ -390,14 +411,32 @@ async fn serve_connection(
         window_open: tokio::sync::Notify::new(),
     });
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<OutItem>();
+    let context = TraceContext::new("iec104")
+        .with_peer(addr.to_string())
+        .with_conn_id(addr.to_string());
     let writer_task = tokio::spawn(run_writer(
         writer,
         rx,
         shared.clone(),
         config.clone(),
         stop.clone(),
+        trace.clone(),
+        driver_id.clone(),
+        context.clone(),
     ));
-    let reader_result = run_reader(reader, map, state, config, stop, shared.clone(), tx).await;
+    let reader_result = run_reader(
+        reader,
+        map,
+        state,
+        config,
+        stop,
+        shared.clone(),
+        tx,
+        trace,
+        driver_id,
+        context,
+    )
+    .await;
     // Dropping the sender ends the writer's drain; a t1 escape inside the
     // writer already set `closed`, so both halves converge on teardown.
     shared.close();
@@ -474,6 +513,9 @@ async fn run_writer(
     conn: Arc<ConnShared>,
     config: Config,
     mut stop: watch::Receiver<bool>,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
+    context: TraceContext,
 ) {
     let k = config.flow.k;
     let t1 = config.flow.t1;
@@ -519,8 +561,13 @@ async fn run_writer(
         if let Some(item) = slot {
             parked = Some(item);
         }
-        if !out.is_empty() && sock.write_all(&out).await.is_err() {
-            break;
+        if !out.is_empty() {
+            if sock.write_all(&out).await.is_err() {
+                break;
+            }
+            if let Some(trace) = &trace {
+                dump(trace, &driver_id, Dir::Tx, &out, &context);
+            }
         }
         if escaped {
             eprintln!(
@@ -641,6 +688,9 @@ async fn run_reader(
     mut stop: watch::Receiver<bool>,
     conn: Arc<ConnShared>,
     tx: UnboundedSender<OutItem>,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
+    context: TraceContext,
 ) -> anyhow::Result<()> {
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
@@ -698,6 +748,9 @@ async fn run_reader(
                     Ok(n) => n,
                 };
                 last_rx = Instant::now();
+                if let Some(trace) = &trace {
+                    dump(trace, &driver_id, Dir::Rx, &chunk[..n], &context);
+                }
                 buffer.extend_from_slice(&chunk[..n]);
                 while let Some(frame) = link::take_next_apdu(&mut buffer) {
                     if !process_apdu(

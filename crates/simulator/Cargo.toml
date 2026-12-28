@@ -295,6 +295,11 @@ name = "trace_modbus_e2e"
 path = "tests/trace_modbus_e2e.rs"
 required-features = ["modbus"]
 
+[[test]]
+name = "trace_iec104_e2e"
+path = "tests/trace_iec104_e2e.rs"
+required-features = ["iec104"]
+
 
 [[test]]
 name = "hmi_adapter_e2e"

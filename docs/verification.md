@@ -4868,3 +4868,15 @@ running 2 tests ... test result: ok. 2 passed; 0 failed
 **TDD 诚实缺口**：本任务 hook 与 e2e 同批落地，未保留独立 RED；期间出现的失败是
 fixture（unit binding/FC 类型）和 socket 读帧错误，不能算 TDD 证据。功能绿灯有效，
 但不把该过程冒充先红后绿。
+
+### 2026-12-28 / LTM-8 IEC104 raw trace（MVS）
+
+**绿灯**
+
+```text
+$ cargo test -j 2 -p simulator --test trace_iec104_e2e
+running 2 tests ... test result: ok. 2 passed; 0 failed
+# STARTDT RX/TX frames with peer/conn_id；inactive emits none
+```
+
+**TDD 诚实缺口**：hook 与 e2e 同批落地，未保留独立 RED；不把 fixture 调试失败冒充 TDD。
