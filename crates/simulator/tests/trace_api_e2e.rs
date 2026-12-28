@@ -265,6 +265,24 @@ fn packet_count(observability: &simulator::observability::Observability, driver_
         .len()
 }
 
+/// A face records the Tx dump *after* `write_all`, so the client can hold the
+/// reply one step before the ring does. Poll with a bound instead of asserting
+/// on the count the instant the socket read returns.
+fn wait_for_packets(
+    observability: &simulator::observability::Observability,
+    driver_id: &str,
+    want: usize,
+) -> usize {
+    for _ in 0..100 {
+        let count = packet_count(observability, driver_id);
+        if count >= want {
+            return count;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    packet_count(observability, driver_id)
+}
+
 /// A config apply rebuilds the simulation, and the fresh `SimulationState` must
 /// carry the process trace registry: drivers resolve the registry through the
 /// state they were started with, so an un-injected state turns every raw trace
@@ -303,7 +321,7 @@ async fn ltm_trace_survives_a_config_apply() {
     let response = modbus_roundtrip(&bind);
     assert_eq!(response.len(), 11, "FC4 must answer one register");
     assert_eq!(
-        packet_count(&observability, "mb1"),
+        wait_for_packets(&observability, "mb1", 2),
         2,
         "one apply must leave the trace registry wired to the new state"
     );
@@ -354,7 +372,7 @@ async fn ltm_trace_survives_a_config_apply_over_rest() {
         .unwrap_or_else(|error| error.into_inner())
         .observability();
     assert_eq!(
-        packet_count(&observability, "mb1"),
+        wait_for_packets(&observability, "mb1", 2),
         2,
         "trace must still capture after a REST config apply"
     );
