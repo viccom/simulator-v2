@@ -16,7 +16,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
-use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
+use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt as _;
 
 use sim_core::config::{Access, DriverCfg};
@@ -35,6 +35,8 @@ pub struct RestServer {
     listener: Option<TcpListener>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
+    /// 200 ms 值快照广播的停止句柄（H2：单点序列化，见 [`spawn_values_broadcaster`]）。
+    values_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl RestServer {
@@ -48,6 +50,7 @@ impl RestServer {
             listener: Some(listener),
             shutdown: None,
             task: None,
+            values_task: None,
         })
     }
 
@@ -72,12 +75,17 @@ impl RestServer {
             let manager = manager.lock().unwrap_or_else(|error| error.into_inner());
             (manager.observability(), manager.trace())
         };
+        // 容量 4：值快照是「最新覆盖」语义，慢消费者丢掉旧帧无妨（只需拿到最近一帧）。
+        let (values_tx, _) = tokio::sync::broadcast::channel(4);
         let app = router(Arc::new(AppState {
-            manager,
+            manager: manager.clone(),
             observability,
             trace,
             http: Arc::new(Mutex::new(HttpCounters::default())),
+            values_tx: values_tx.clone(),
         }));
+        // H2：单个后台任务每 200 ms 序列化一次快照并广播；各 SSE 连接只订阅，不再各自序列化。
+        self.values_task = Some(spawn_values_broadcaster(manager, values_tx));
         self.task = Some(tokio::spawn(async move {
             let served = axum::serve(
                 listener,
@@ -100,6 +108,9 @@ impl RestServer {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+        if let Some(task) = self.values_task.take() {
+            task.abort();
+        }
     }
 }
 
@@ -115,6 +126,8 @@ pub(crate) struct AppState {
     pub(crate) observability: Observability,
     pub(crate) trace: TraceRegistry,
     pub(crate) http: Arc<Mutex<HttpCounters>>,
+    /// 200 ms 值快照广播（H2 单点序列化）；`values_stream` 订阅它而非各自 `values_frame`。
+    pub(crate) values_tx: tokio::sync::broadcast::Sender<serde_json::Value>,
 }
 
 struct ApiError {
@@ -375,22 +388,42 @@ fn map_config_error(error: anyhow::Error) -> ApiError {
     ApiError::bad_request(error.to_string())
 }
 
+/// 200 ms 值快照单点序列化 + 广播（H2）。
+///
+/// 此前每个 `values_stream` 连接各自起 200 ms interval，并在共享 `DriverManager` 全局锁下
+/// 各自调 `values_frame` — N 个标签页 = N 次/200ms 全量序列化（154 点约 15 KB/帧）。
+/// 现在只有这一个任务序列化，订阅者只收已算好的帧；慢订阅者按 `broadcast` 语义丢旧帧。
+fn spawn_values_broadcaster(
+    manager: Arc<Mutex<DriverManager>>,
+    tx: tokio::sync::broadcast::Sender<serde_json::Value>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(200));
+        loop {
+            interval.tick().await;
+            let frame = {
+                let manager = manager.lock().unwrap_or_else(|error| error.into_inner());
+                values_frame(&manager)
+            };
+            // 无订阅者时 send 返回 Err（视作空操作），有订阅者但落后则丢旧帧。
+            let _ = tx.send(frame);
+        }
+    })
+}
+
 async fn values_stream(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>> {
-    let interval = tokio::time::interval(Duration::from_millis(200));
-    let manager = state.manager.clone();
-    let stream = IntervalStream::new(interval).map(move |_| {
-        let frame = {
-            let manager = manager.lock().unwrap_or_else(|error| error.into_inner());
-            values_frame(&manager)
-        };
-        Ok::<_, std::convert::Infallible>(
+    let receiver = state.values_tx.subscribe();
+    let stream = BroadcastStream::new(receiver).filter_map(|message| match message {
+        Ok(frame) => Some(Ok::<_, std::convert::Infallible>(
             Event::default()
                 .event("values")
                 .json_data(frame)
                 .expect("values frame is serializable"),
-        )
+        )),
+        // 落后丢帧：值快照是最新覆盖语义，跳过即可，不等下一次。
+        Err(_) => None,
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }

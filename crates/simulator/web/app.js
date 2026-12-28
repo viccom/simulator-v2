@@ -694,7 +694,7 @@ async function renderDeviceDetail(id) {
       <td class="mono">${esc(variable.unit || '—')} <span class="muted">${variable.range ? esc(variable.range.join('–')) : ''}</span></td>
       <td>${sourceKind(variable.source) ? `<span class="tag">${esc('source · ' + sourceKind(variable.source))}</span>` : '<span class="faint">—</span>'}</td>
       <td><span class="origin ${esc(variable.origin)}">${esc(variable.origin)}</span></td>
-      <td class="right value-cell" data-device-cell="${esc(id)}.${esc(variable.id)}">${value ? esc(fmt(value.value)) : '—'}</td>
+      <td class="right value-cell" data-device-cell data-device-var="${esc(variable.id)}">${value ? esc(fmt(value.value)) : '—'}</td>
       <td><div class="cell-actions">${writable ? `<button class="btn sm" data-action="write-value" data-device="${esc(id)}" data-variable="${esc(variable.id)}">写值</button>` : ''}<button class="btn icon" data-action="variable-edit" data-type="${esc(device.type)}" data-variable="${esc(variable.id)}" aria-label="编辑" title="编辑">${icon('i-edit')}</button></div></td>
     </tr>`;
   }).join('');
@@ -740,7 +740,7 @@ async function renderDeviceDetail(id) {
             ${(data.effective_variables || []).map((variable) => {
               const value = values[variable.id];
               const writable = variable.owner === 'client' && variable.access === 'RW' && device.enabled;
-              return `<div class="kv"><span class="k mono">${esc(variable.id)}</span><span class="v"><span class="value-cell" data-device-value="${esc(id)}.${esc(variable.id)}">${value ? esc(fmt(value.value)) : '—'}</span> ${esc(variable.unit || '')} <span data-device-quality="${esc(id)}.${esc(variable.id)}">${value ? qualityStatus(value.quality, value.quality) : ''}</span>${writable ? ` <button class="btn sm offset-left" data-action="write-value" data-device="${esc(id)}" data-variable="${esc(variable.id)}">写值</button>` : ''}</span></div>`;
+              return `<div class="kv"><span class="k mono">${esc(variable.id)}</span><span class="v"><span class="value-cell" data-device-value data-device-var="${esc(variable.id)}">${value ? esc(fmt(value.value)) : '—'}</span> ${esc(variable.unit || '')} <span data-device-quality data-device-var="${esc(variable.id)}">${value ? qualityStatus(value.quality, value.quality) : ''}</span>${writable ? ` <button class="btn sm offset-left" data-action="write-value" data-device="${esc(id)}" data-variable="${esc(variable.id)}">写值</button>` : ''}</span></div>`;
             }).join('') || '<div class="caption">无变量。</div>'}
             <div class="inline-note info mt-8">${icon('i-clock')}<span>仅 owner=client && access=RW 且设备启用时显示写值入口。提交前做类型/范围提示，服务端回执为准。</span></div>
           </div>
@@ -1125,8 +1125,8 @@ function liveRowHtml(device, values, variable) {
   const writable = variable.owner === 'client' && variable.access === 'RW' && device.enabled;
   return `<tr>
     <td><div class="cell-main mono">${esc(variable.id)}</div><div class="cell-sub">${esc(variable.kind || '')} · ${esc(variable.access)}</div></td>
-    <td><span class="live-value" data-value-cell="${esc(device.id)}.${esc(variable.id)}">${esc(fmt(value.value))}</span><span class="live-unit">${esc(variable.unit || '')}</span></td>
-    <td data-quality-cell="${esc(device.id)}.${esc(variable.id)}">${qualityStatus(value.quality, value.quality)}</td>
+    <td><span class="live-value" data-value-cell data-value-device="${esc(device.id)}" data-value-var="${esc(variable.id)}">${esc(fmt(value.value))}</span><span class="live-unit">${esc(variable.unit || '')}</span></td>
+    <td data-quality-cell data-quality-device="${esc(device.id)}" data-quality-var="${esc(variable.id)}">${qualityStatus(value.quality, value.quality)}</td>
     <td>${value.quality_reason ? `<span class="tag ${value.quality === 'bad' ? 'red' : 'amber'}">${esc(value.quality_reason)}</span>` : '<span class="faint">—</span>'}</td>
     <td class="ts">${esc(clock(value.source_ts))}</td>
     <td class="ts">${esc(clock(value.server_ts))}</td>
@@ -1174,39 +1174,65 @@ function renderLiveBody() {
   if (pager) pager.outerHTML = livePagerHtml(view);
 }
 
-function updateValueCells() {
-  for (const [device, variables] of Object.entries(state.values.devices || {})) {
-    for (const [variable, value] of Object.entries(variables)) {
-      const key = `${device}.${variable}`;
-      const cell = document.querySelector(`[data-value-cell="${CSS.escape(key)}"]`);
-      if (cell) {
-        cell.textContent = fmt(value.value);
-        cell.classList.remove('flash');
-        void cell.offsetWidth;
-        cell.classList.add('flash');
-      }
-      const quality = document.querySelector(`[data-quality-cell="${CSS.escape(key)}"]`);
-      if (quality) quality.innerHTML = qualityStatus(value.quality, value.quality);
+// 值单元格按 (设备,变量) 就地更新，不整页重绘；**只遍历当前 DOM 里实际存在的单元格**
+// （表按 LIVE_PAGE_SIZE 分页，可见行远少于全量点位），避免每帧对全部变量做 querySelector
+// （审查 H3：原实现每 200 ms 对所有设备所有变量逐个 querySelector，全量点位/多设备时是
+// 主要卡顿源）。flash 动画合并到下一帧统一触发，去掉逐格 `void offsetWidth` 的强制同步布局。
+let flashPending = false;
+function scheduleFlash(cells) {
+  if (flashPending) return;
+  flashPending = true;
+  requestAnimationFrame(() => {
+    flashPending = false;
+    for (const cell of cells) {
+      cell.classList.remove('flash');
+      cell.classList.add('flash');
     }
+  });
+}
+
+function updateValueCells() {
+  const flashed = [];
+  for (const cell of document.querySelectorAll('[data-value-cell]')) {
+    const value = state.values.devices?.[cell.dataset.valueDevice ?? '']?.[
+      cell.dataset.valueVar ?? ''
+    ];
+    if (!value) continue;
+    cell.textContent = fmt(value.value);
+    flashed.push(cell);
   }
+  for (const cell of document.querySelectorAll('[data-quality-cell]')) {
+    const value = state.values.devices?.[cell.dataset.qualityDevice ?? '']?.[
+      cell.dataset.qualityVar ?? ''
+    ];
+    if (!value) continue;
+    cell.innerHTML = qualityStatus(value.quality, value.quality);
+  }
+  scheduleFlash(flashed);
 }
 
 function updateDeviceValueCells(deviceId) {
   const values = state.values.devices?.[deviceId] || {};
-  for (const [variable, value] of Object.entries(values)) {
-    const key = `${deviceId}.${variable}`;
-    const tableCell = document.querySelector(`[data-device-cell="${CSS.escape(key)}"]`);
-    if (tableCell) tableCell.textContent = fmt(value.value);
-    const sideCell = document.querySelector(`[data-device-value="${CSS.escape(key)}"]`);
-    if (sideCell) {
-      sideCell.textContent = fmt(value.value);
-      sideCell.classList.remove('flash');
-      void sideCell.offsetWidth;
-      sideCell.classList.add('flash');
-    }
-    const quality = document.querySelector(`[data-device-quality="${CSS.escape(key)}"]`);
-    if (quality) quality.innerHTML = qualityStatus(value.quality, value.quality);
+  const flashed = [];
+  const scope = document.getElementById('view');
+  if (!scope) return;
+  for (const cell of scope.querySelectorAll('[data-device-cell]')) {
+    const value = values[cell.dataset.deviceVar ?? ''];
+    if (!value) continue;
+    cell.textContent = fmt(value.value);
   }
+  for (const cell of scope.querySelectorAll('[data-device-value]')) {
+    const value = values[cell.dataset.deviceVar ?? ''];
+    if (!value) continue;
+    cell.textContent = fmt(value.value);
+    flashed.push(cell);
+  }
+  for (const cell of scope.querySelectorAll('[data-device-quality]')) {
+    const value = values[cell.dataset.deviceVar ?? ''];
+    if (!value) continue;
+    cell.innerHTML = qualityStatus(value.quality, value.quality);
+  }
+  scheduleFlash(flashed);
 }
 
 function livePanelHead() {
@@ -1264,6 +1290,26 @@ async function renderLive() {
 
 /* ---------- logs ---------- */
 
+function logRowHtml(entry) {
+  const fields = Object.entries(entry.fields || {}).map(([key, value]) => `<span><strong>${esc(key)}</strong>=${esc(value)}</span>`).join('');
+  const level = String(entry.level || '').toLowerCase();
+  return `<div class="log-row"><span class="log-time" title="${esc(entry.ts || '')}">${esc(entry.ts || '')}</span><span class="log-level ${esc(level)}">${esc(entry.level || '')}</span><span class="log-target" title="${esc(entry.target || '')}">${esc(entry.target || '')}</span><span class="log-message">${esc(entry.message || '')}</span><span class="log-fields">${fields}</span></div>`;
+}
+
+// 日志页 SSE 增量：**不再每条事件全量重取 + 整表重建**（审查 M1——报文 trace 打开时事件密集，
+// 原实现对每条事件 renderLogs() 会重拉 200 条并重建整个视图，直接卡死）。
+// 现在把新条目 prepend 到列表并把列表裁到 200 行；重取仅在「进入页面 / 改过滤 / 手动刷新」时发生。
+const LOG_LIST_MAX = 200;
+function appendLogRows(entries) {
+  const list = $('#log-list');
+  if (!list || !entries.length) return;
+  const html = entries.map(logRowHtml).join('');
+  list.insertAdjacentHTML('afterbegin', html);
+  while (list.childElementCount > LOG_LIST_MAX) list.removeChild(list.lastElementChild);
+  const count = $('#log-count');
+  if (count) count.textContent = String(list.childElementCount);
+}
+
 async function renderLogs() {
   const params = new URLSearchParams({ limit: '200' });
   for (const [key, value] of Object.entries(state.logFilter)) {
@@ -1271,11 +1317,7 @@ async function renderLogs() {
   }
   const logs = await api(`/api/v1/logs/recent?${params.toString()}`);
   state.logs = Array.isArray(logs) ? logs : [];
-  const rows = state.logs.map((entry) => {
-    const fields = Object.entries(entry.fields || {}).map(([key, value]) => `<span><strong>${esc(key)}</strong>=${esc(value)}</span>`).join('');
-    const level = String(entry.level || '').toLowerCase();
-    return `<div class="log-row"><span class="log-time" title="${esc(entry.ts || '')}">${esc(entry.ts || '')}</span><span class="log-level ${esc(level)}">${esc(entry.level || '')}</span><span class="log-target" title="${esc(entry.target || '')}">${esc(entry.target || '')}</span><span class="log-message">${esc(entry.message || '')}</span><span class="log-fields">${fields}</span></div>`;
-  }).join('');
+  const rows = state.logs.map(logRowHtml).join('');
   view.innerHTML = `
     <div class="page-head"><div><div class="eyebrow">Diagnostics / Logs</div><h1>日志</h1><div class="page-sub">最近 200 条结构化日志 · 过滤先于 limit · CSV 目标名可直接定位 io_trace</div></div><div class="page-actions"><button class="btn" data-action="logs-refresh">${icon('i-refresh')}刷新</button></div></div>
     <div class="toolbar">
@@ -1284,7 +1326,8 @@ async function renderLogs() {
       <input class="input" id="log-driver-filter" placeholder="driver_id" value="${esc(state.logFilter.driver_id)}">
       <span class="caption">实时流 <span class="mono">/api/v1/observability/stream</span></span>
     </div>
-    <section class="panel"><div class="panel-head"><div class="panel-title"><h2>最近日志</h2><span class="count">${state.logs.length}</span></div><div class="panel-sub">target=io_trace 时显示报文条目；同一条目可在驱动详情中按 driver_id 过滤。</div></div>${rows ? `<div class="log-list">${rows}</div>` : empty('暂无日志。')}</section>`;
+    <section class="panel"><div class="panel-head"><div class="panel-title"><h2>最近日志</h2><span class="count" id="log-count">${state.logs.length}</span></div><div class="panel-sub">target=io_trace 时显示报文条目；同一条目可在驱动详情中按 driver_id 过滤。</div></div><div class="log-list" id="log-list">${rows}</div></section>`;
+  if (!rows) $('#log-list').innerHTML = empty('暂无日志。');
   $('#log-level-filter').value = state.logFilter.level;
   $('#log-level-filter').addEventListener('change', (event) => { state.logFilter.level = event.target.value; renderLogs().catch(fail); });
   for (const [id, key] of [['log-target-filter', 'target'], ['log-driver-filter', 'driver_id']]) {
@@ -1293,8 +1336,31 @@ async function renderLogs() {
   if (!state.es.logs) {
     const stream = new EventSource('/api/v1/observability/stream?types=log,packet');
     state.es.logs = stream;
-    stream.addEventListener('log', () => { if (routeParts()[0] === 'logs') renderLogs().catch(fail); });
-    stream.addEventListener('packet', () => { if (routeParts()[0] === 'logs') renderLogs().catch(fail); });
+    // 增量 + 节流（审查 M1）。`log` 事件载荷是日志行 → 直接 prepend；`packet` 事件载荷是
+    // 报文（非日志行）→ 合并成一次节流重取（≤10/s），不再每条事件都重取。
+    let pending = [];
+    let needRefetch = false;
+    let flushTimer = null;
+    const flush = () => {
+      flushTimer = null;
+      if (routeParts()[0] !== 'logs') { pending = []; needRefetch = false; return; }
+      if (needRefetch) { needRefetch = false; pending = []; renderLogs().catch(fail); return; }
+      // 列表与 `/logs/recent` 都是最新在顶；pending 按到达顺序 push（旧→新），
+      // 反转后 prepend 才能让最新的一条落在最上。
+      appendLogRows(pending.slice().reverse());
+      pending = [];
+    };
+    const schedule = () => { if (!flushTimer) flushTimer = setTimeout(flush, 100); };
+    stream.addEventListener('log', (event) => {
+      if (routeParts()[0] !== 'logs') return;
+      try { pending.push(JSON.parse(event.data)); } catch { return; }
+      schedule();
+    });
+    stream.addEventListener('packet', () => {
+      if (routeParts()[0] !== 'logs') return;
+      needRefetch = true;
+      schedule();
+    });
   }
 }
 

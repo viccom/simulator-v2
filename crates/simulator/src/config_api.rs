@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Json;
 use axum::Router;
@@ -117,60 +117,161 @@ fn web_enabled(state: &AppState) -> bool {
     lock_manager(state).model().rest.enable_web
 }
 
-async fn index(State(state): State<Arc<AppState>>) -> Response {
+async fn index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !web_enabled(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    with_web_headers(Html(INDEX_HTML)).into_response()
+    serve_static("text/html; charset=utf-8", INDEX_HTML, &headers)
 }
 
-async fn app_js(State(state): State<Arc<AppState>>) -> Response {
+async fn app_js(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !web_enabled(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    with_web_headers((
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        APP_JS,
-    ))
-    .into_response()
+    serve_static("application/javascript; charset=utf-8", APP_JS, &headers)
 }
 
-async fn app_css(State(state): State<Arc<AppState>>) -> Response {
+async fn app_css(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !web_enabled(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    with_web_headers(([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)).into_response()
+    serve_static("text/css; charset=utf-8", APP_CSS, &headers)
 }
 
 /// The generation tracker, kept in its own module so the ordering rule it
 /// implements is unit-testable under `node --test` without a DOM. The console
 /// imports it as a real ES module (`script-src 'self'` still applies).
-async fn generation_js(State(state): State<Arc<AppState>>) -> Response {
+async fn generation_js(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !web_enabled(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    with_web_headers((
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
+    serve_static(
+        "application/javascript; charset=utf-8",
         GENERATION_JS,
-    ))
-    .into_response()
+        &headers,
+    )
 }
 
-fn with_web_headers(response: impl IntoResponse) -> Response {
-    let mut response = response.into_response();
-    response.headers_mut().insert(
+/// FNV-1a（与项目其他处的轻量哈希一致，无新依赖）：内容哈希 ETag 用。
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// 静态资源统一响应：CSP + `Cache-Control: no-cache` + 内容哈希 ETag + gzip 协商。
+///
+/// 三个问题在这里一并收敛（审查 H1，2026-12-28）：
+/// - 此前**无任何缓存头** → 每次加载全量重传 ~195 KB；现补 `no-cache` + 内容 ETag，
+///   重复导航命中 `If-None-Match` 即 304（不重传体）。
+/// - **不用 `immutable`**：`/assets/app.js` 是固定 URL（非内容哈希名），标 immutable 会让
+///   重新部署后浏览器长期持旧 JS；`no-cache`（可缓存但每次校验）才是固定 URL 的正确语义。
+/// - 文本资源支持 **gzip**（Accept-Encoding 含 gzip 且体积值得时），`app.js` ~147 KB → ~35 KB。
+///
+/// gzip 结果按内容哈希缓存于进程内 `OnceLock<Mutex<HashMap>>`（编译期常量，条目极少）。
+fn serve_static(
+    content_type: &'static str,
+    body: &'static str,
+    req_headers: &HeaderMap,
+) -> Response {
+    let bytes = body.as_bytes();
+    let etag = format!("\"{}-{:016x}\"", bytes.len(), fnv1a64(bytes));
+
+    // 条件请求：命中 ETag 直接 304（不带体）。304 也带 Vary 以免缓存串味。
+    if req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(',').any(|token| token.trim() == etag))
+    {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        let headers = response.headers_mut();
+        headers.insert(
+            header::ETAG,
+            HeaderValue::from_str(&etag).expect("etag is ASCII"),
+        );
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        add_csp(headers);
+        return response;
+    }
+
+    let gzip_ok = accepts_gzip(req_headers) && bytes.len() >= 1024;
+    let (payload, encoding) = if gzip_ok {
+        (gzip_bytes(bytes), Some("gzip"))
+    } else {
+        (bytes.to_vec(), None)
+    };
+
+    let mut response = payload.into_response();
+    {
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        headers.insert(
+            header::ETAG,
+            HeaderValue::from_str(&etag).expect("etag is ASCII"),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        if let Some(enc) = encoding {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(enc));
+        }
+        add_csp(headers);
+    }
+    response
+}
+
+/// `Accept-Encoding` 是否接受 gzip（含 `*` 兜底）。
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|part| {
+                let token = part.trim().split(';').next().unwrap_or("").trim();
+                token.eq_ignore_ascii_case("gzip") || token == "*"
+            })
+        })
+}
+
+/// gzip 压缩（进程内按内容一次性缓存，键为内容哈希）。
+fn gzip_bytes(body: &'static [u8]) -> Vec<u8> {
+    use std::io::Write;
+    let key = fnv1a64(body);
+    if let Some(hit) = gzip_cache().lock().expect("gzip cache").get(&key) {
+        return hit.clone();
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(body)
+        .expect("gzip write into Vec cannot fail");
+    let out = encoder
+        .finish()
+        .expect("gzip finalize into Vec cannot fail");
+    gzip_cache()
+        .lock()
+        .expect("gzip cache")
+        .insert(key, out.clone());
+    out
+}
+
+/// 进程内 gzip 结果缓存（编译期常量资源，条目 ≤ 3）。
+fn gzip_cache() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Vec<u8>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, Vec<u8>>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 控制台 CSP（`script-src 'self'` 允许同源 ES module，禁止行内脚本）。
+fn add_csp(headers: &mut HeaderMap) {
+    headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        header::HeaderValue::from_static(
+        HeaderValue::from_static(
             "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'",
         ),
     );
-    response
 }
 
 async fn protocols(State(state): State<Arc<AppState>>) -> Response {

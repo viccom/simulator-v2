@@ -25,6 +25,7 @@ snap7-server = { workspace = true, optional = true }
 dlms-cosem-kit = { workspace = true, optional = true }
 ethernetip-logix = { workspace = true, optional = true }
 ethernetip-connections = { workspace = true, optional = true }
+flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"], optional = true }
 
 [lib]
 path = "src/lib.rs"
@@ -365,7 +366,7 @@ melsec = []
 fins = []
 dlms = ["dep:dlms-cosem-kit"]
 dlt645 = ["dep:serialport"]
-rest = ["dep:axum", "dep:tokio-stream"]
+rest = ["dep:axum", "dep:tokio-stream", "dep:flate2"]
 lua = ["dep:sim-lua"]
 # D124: opt-in client IO for device scripts. TCP/UDP are always compiled into
 # sim-lua; only the serial face costs a dependency, so it stays a separate
