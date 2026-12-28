@@ -459,7 +459,7 @@ DELETE /api/v1/drivers/{id}/trace
 | LTM-1 | 日志配置、`LogEntry`、日志环 | LTM-0 | done（2026-12-28；`just gate`） |
 | LTM-2 | ring layer、日志 REST、可观测 SSE | LTM-1 | done（2026-12-28；目标 e2e + workspace clippy） |
 | LTM-3 | `ctx:log` 结构化 | LTM-2 | done（2026-12-28；ctx_log_e2e 3/3） |
-| LTM-4 | 高风险库管协议详细日志 + 其余基础日志 | LTM-2、LTM-3 | done（2026-12-28；driver_logs_e2e 4/4） |
+| LTM-4 | 高风险库管协议详细日志 + 其余基础日志 | LTM-2、LTM-3 | done（2026-12-28；旧提交 4b79170 复现 4/4 RED，修复后 4/4 green） |
 | LTM-5 | Trace 核心 | LTM-2 | done（2026-12-28；trace_core 7/7） |
 | LTM-6 | Trace API、driver status、loopback 防护 | LTM-2、LTM-5 | done（2026-12-28；trace_api_e2e 4/4） |
 | LTM-7 | Modbus TCP raw trace | LTM-6 | todo |

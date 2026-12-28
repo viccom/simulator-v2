@@ -4751,6 +4751,20 @@ exit 0
 **范围**：OPC UA/S7/EIP 详细日志，RTU/IEC101/S7PPI/FINS/MELSEC/DLMS 生命周期/错误日志。
 不承诺 OPC UA/S7/EIP 的 socket 裸字节，不伪造 EIP 上游连接回调。
 
+**红灯（旧提交 `4b79170` 复现）**
+
+为补足 TDD 证据，在 `/tmp/simulator-v2-ltm4-red` 临时 worktree 检出旧提交
+`4b79170`，复制同一份 `driver_logs_e2e.rs` 与 Cargo test 条目后运行：
+
+```text
+$ cargo test -j 2 -p simulator --features "s7,eip,fins" --test driver_logs_e2e
+running 4 tests ... test result: FAILED. 0 passed; 4 failed
+# 旧实现仅输出 [s7] server listening / [eip] explicit tag server / [fins] UDP server；
+# ring 查询为空：opcua write、s7 write、eip server_start、fins server_start 全部失败。
+```
+
+临时 worktree 已删除；该 RED 只验证“日志缺失时测试会失败”，不修改主工作区。
+
 **绿灯**
 
 ```text
@@ -4780,8 +4794,7 @@ Finished `dev` profile ... (仅既有 iec104sim-core rustls deprecated 告警)
 exit 0
 ```
 
-结论：pass（功能与回归）。**TDD 诚实缺口**：LTM-4 的 e2e 与日志实现同批落地，未单独保留
-“日志缺失时 ring 为空”的 red 输出；这是本任务记录缺口，不把绿灯冒充先红后绿。
+结论：pass（TDD 先红后绿 + 功能回归）。旧提交 RED 4/4、修复提交绿 4/4；没有把绿灯冒充先红后绿。
 未覆盖：OPC UA/S7/EIP raw hex；EIP 上游库无连接回调；DLMS/DLT645 口令完整 payload 不在本任务日志中输出。
 
 ### 2026-12-28 / LTM-5 Trace 核心（MVS）

@@ -216,7 +216,8 @@
 - S7：`DataStore::on_read` 逐次 DEBUG；写回调 INFO 带 `area/db/start/count`，映射点回写带 `device_id`/`variable`/`result`；启动/停止/错误进 ring。
 - EIP：显式 tag/Class 1 生命周期与写回进 ring；第三方 `ethernetip_*` target 日志保留，未伪造 socket 回调。
 - 其余从站：RTU/IEC101/S7PPI/FINS/MELSEC/DLMS 补 server_start/server_stop/错误日志；FINS 增加真实 bind 失败错误断言。
-- 验证：`driver_logs_e2e` 4/4；`s7_e2e` 1、`eip_e2e` 1、`fins_e2e` 3、`opcua_e2e` 3、S7/EIP image 单测 4+3；full-feature `clippy -D warnings` 通过。**TDD 缺口**：本任务 e2e 与日志接入同批补齐，未保留独立的 red 输出；后续任务继续严格要求先红。详见 `verification.md`。
+- TDD：已在临时 worktree 的旧提交 `4b79170` 上复跑同一 `driver_logs_e2e`，4/4 全部失败（旧实现只输出 `[s7]/[eip]/[fins]` eprintln，ring 为空），随后在修复提交上 4/4 绿；RED 证据见 `verification.md`。
+- 验证：`driver_logs_e2e` 4/4；`s7_e2e` 1、`eip_e2e` 1、`fins_e2e` 3、`opcua_e2e` 3、S7/EIP image 单测 4+3；full-feature `clippy -D warnings` 通过。
 
 ### 2026-12-28 / LTM-3 `ctx:log` 结构化（done）
 
