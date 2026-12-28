@@ -71,6 +71,14 @@ function esc(value) {
 // resolution here and keeps the live table readable.
 const MAX_DECIMALS = 4;
 
+// 协议从站「日志 / 报文」抽屉的容量上限（长时间 SSE 不无界增长，2026-12-28）。
+// 报文单条 hex 最多 ~12 KB（后端 MAX_DUMP_BYTES=4096），故报文行数上限远小于日志。
+const DRAWER_LOG_MAX = 200;
+const DRAWER_PACKET_MAX = 50;
+const INLINE_HEX_MAX = 1024; // 单条报文展示的 hex 字符上限（≈512 字节）
+const PENDING_LOG_MAX = 400; // flush 周期内 pending 缓冲上限（防高频堆积）
+const PENDING_PACKET_MAX = 120;
+
 function fmt(value) {
   if (value === null || value === undefined) return 'null';
   if (typeof value === 'number') return fmtNumber(value);
@@ -840,13 +848,15 @@ function hexToAscii(hex) {
 }
 
 /// 报文行（方向 / 长度 / 时间 / hex / ascii）——抽屉内紧凑展示，结构对齐 rs-iot v2 报文面。
+/// hex 超过 INLINE_HEX_MAX 字符时只渲染前段并标注省略（长帧不撑爆 DOM）。
 function packetRowHtml(entry) {
   const f = entry.fields || {};
   const dir = String(f.dir || '').toLowerCase();
   const total = Number(f.total_len);
-  const len = Number.isFinite(total) && total > 0 ? total : (f.hex ? f.hex.split(/\s+/).length : 0);
-  const shown = String(f.hex || '');
-  const truncated = Number.isFinite(total) && total > shown.split(/\s+/).length;
+  const full = String(f.hex || '');
+  const len = Number.isFinite(total) && total > 0 ? total : (full ? full.split(/\s+/).length : 0);
+  const shown = full.length > INLINE_HEX_MAX ? full.slice(0, INLINE_HEX_MAX) : full;
+  const moreBytes = shown === full ? 0 : (full.length - INLINE_HEX_MAX) / 3 | 0;
   return `<div class="dd-packet">
     <div class="dd-packet-head">
       <span class="pkt-dir ${dir}">${esc(dir ? dir.toUpperCase() : '—')}</span>
@@ -854,8 +864,8 @@ function packetRowHtml(entry) {
       ${f.pipe ? `<span class="pkt-pipe mono">${esc(f.pipe)}</span>` : ''}
       <span class="pkt-ts mono">${esc(clock(Date.parse(entry.ts) || 0))}</span>
     </div>
-    <code class="dd-hex">${esc(shown) || '—'}</code>
-    <span class="dd-ascii mono">${esc(hexToAscii(shown))}${truncated ? ' …' : ''}</span>
+    <code class="dd-hex">${esc(shown) || '—'}${moreBytes ? ` <span class="faint">… (+${moreBytes} B)</span>` : ''}</code>
+    <span class="dd-ascii mono">${esc(hexToAscii(shown))}${moreBytes ? ' …' : ''}</span>
   </div>`;
 }
 
@@ -908,8 +918,10 @@ async function openDriverDetailDrawer(id, tab = 'logs') {
 /// 拉取并渲染抽屉当前 tab 的快照。
 async function refreshDriverDrawer(id, tab) {
   if (tab === 'logs') {
-    const logs = await api(`/api/v1/logs/recent?driver_id=${encodeURIComponent(id)}&limit=200`).catch(() => []);
-    const rows = (Array.isArray(logs) ? logs : []).filter((e) => e.target !== 'io_trace');
+    // 后端排除 io_trace（报文面与日志面共用同一 ring；报文洪流会淹没日志，
+    // 故在**后端**按 exclude_target 排除，而非取回后再前端过滤——否则限流后日志被挤空）。
+    const logs = await api(`/api/v1/logs/recent?driver_id=${encodeURIComponent(id)}&exclude_target=io_trace&limit=${DRAWER_LOG_MAX}`).catch(() => []);
+    const rows = Array.isArray(logs) ? logs : [];
     const box = $('#dd-logs');
     if (box) box.innerHTML = rows.length ? rows.map(ddLogRowHtml).join('') : '<div class="faint dd-empty">暂无日志。</div>';
     return;
@@ -926,7 +938,7 @@ async function refreshDriverDrawer(id, tab) {
   }
   const [traceData, packets] = await Promise.all([
     api('/api/v1/trace').catch(() => ({ active: [] })),
-    api(`/api/v1/logs/recent?target=io_trace&driver_id=${encodeURIComponent(id)}&limit=200`).catch(() => []),
+    api(`/api/v1/logs/recent?target=io_trace&driver_id=${encodeURIComponent(id)}&limit=${DRAWER_PACKET_MAX}`).catch(() => []),
   ]);
   const active = (traceData.active || []).find((e) => e.driver_id === id);
   if (bar) {
@@ -944,6 +956,14 @@ async function refreshDriverDrawer(id, tab) {
 }
 
 /// 抽屉实时流：订阅 observability stream，按 driver_id 过滤，节流合入当前 tab。
+///
+/// 性能约束（长时间 SSE 不能无界增长，2026-12-28）：
+/// - **行数上限**：日志 200 行、报文 50 行（报文单条 hex 最多 ~12 KB，200 行最坏 2.4 MB DOM，
+///   故报文上限远小于日志）。超出即从尾部裁掉。
+/// - **hex 内联截断**：报文行 hex 超过 INLINE_HEX_MAX 字符时只渲染前段 + `… (+N B)` 提示，
+///   完整长度看头部 `total_len`；避免单条大帧撑爆 DOM。
+/// - **pending 防御上限**：flush 周期内若事件速率远高于渲染速率，pending 数组只保留**最新 N 条**，
+///   防止在两次 flush 之间无限堆积（丢弃的是中间旧帧，符合「最新覆盖」语义）。
 let drawerStream = null;
 let drawerPendingLogs = [];
 let drawerPendingPackets = [];
@@ -967,23 +987,35 @@ function startDrawerStream(id) {
     if (drawerPendingLogs.length && logsBox) {
       if (logsBox.querySelector('.dd-empty')) logsBox.innerHTML = '';
       logsBox.insertAdjacentHTML('afterbegin', drawerPendingLogs.slice().reverse().map(ddLogRowHtml).join(''));
-      while (logsBox.childElementCount > 200) logsBox.removeChild(logsBox.lastElementChild);
+      while (logsBox.childElementCount > DRAWER_LOG_MAX) logsBox.removeChild(logsBox.lastElementChild);
     }
     if (drawerPendingPackets.length && pktsBox) {
       if (pktsBox.querySelector('.dd-empty')) pktsBox.innerHTML = '';
       pktsBox.insertAdjacentHTML('afterbegin', drawerPendingPackets.slice().reverse().map(packetRowHtml).join(''));
-      while (pktsBox.childElementCount > 200) pktsBox.removeChild(pktsBox.lastElementChild);
+      while (pktsBox.childElementCount > DRAWER_PACKET_MAX) pktsBox.removeChild(pktsBox.lastElementChild);
     }
     drawerPendingLogs = []; drawerPendingPackets = [];
   };
   const schedule = () => { if (!drawerFlush) drawerFlush = setTimeout(flush, 120); };
   stream.addEventListener('log', (event) => {
     if (!liveOn()) return;
-    try { const e = JSON.parse(event.data); if (e.fields?.driver_id === id) { drawerPendingLogs.push(e); schedule(); } } catch { /* ignore */ }
+    try {
+      const e = JSON.parse(event.data);
+      if (e.fields?.driver_id !== id) return;
+      drawerPendingLogs.push(e);
+      if (drawerPendingLogs.length > PENDING_LOG_MAX) drawerPendingLogs.splice(0, drawerPendingLogs.length - PENDING_LOG_MAX);
+      schedule();
+    } catch { /* ignore */ }
   });
   stream.addEventListener('packet', (event) => {
     if (!liveOn()) return;
-    try { const e = JSON.parse(event.data); if (e.fields?.driver_id === id) { drawerPendingPackets.push(e); schedule(); } } catch { /* ignore */ }
+    try {
+      const e = JSON.parse(event.data);
+      if (e.fields?.driver_id !== id) return;
+      drawerPendingPackets.push(e);
+      if (drawerPendingPackets.length > PENDING_PACKET_MAX) drawerPendingPackets.splice(0, drawerPendingPackets.length - PENDING_PACKET_MAX);
+      schedule();
+    } catch { /* ignore */ }
   });
 }
 
@@ -1516,6 +1548,8 @@ async function renderLogs() {
     stream.addEventListener('log', (event) => {
       if (routeParts()[0] !== 'logs') return;
       try { pending.push(JSON.parse(event.data)); } catch { return; }
+      // 防御上限：flush 周期内只保留最新 N 条，防高频堆积（与抽屉同口径）。
+      if (pending.length > PENDING_LOG_MAX) pending.splice(0, pending.length - PENDING_LOG_MAX);
       schedule();
     });
     stream.addEventListener('packet', () => {

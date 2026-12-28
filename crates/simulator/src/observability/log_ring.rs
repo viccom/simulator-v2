@@ -41,6 +41,10 @@ pub struct LogQuery<'a> {
     pub driver_id: Option<&'a str>,
     /// Exact `fields.device_id`.
     pub device_id: Option<&'a str>,
+    /// Exclude an exact tracing target (e.g. `io_trace`), so a log view can
+    /// skip a packet flood sharing the same ring. `Some` target is dropped
+    /// before `limit`, otherwise a high-rate packet face starves the log view.
+    pub exclude_target: Option<&'a str>,
 }
 
 /// Bounded process-wide log ring.
@@ -100,6 +104,11 @@ impl LogRing {
             .filter(|entry| threshold.is_none_or(|rank| level_rank(&entry.level) <= rank))
             .filter(|entry| exact.is_none_or(|rank| level_rank(&entry.level) == rank))
             .filter(|entry| query.target.is_none_or(|target| entry.target == target))
+            .filter(|entry| {
+                query
+                    .exclude_target
+                    .is_none_or(|target| entry.target != target)
+            })
             .filter(|entry| field_matches(entry, "driver_id", query.driver_id))
             .filter(|entry| field_matches(entry, "device_id", query.device_id))
             .take(limit)
