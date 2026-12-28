@@ -5054,12 +5054,18 @@ GI 的 ASDU 少了 3 字节 IOA，`check_gi` 要求 body 恰为 IOA(3)+QOI(1)，
 IEC104 的 raw trace 仍有行为级覆盖（`trace_iec104_e2e` 2/2，逐 APDU 比对），
 **数值开销未测**。
 
-**顺带修掉的真实缺陷（由 CDP 验收暴露，非推演）**
+**顺带修掉的真实缺陷**
 
 - `apply_model` 重建的 `SimulationState` 没有带上进程级 trace registry：config apply
   之后**所有** raw trace 变成静默 no-op，直到重启。补 `set_trace` 注入，两级回归
   （`trace_survives_a_config_apply` 走 manager、`..._over_rest` 走 REST）。
-- 控制台 `panelHead` 的 `active` 被当成计数徽标传入，激活态样式从未生效。
+  **发现方式更正**：先前把它记成「CDP 验收暴露」是错的——`console-cdp.mjs` 从不发
+  config apply（全文无 `config/reload` / `PUT`），不可能触发这条路径。该修复由子 Agent
+  在 LTM-12 补口子时加入，其实际发现途径我没有证据，故不写。
+  缺陷本身已用变异测试证真（不是投机修复）：删掉 `set_trace` 那一行后
+  `trace_api_e2e` 得 `4 passed; 2 failed`，两条 config-apply 用例各自 panic；恢复后全绿。
+- 控制台 `panelHead` 的 `active` 被当成计数徽标传入，激活态样式从未生效
+  （这条确由 CDP 等 `.trace-panel.active` 超时暴露）。
 - `.log-row` 时间列 76px 装不下 RFC3339 时间戳，三列重叠溢出。
 - 四个 trace 从站没有任何进 ring 的 lifecycle 日志，最常见的 Modbus-only plant
   日志页整页空白；补齐四面 `server_start`/`server_stop`（DLT645 TCP + 串口两条 start 都覆盖）。

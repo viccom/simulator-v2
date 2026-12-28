@@ -199,7 +199,7 @@
 ### 2026-12-28 / LTM-12 开销基线、复核缺口收口与全量门禁（done）
 
 - 主线程复核退回三处过度声明并全部补齐：LTM-4 补旧提交 RED 复现、LTM-10 补 socat pty 串口 trace e2e、LTM-11 补真实 Chromium/CDP 交互验收。
-- CDP 验收暴露并修掉 4 个真缺陷：`apply_model` 未把 trace registry 注入新 `SimulationState`（config apply 后所有 raw trace 静默 no-op，两级回归覆盖）、控制台激活态样式挂钩失效、`.log-row` 时间列溢出、四个 trace 从站缺 lifecycle 日志（Modbus-only plant 日志页整页空白）。
+- 修掉 4 个真缺陷：`apply_model` 未把 trace registry 注入新 `SimulationState`（config apply 后所有 raw trace 静默 no-op；已用变异证真——删掉该行则 2 条回归 FAILED，发现途径无证据故不宣称）、控制台激活态样式挂钩失效、`.log-row` 时间列溢出、四个 trace 从站缺 lifecycle 日志（Modbus-only plant 日志页整页空白）；后三条由真实浏览器 CDP 暴露。
 - 吞吐基线（release/loopback/单客户端，13 次运行）：Modbus TCP 代价 6.3–18.1%（均值 11.5%）、PMU mgmt 4.5–26.4%（均值 11.2%）；摆动几乎全在 off 臂（PMU off 离散 33%），on 臂离散仅 8%。p50 稳定 +2~7 µs，**p99 在本机噪声内无法判定**。结论只给区间，不给精确百分比（详见 verification.md LTM-12 表）。
 - **IEC104 数值开销未测**：探针以「每请求一次完整 GI」为口径，修好 GI 报文后 off 臂仍挂 6m42s / CPU 1s（阻塞在 socket，非 trace 代码）；按调试熔断删除该探针而非留 landmine。行为级覆盖仍在（`trace_iec104_e2e` 2/2）。
 - `feature-matrix` 档首轮 `gate-full` EXIT=101：串口用例超时 panic 路径丢弃 `socat` 触发 `clippy::zombie_processes`；改为 panic 前 `kill()`+`wait()`，不用 `#[allow]` 压（那会真留僵尸）。
