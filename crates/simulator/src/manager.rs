@@ -205,6 +205,7 @@ impl DriverManager {
         let simulation = SimulationHandle::new(model.clone())?;
         let events = EventHub::new();
         let trace = TraceRegistry::new(observability.clone());
+        simulation.state().set_trace(trace.clone());
         let (drivers, registry) = match start_driver_set(&model, simulation.state(), &events) {
             Ok(set) => set,
             Err(error) => {

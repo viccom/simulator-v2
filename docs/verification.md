@@ -4852,3 +4852,19 @@ Finished `dev` profile ... exit 0
 
 结论：pass。Loopback 以 `ConnectInfo` 对端判定，`0.0.0.0`/LAN 对端不视为 loopback；
 纯谓词用单测覆盖，未在本机用非 loopback 地址做实际 HTTP 连接（未覆盖项）。
+
+### 2026-12-28 / LTM-7 Modbus TCP raw trace（MVS）
+
+**范围**：Modbus TCP `read`/`write_all` 边界的 RX/TX dump；关闭态不产生 packet。
+
+**绿灯**
+
+```text
+$ cargo test -j 2 -p simulator --test trace_modbus_e2e
+running 2 tests ... test result: ok. 2 passed; 0 failed
+# FC3 exact RX/TX hex + total_len + peer/conn_id；inactive emits none
+```
+
+**TDD 诚实缺口**：本任务 hook 与 e2e 同批落地，未保留独立 RED；期间出现的失败是
+fixture（unit binding/FC 类型）和 socket 读帧错误，不能算 TDD 证据。功能绿灯有效，
+但不把该过程冒充先红后绿。

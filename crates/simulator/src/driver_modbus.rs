@@ -24,6 +24,7 @@ use sim_core::write::{WriteError, WriteSource};
 use crate::driver::{
     DriverCtx, DriverError, DriverResult, DriverState, DriverStatus, ProtocolDriver,
 };
+use crate::observability::{dump, Dir, TraceContext, TraceRegistry};
 use crate::simulation::SimulationState;
 
 #[derive(Debug, Clone)]
@@ -165,6 +166,7 @@ impl ProtocolDriver for ModbusServer {
             .set_nonblocking(true)
             .map_err(|error| DriverError::Io(self.config.driver_id.clone(), error.to_string()))?;
         self.state = Some(ctx.state);
+        let trace = self.state.as_ref().and_then(|state| state.trace());
         self.stop = Arc::new(AtomicBool::new(false));
         self.driver_state = DriverState::Running;
         self.last_error = None;
@@ -174,10 +176,22 @@ impl ProtocolDriver for ModbusServer {
         let stop = self.stop.clone();
         let active = self.active.clone();
         let max_connections = self.config.max_connections;
+        let thread_driver_id = driver_id.clone();
         self.join = Some(
             thread::Builder::new()
                 .name(format!("modbus-{driver_id}"))
-                .spawn(move || accept_loop(listener, map, state, stop, active, max_connections))
+                .spawn(move || {
+                    accept_loop(
+                        listener,
+                        map,
+                        state,
+                        stop,
+                        active,
+                        max_connections,
+                        trace,
+                        thread_driver_id,
+                    )
+                })
                 .map_err(|error| DriverError::Io(driver_id, error.to_string()))?,
         );
         Ok(())
@@ -249,10 +263,12 @@ fn accept_loop(
     stop: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,
     max_connections: usize,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
 ) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
                 if active.fetch_add(1, Ordering::SeqCst) >= max_connections {
                     active.fetch_sub(1, Ordering::SeqCst);
                     drop(stream);
@@ -262,10 +278,12 @@ fn accept_loop(
                 let state = state.clone();
                 let stop = stop.clone();
                 let active = active.clone();
+                let trace = trace.clone();
+                let driver_id = driver_id.clone();
                 let _ = thread::Builder::new()
                     .name("modbus-conn".to_string())
                     .spawn(move || {
-                        serve_connection(stream, map, state, stop);
+                        serve_connection(stream, map, state, stop, trace, driver_id, peer);
                         active.fetch_sub(1, Ordering::SeqCst);
                     });
             }
@@ -282,15 +300,26 @@ fn serve_connection(
     map: Arc<ModbusMap>,
     state: Arc<SimulationState>,
     stop: Arc<AtomicBool>,
+    trace: Option<TraceRegistry>,
+    driver_id: String,
+    peer: std::net::SocketAddr,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let mut pending = Vec::with_capacity(512);
     let mut chunk = [0u8; 512];
+    let context = TraceContext::new("modbus")
+        .with_peer(peer.to_string())
+        .with_conn_id(peer.to_string());
     while !stop.load(Ordering::SeqCst) {
         match stream.read(&mut chunk) {
             Ok(0) => return,
-            Ok(read) => pending.extend_from_slice(&chunk[..read]),
+            Ok(read) => {
+                if let Some(trace) = &trace {
+                    dump(trace, &driver_id, Dir::Rx, &chunk[..read], &context);
+                }
+                pending.extend_from_slice(&chunk[..read]);
+            }
             Err(error)
                 if matches!(
                     error.kind(),
@@ -316,6 +345,9 @@ fn serve_connection(
             let response = respond(&frame, &map, &state);
             if stream.write_all(&response).is_err() {
                 return;
+            }
+            if let Some(trace) = &trace {
+                dump(trace, &driver_id, Dir::Tx, &response, &context);
             }
         }
     }

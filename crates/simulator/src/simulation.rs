@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,8 @@ use sim_core::quality::Quality;
 use sim_core::snapshot::Snapshot;
 use sim_core::value::Value;
 use sim_core::write::{WriteError, WriteRequest, WriteSource};
+
+use crate::observability::TraceRegistry;
 
 #[cfg(feature = "lua")]
 use sim_lua::runtime::LuaRuntime;
@@ -65,6 +67,10 @@ pub struct SimulationState {
     writes_rejected: AtomicU64,
     ticks: AtomicU64,
     loop_tick_ms: AtomicU64,
+    /// Process observability trace handle, injected by `DriverManager` after
+    /// the shared state is built. Direct driver test harnesses may leave it
+    /// empty; drivers must treat that as trace-disabled.
+    trace: OnceLock<TraceRegistry>,
 }
 
 impl SimulationState {
@@ -73,6 +79,18 @@ impl SimulationState {
             .read()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    /// Attach the process trace registry once. Returns false when a registry
+    /// was already installed.
+    pub fn set_trace(&self, trace: TraceRegistry) -> bool {
+        self.trace.set(trace).is_ok()
+    }
+
+    /// Trace registry shared by protocol drivers, if the host installed one.
+    #[must_use]
+    pub fn trace(&self) -> Option<TraceRegistry> {
+        self.trace.get().cloned()
     }
 
     pub fn value(&self, device: &str, variable: &str) -> Option<DataValue> {
@@ -296,6 +314,7 @@ impl SimulationHandle {
             writes_rejected: AtomicU64::new(0),
             ticks: AtomicU64::new(0),
             loop_tick_ms: AtomicU64::new(0),
+            trace: OnceLock::new(),
         });
         let thread_state = state.clone();
         let join = thread::Builder::new()
