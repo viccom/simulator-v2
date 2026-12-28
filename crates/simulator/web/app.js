@@ -883,9 +883,10 @@ function ddLogRowHtml(entry) {
 
 /// 抽屉内过滤器状态（移植 rs-iot 实例详情抽屉的过滤语义：日志级别 chips + 搜索；
 /// 报文方向 chips + hex/ASCII 搜索）。过滤在**已缓冲行**上做，不改后端查询。
-const ddFilter = { logLevel: 'all', logQ: '', pktDir: 'all', pktQ: '' };
+const ddFilter = { logLevel: 'all', logQ: '', pktDir: 'all', pktQ: '', pktView: 'hex' };
 const DD_LEVELS = [['all', '全部'], ['info', 'Info'], ['warn', 'Warn'], ['error', 'Error']];
 const DD_DIRS = [['all', '全部'], ['tx', 'TX'], ['rx', 'RX']];
+const DD_VIEWS = [['hex', 'HEX'], ['ascii', 'ASCII']];
 
 /// 一行日志是否通过当前过滤器（级别 + 文本）。级别阈值语义：选 info 显示 info 及以上。
 function ddLogPasses(html) {
@@ -927,7 +928,7 @@ async function openDriverDetailDrawer(id, tab = 'logs') {
   const live = findRuntime(id) || {};
   const traceKind = live.trace_kind || 'none';
   // 每次打开抽屉重置过滤器（与 rs-iot 打开实例详情时一致）。
-  ddFilter.logLevel = 'all'; ddFilter.logQ = ''; ddFilter.pktDir = 'all'; ddFilter.pktQ = '';
+  ddFilter.logLevel = 'all'; ddFilter.logQ = ''; ddFilter.pktDir = 'all'; ddFilter.pktQ = ''; ddFilter.pktView = 'hex';
   // 初次打开时挂实时流（log + packet），关闭抽屉时由 closeOverlays 断开。
   closeDrawerStream();
   openDrawer(`
@@ -952,10 +953,11 @@ async function openDriverDetailDrawer(id, tab = 'logs') {
         </div>
         <div class="dd-list" id="dd-logs"><div class="faint dd-empty">加载中…</div></div>
       </div>
-      <div id="dd-panel-packets" class="dd-panel ${tab === 'packets' ? '' : 'hidden'}">
+      <div id="dd-panel-packets" class="dd-panel pkt-view-${ddFilter.pktView} ${tab === 'packets' ? '' : 'hidden'}">
         <div class="dd-trace-bar" id="dd-trace-bar"></div>
         <div class="toolbar dd-filter">
           <div class="btn-group" role="group" aria-label="报文方向">${DD_DIRS.map(([v, l]) => `<button class="${ddFilter.pktDir === v ? 'active' : ''}" data-action="dd-filter-dir" data-dir="${v}">${l}</button>`).join('')}</div>
+          <div class="btn-group" role="group" aria-label="报文视图">${DD_VIEWS.map(([v, l]) => `<button class="${ddFilter.pktView === v ? 'active' : ''}" data-action="dd-filter-view" data-view="${v}">${l}</button>`).join('')}</div>
           <label class="searchbox">${icon('i-search')}<span class="sr-only">搜索报文</span><input type="search" id="dd-pkt-search" placeholder="搜索 hex / ASCII…" value=""></label>
         </div>
         <div class="dd-list" id="dd-packets"><div class="faint dd-empty">加载中…</div></div>
@@ -1566,18 +1568,22 @@ async function renderLogs() {
   for (const [key, value] of Object.entries(state.logFilter)) {
     if (value) params.set(key, value);
   }
+  // 日志与报文分离：ring 里 io_trace（报文）条目默认不进日志页——报文只在
+  // 「协议从站 → 日志 / 报文」抽屉展示；只有显式把 target 过滤为 io_trace 时才列出。
+  const wantsTrace = (state.logFilter.target || '').split(',').map((s) => s.trim()).includes('io_trace');
+  if (!wantsTrace) params.set('exclude_target', 'io_trace');
   const logs = await api(`/api/v1/logs/recent?${params.toString()}`);
   state.logs = Array.isArray(logs) ? logs : [];
   const rows = state.logs.map(logRowHtml).join('');
   view.innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">Diagnostics / Logs</div><h1>日志</h1><div class="page-sub">最近 200 条结构化日志 · 过滤先于 limit · CSV 目标名可直接定位 io_trace</div></div><div class="page-actions"><button class="btn" data-action="logs-refresh">${icon('i-refresh')}刷新</button></div></div>
+    <div class="page-head"><div><div class="eyebrow">Diagnostics / Logs</div><h1>日志</h1><div class="page-sub">最近 200 条结构化日志 · 报文默认分离至协议从站抽屉 · target 含 io_trace 时显式列出报文</div></div><div class="page-actions"><button class="btn" data-action="logs-refresh">${icon('i-refresh')}刷新</button></div></div>
     <div class="toolbar">
       <select class="select" id="log-level-filter" aria-label="级别"><option value="">全部级别</option><option value="error">Error</option><option value="warn">Warn 及以上</option><option value="info">Info 及以上</option><option value="debug">Debug 及以上</option></select>
       <input class="input" id="log-target-filter" placeholder="target，如 simulator::driver" value="${esc(state.logFilter.target)}">
       <input class="input" id="log-driver-filter" placeholder="driver_id" value="${esc(state.logFilter.driver_id)}">
       <span class="caption">实时流 <span class="mono">/api/v1/observability/stream</span></span>
     </div>
-    <section class="panel"><div class="panel-head"><div class="panel-title"><h2>最近日志</h2><span class="count" id="log-count">${state.logs.length}</span></div><div class="panel-sub">target=io_trace 时显示报文条目；同一条目可在驱动详情中按 driver_id 过滤。</div></div><div class="log-list" id="log-list">${rows}</div></section>`;
+    <section class="panel"><div class="panel-head"><div class="panel-title"><h2>最近日志</h2><span class="count" id="log-count">${state.logs.length}</span></div><div class="panel-sub">日志与报文分离：报文见「协议从站 → 日志 / 报文」抽屉；target 填 io_trace 可显式查看报文条目。</div></div><div class="log-list" id="log-list">${rows}</div></section>`;
   if (!rows) $('#log-list').innerHTML = empty('暂无日志。');
   $('#log-level-filter').value = state.logFilter.level;
   $('#log-level-filter').addEventListener('change', (event) => { state.logFilter.level = event.target.value; renderLogs().catch(fail); });
@@ -1585,17 +1591,16 @@ async function renderLogs() {
     $(`#${id}`).addEventListener('change', (event) => { state.logFilter[key] = event.target.value.trim(); renderLogs().catch(fail); });
   }
   if (!state.es.logs) {
-    const stream = new EventSource('/api/v1/observability/stream?types=log,packet');
+    // 只订阅 log：报文（packet/io_trace）与日志已分离，报文在协议从站抽屉实时展示。
+    // 显式 target=io_trace 查看报文时用「刷新」按钮取快照，不再让报文洪流触发重取。
+    const stream = new EventSource('/api/v1/observability/stream?types=log');
     state.es.logs = stream;
-    // 增量 + 节流（审查 M1）。`log` 事件载荷是日志行 → 直接 prepend；`packet` 事件载荷是
-    // 报文（非日志行）→ 合并成一次节流重取（≤10/s），不再每条事件都重取。
+    // 增量 + 节流（审查 M1）。`log` 事件载荷是日志行 → 直接 prepend。
     let pending = [];
-    let needRefetch = false;
     let flushTimer = null;
     const flush = () => {
       flushTimer = null;
-      if (routeParts()[0] !== 'logs') { pending = []; needRefetch = false; return; }
-      if (needRefetch) { needRefetch = false; pending = []; renderLogs().catch(fail); return; }
+      if (routeParts()[0] !== 'logs') { pending = []; return; }
       // 列表与 `/logs/recent` 都是最新在顶；pending 按到达顺序 push（旧→新），
       // 反转后 prepend 才能让最新的一条落在最上。
       appendLogRows(pending.slice().reverse());
@@ -1607,11 +1612,6 @@ async function renderLogs() {
       try { pending.push(JSON.parse(event.data)); } catch { return; }
       // 防御上限：flush 周期内只保留最新 N 条，防高频堆积（与抽屉同口径）。
       if (pending.length > PENDING_LOG_MAX) pending.splice(0, pending.length - PENDING_LOG_MAX);
-      schedule();
-    });
-    stream.addEventListener('packet', () => {
-      if (routeParts()[0] !== 'logs') return;
-      needRefetch = true;
       schedule();
     });
   }
@@ -2420,6 +2420,16 @@ async function action(name, data, element) {
       group?.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
       element.classList.add('active');
       applyDrawerFilters();
+    } else if (name === 'dd-filter-view') {
+      ddFilter.pktView = data.view;
+      const group = element.closest('.btn-group');
+      group?.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+      element.classList.add('active');
+      const panel = $('#dd-panel-packets');
+      if (panel) {
+        panel.classList.toggle('pkt-view-ascii', data.view === 'ascii');
+        panel.classList.toggle('pkt-view-hex', data.view !== 'ascii');
+      }
     } else if (name === 'driver-detail-trace-start') {
       await api(`/api/v1/drivers/${encodeURIComponent(data.id)}/trace`, { method: 'POST', body: { duration_secs: 60 } });
       await refreshDriverDrawer(data.id, 'packets');

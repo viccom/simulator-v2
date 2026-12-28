@@ -611,6 +611,9 @@ details.advanced .textarea { margin-top: 8px; min-height: 110px; font-family: va
 .pkt-ts { margin-left: auto; }
 .dd-hex { display: block; font-family: var(--font-mono); font-size: 10px; color: var(--ink-2); word-break: break-all; line-height: 1.5; }
 .dd-ascii { display: block; font-size: 10px; color: var(--faint); word-break: break-all; }
+/* HEX / ASCII 互斥视图（切换开关在报文工具条）；默认 HEX。 */
+#dd-panel-packets.pkt-view-hex .dd-ascii { display: none; }
+#dd-panel-packets.pkt-view-ascii .dd-hex { display: none; }
 
 /* 抽屉内过滤器工具条（日志级别 / 报文方向 chips + 搜索），移植 rs-iot 实例详情抽屉语义。 */
 .dd-drawer .dd-filter { gap: 8px; align-items: center; }
