@@ -13,14 +13,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use opcua::crypto::SecurityPolicy;
+use opcua::crypto::Thumbprint;
+use opcua::server::address_space::AccessLevel;
 use opcua::server::address_space::{AddressSpace, ObjectBuilder, VariableBuilder};
+use opcua::server::authenticator::{AuthManager, DefaultAuthenticator, Password, UserToken};
 use opcua::server::diagnostics::NamespaceMetadata;
 use opcua::server::node_manager::memory::{
     InMemoryNodeManagerBuilder, InMemoryNodeManagerImplBuilder, SimpleNodeManagerBuilder,
     SimpleNodeManagerImpl,
 };
 use opcua::server::node_manager::{NodeManagerBuilder, ServerContext};
-use opcua::server::{ServerBuilder, ServerHandle, ServerUserToken, ANONYMOUS_USER_TOKEN_ID};
+use opcua::server::{
+    ServerBuilder, ServerEndpoint, ServerHandle, ServerUserToken, ANONYMOUS_USER_TOKEN_ID,
+};
+use opcua::types::{ByteString, Error, UserTokenPolicy};
 use opcua::types::{
     DataTypeId, DataValue as UaDataValue, DateTime, EUInformation, ExtensionObject, LocalizedText,
     MessageSecurityMode, NodeId, ObjectId, QualifiedName, Range, StatusCode, TimestampsToReturn,
@@ -61,6 +67,166 @@ pub fn read_callback_count() -> u64 {
     READ_CALLBACKS.load(Ordering::Relaxed)
 }
 
+/// 客户端写请求次数（一次 write callback 一次）。与 [`READ_CALLBACKS`] 一起进周期摘要。
+pub static WRITE_CALLBACKS: AtomicU64 = AtomicU64::new(0);
+
+/// OPC UA 服务端的**接口调用摘要日志**。
+///
+/// OPC UA 拿不到裸报文（库自管会话与安全层），但它与远程客户端的**接口调用行为**是
+/// 可诊断的：谁连进来（会话认证）、读了多少、写了多少。逐点 read 打日志会随订阅刷屏
+/// （每 tick 每监控项一次回调），故读/写汇总为**60s 周期摘要**（对齐 rs-iot 采集插件的
+/// 周期摘要惯例），客户端接入则即时一条。
+#[derive(Default)]
+struct OpcuaCallCounters {
+    reads: AtomicU64,
+    writes: AtomicU64,
+    auth_ok: AtomicU64,
+    auth_rejected: AtomicU64,
+}
+
+/// 认证包装器：委托 [`DefaultAuthenticator`] 的原判定（不改认证语义），仅在通过/拒绝时
+/// 打一条客户端接入日志。`AuthManager` 只有 `user_token_policies` 为必需方法，其余委托。
+struct LoggingAuthManager {
+    inner: DefaultAuthenticator,
+    driver_id: String,
+    counters: Arc<OpcuaCallCounters>,
+}
+
+#[async_trait::async_trait]
+impl AuthManager for LoggingAuthManager {
+    async fn authenticate_anonymous_token(&self, endpoint: &ServerEndpoint) -> Result<(), Error> {
+        let result = self.inner.authenticate_anonymous_token(endpoint).await;
+        self.log_auth("anonymous", endpoint, result.is_ok());
+        result
+    }
+
+    async fn authenticate_username_identity_token(
+        &self,
+        endpoint: &ServerEndpoint,
+        username: &str,
+        password: &Password,
+    ) -> Result<UserToken, Error> {
+        let result = self
+            .inner
+            .authenticate_username_identity_token(endpoint, username, password)
+            .await;
+        // 不记录口令本身；只记用户名与结果。
+        self.log_auth(&format!("user:{username}"), endpoint, result.is_ok());
+        result
+    }
+
+    async fn authenticate_x509_identity_token(
+        &self,
+        endpoint: &ServerEndpoint,
+        thumbprint: &Thumbprint,
+    ) -> Result<UserToken, Error> {
+        let result = self
+            .inner
+            .authenticate_x509_identity_token(endpoint, thumbprint)
+            .await;
+        self.log_auth("x509", endpoint, result.is_ok());
+        result
+    }
+
+    async fn authenticate_issued_identity_token(
+        &self,
+        endpoint: &ServerEndpoint,
+        token: &ByteString,
+    ) -> Result<UserToken, Error> {
+        let result = self
+            .inner
+            .authenticate_issued_identity_token(endpoint, token)
+            .await;
+        self.log_auth("issued", endpoint, result.is_ok());
+        result
+    }
+
+    fn user_token_policies(&self, endpoint: &ServerEndpoint) -> Vec<UserTokenPolicy> {
+        self.inner.user_token_policies(endpoint)
+    }
+
+    fn effective_user_access_level(
+        &self,
+        token: &UserToken,
+        user_access_level: AccessLevel,
+        node_id: &NodeId,
+    ) -> AccessLevel {
+        self.inner
+            .effective_user_access_level(token, user_access_level, node_id)
+    }
+
+    fn is_user_executable(&self, token: &UserToken, method_id: &NodeId) -> bool {
+        self.inner.is_user_executable(token, method_id)
+    }
+}
+
+impl LoggingAuthManager {
+    /// 一条客户端接入日志（身份 + 端点 + 结果）。通过记 info、拒绝记 warn。
+    fn log_auth(&self, identity: &str, endpoint: &ServerEndpoint, ok: bool) {
+        if ok {
+            self.counters.auth_ok.fetch_add(1, Ordering::Relaxed);
+            tracing::info!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "opcua",
+                event = "client_auth",
+                identity = identity,
+                endpoint = endpoint.path.as_str(),
+                security = endpoint.security_policy.as_str(),
+                result = "ok",
+                "opcua client authenticated"
+            );
+        } else {
+            self.counters.auth_rejected.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(
+                target: "simulator::driver",
+                driver_id = self.driver_id.as_str(),
+                protocol = "opcua",
+                event = "client_auth",
+                identity = identity,
+                endpoint = endpoint.path.as_str(),
+                security = endpoint.security_policy.as_str(),
+                result = "rejected",
+                "opcua client auth rejected"
+            );
+        }
+    }
+
+    /// 60s 周期摘要（对齐 rs-iot 采集插件的周期性摘要惯例）：读/写/认证计数增量。
+    /// 首次 tick 在 60s 后（不进首拍），与 rs-iot `status_log_ticker` 语义一致。
+    fn spawn_summary(
+        counters: Arc<OpcuaCallCounters>,
+        driver_id: String,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.tick().await; // 丢掉立即触发的首拍
+            loop {
+                ticker.tick().await;
+                let reads = counters.reads.swap(0, Ordering::Relaxed);
+                let writes = counters.writes.swap(0, Ordering::Relaxed);
+                let auth_ok = counters.auth_ok.swap(0, Ordering::Relaxed);
+                let auth_rejected = counters.auth_rejected.swap(0, Ordering::Relaxed);
+                // 全程静默期不刷日志。
+                if reads == 0 && writes == 0 && auth_ok == 0 && auth_rejected == 0 {
+                    continue;
+                }
+                tracing::info!(
+                    target: "simulator::driver",
+                    driver_id = driver_id.as_str(),
+                    protocol = "opcua",
+                    event = "opcua_summary",
+                    reads = reads,
+                    writes = writes,
+                    auth_ok = auth_ok,
+                    auth_rejected = auth_rejected,
+                    "opcua interface summary (60s)"
+                );
+            }
+        })
+    }
+}
+
 pub struct OpcuaServer {
     driver_id: String,
     configured_bind: String,
@@ -85,6 +251,10 @@ pub struct OpcuaServer {
     /// Distinguishes this instance's pki directory from other instances of the
     /// same driver id in the same process (see [`Self::pki_dir`]).
     instance: u64,
+    /// 接口调用计数（read/write/auth），供 60s 摘要日志；回调与认证包装器共享。
+    counters: Arc<OpcuaCallCounters>,
+    /// 摘要日志任务句柄（`stop` 时 abort）。
+    summary_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Sequence assigned to each bound OPC UA instance.
@@ -180,6 +350,8 @@ impl OpcuaServer {
             model_version: model.model_version,
             security,
             instance: INSTANCE.fetch_add(1, Ordering::SeqCst),
+            counters: Arc::new(OpcuaCallCounters::default()),
+            summary_task: None,
         })
     }
 
@@ -241,6 +413,7 @@ impl OpcuaServer {
                 model,
                 self.selected.clone(),
                 self.driver_id.clone(),
+                self.counters.clone(),
             ));
 
         // An explicit pair wins; otherwise keep generating a self-signed sample
@@ -296,7 +469,16 @@ impl OpcuaServer {
             }
         }
 
+        // 认证包装器：委托库的 DefaultAuthenticator（从同样的 user_tokens 构造，认证语义
+        // 不变），只在认证通过/拒绝时打一条客户端接入日志。70s 摘要见 `start`。
+        let user_tokens = builder.config().user_tokens.clone();
+        let auth = Arc::new(LoggingAuthManager {
+            inner: DefaultAuthenticator::new(user_tokens),
+            driver_id: self.driver_id.clone(),
+            counters: self.counters.clone(),
+        });
         let (server, handle) = builder
+            .with_authenticator(auth)
             .default_endpoint(default_endpoint)
             .discovery_urls(vec![format!("{advertised_url}{endpoint_path}")])
             .build()
@@ -370,6 +552,11 @@ impl ProtocolDriver for OpcuaServer {
         self.server_handle = Some(handle);
         self.runtime = Some(runtime);
         self.task = Some(task);
+        // 接口调用 60s 周期摘要（读/写/认证计数）。
+        self.summary_task = Some(LoggingAuthManager::spawn_summary(
+            self.counters.clone(),
+            self.driver_id.clone(),
+        ));
         self.driver_state = DriverState::Running;
         self.last_error = None;
         tracing::info!(
@@ -420,6 +607,9 @@ impl ProtocolDriver for OpcuaServer {
             handle.cancel();
         }
         if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.summary_task.take() {
             task.abort();
         }
         if let Some(runtime) = self.runtime.take() {
@@ -529,6 +719,8 @@ struct SimNodeManager {
     model: Arc<Model>,
     selected: BTreeSet<String>,
     driver_id: Arc<str>,
+    /// 接口调用计数（read/write），与认证包装器共享；回调里累加。
+    counters: Arc<OpcuaCallCounters>,
 }
 
 fn sim_node_manager(
@@ -536,12 +728,14 @@ fn sim_node_manager(
     model: Arc<Model>,
     selected: BTreeSet<String>,
     driver_id: String,
+    counters: Arc<OpcuaCallCounters>,
 ) -> impl NodeManagerBuilder {
     InMemoryNodeManagerBuilder::new(SimNodeManager {
         state,
         model,
         selected,
         driver_id: Arc::from(driver_id),
+        counters,
     })
 }
 
@@ -631,8 +825,10 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
             let read_device = device_id.clone();
             let read_variable = variable.id.clone();
             let read_driver_id = self.driver_id.clone();
+            let counters_reads = self.counters.clone();
             implementation.add_read_callback(node_id.clone(), move |_range, timestamps, _age| {
                 READ_CALLBACKS.fetch_add(1, Ordering::Relaxed);
+                counters_reads.reads.fetch_add(1, Ordering::Relaxed);
                 let Some(value) = state.value(&read_device, &read_variable) else {
                     tracing::debug!(
                         target: "simulator::driver",
@@ -663,7 +859,10 @@ impl InMemoryNodeManagerImplBuilder for SimNodeManager {
             let write_variable = variable.id.clone();
             let data_type = variable.data_type;
             let write_driver_id = self.driver_id.clone();
+            let counters_writes = self.counters.clone();
             implementation.add_write_callback(node_id, move |value, _range| {
+                WRITE_CALLBACKS.fetch_add(1, Ordering::Relaxed);
+                counters_writes.writes.fetch_add(1, Ordering::Relaxed);
                 let Some(variant) = value.value else {
                     return StatusCode::BadNothingToDo;
                 };

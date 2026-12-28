@@ -26,6 +26,7 @@ dlms-cosem-kit = { workspace = true, optional = true }
 ethernetip-logix = { workspace = true, optional = true }
 ethernetip-connections = { workspace = true, optional = true }
 flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"], optional = true }
+async-trait = "0.1.95"
 
 [lib]
 path = "src/lib.rs"
