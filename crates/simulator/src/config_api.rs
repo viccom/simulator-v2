@@ -117,35 +117,92 @@ fn web_enabled(state: &AppState) -> bool {
     lock_manager(state).model().rest.enable_web
 }
 
-async fn index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if !web_enabled(&state) {
+/// 控制台文件来源：`rest.console_dir` 配置了就从磁盘现读（改文件即生效），
+/// 否则用 `include_str!` 内嵌常量（默认行为不变）。相对目录按 plant 文件目录解析。
+fn console_dir(state: &AppState) -> Option<std::path::PathBuf> {
+    let manager = lock_manager(state);
+    let model = manager.model();
+    let raw = model.rest.console_dir.as_deref()?;
+    let path = std::path::PathBuf::from(raw);
+    Some(if path.is_absolute() {
+        path
+    } else {
+        model
+            .source_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(path)
+    })
+}
+
+fn serve_console(
+    state: &AppState,
+    relative: &str,
+    content_type: &'static str,
+    embedded: &'static str,
+    headers: &HeaderMap,
+) -> Response {
+    if !web_enabled(state) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    serve_static("text/html; charset=utf-8", INDEX_HTML, &headers)
+    let disk = console_dir(state);
+    let owned;
+    let body: &[u8] = match disk {
+        Some(dir) => match std::fs::read(dir.join(relative)) {
+            Ok(bytes) => {
+                owned = bytes;
+                &owned
+            }
+            Err(_) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    format!("console file not found: {relative}"),
+                )
+                    .into_response();
+            }
+        },
+        None => embedded.as_bytes(),
+    };
+    serve_static(content_type, body, headers)
+}
+
+async fn index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    serve_console(
+        &state,
+        "index.html",
+        "text/html; charset=utf-8",
+        INDEX_HTML,
+        &headers,
+    )
 }
 
 async fn app_js(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if !web_enabled(&state) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    serve_static("application/javascript; charset=utf-8", APP_JS, &headers)
+    serve_console(
+        &state,
+        "assets/app.js",
+        "application/javascript; charset=utf-8",
+        APP_JS,
+        &headers,
+    )
 }
 
 async fn app_css(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if !web_enabled(&state) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    serve_static("text/css; charset=utf-8", APP_CSS, &headers)
+    serve_console(
+        &state,
+        "assets/app.css",
+        "text/css; charset=utf-8",
+        APP_CSS,
+        &headers,
+    )
 }
 
 /// The generation tracker, kept in its own module so the ordering rule it
 /// implements is unit-testable under `node --test` without a DOM. The console
 /// imports it as a real ES module (`script-src 'self'` still applies).
 async fn generation_js(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if !web_enabled(&state) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    serve_static(
+    serve_console(
+        &state,
+        "assets/generation.js",
         "application/javascript; charset=utf-8",
         GENERATION_JS,
         &headers,
@@ -172,12 +229,7 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 /// - 文本资源支持 **gzip**（Accept-Encoding 含 gzip 且体积值得时），`app.js` ~147 KB → ~35 KB。
 ///
 /// gzip 结果按内容哈希缓存于进程内 `OnceLock<Mutex<HashMap>>`（编译期常量，条目极少）。
-fn serve_static(
-    content_type: &'static str,
-    body: &'static str,
-    req_headers: &HeaderMap,
-) -> Response {
-    let bytes = body.as_bytes();
+fn serve_static(content_type: &'static str, bytes: &[u8], req_headers: &HeaderMap) -> Response {
     let etag = format!("\"{}-{:016x}\"", bytes.len(), fnv1a64(bytes));
 
     // 条件请求：命中 ETag 直接 304（不带体）。304 也带 Vary 以免缓存串味。
@@ -237,7 +289,7 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
 }
 
 /// gzip 压缩（进程内按内容一次性缓存，键为内容哈希）。
-fn gzip_bytes(body: &'static [u8]) -> Vec<u8> {
+fn gzip_bytes(body: &[u8]) -> Vec<u8> {
     use std::io::Write;
     let key = fnv1a64(body);
     if let Some(hit) = gzip_cache().lock().expect("gzip cache").get(&key) {

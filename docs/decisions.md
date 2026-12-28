@@ -195,6 +195,8 @@ listener，二次 `start` 直接 `NotRunning`；S7/EIP 在 `start` 内重新 bin
 
 | D127 | **v1 点表迁移默认不再使用**：`simulator migrate` 子命令保留（代码与测试不动），但**无特别说明不做 v1→v2 点表迁移**。需要 v2 演示/联调数据时直接按 v2 设备模型手写 `plant.yaml`（或从 `examples/plant-demo.yaml` 起步）。**为什么不推广**：v1 是平铺点表、没有设备概念，migrate（D60）只能 1 点 1 设备机械映射，产出的 154 设备 ×1 变量在控制台上形态失真；要还原成物理设备分组必须人工归组（且 v1 的点级协议属性 `unit_id≠1`/`opcua: off` 在合并设备后无法表达，见 2026-12-28 评估），而归组+补语义的工作量与直接按 v2 模型重写相当——v1 点表本就是测试仿真数据，重写更快更干净。**边界**：migrate 的逐点保真（地址/IOA/源/端口）语义维持 D60/D82 不变，谁真要用照旧可用。 | 用户 2026-12-28 裁决（部署 iot-demo 到 v2 时实测 154×1 形态后放弃迁移路线，改用仓库原生已测因果模型 plant-demo.yaml）。改动只落文档，零代码变更。 |
 
+| D128 | **控制台可选外置目录（`rest.console_dir`），缺省维持内嵌**：`RestCfg.console_dir` 为可选路径；配置后 `/`、`/assets/{app.js,app.css,generation.js}` 从该目录现读（改前端无需重编 Rust，缺文件 404、不回落内嵌），相对路径按 plant 文件目录解析；未配置仍用 `include_str!` 内嵌（D90 行为不变）。schema/`validate_rest` 同步校验非空。 | 桌面薄客户端（rs-iot 产品形态 A，D15）要求改前端 dist 不必重编 Rust；保持 simulator 独立运行时零变化、不新增运行时依赖。 |
+
 ## 8. 新歧义的默认裁决顺序
 
 1. 保持 D1–D8 不变量。

@@ -245,6 +245,10 @@ pub struct RestCfg {
     pub bind: String,
     #[serde(default = "default_true")]
     pub enable_web: bool,
+    /// 可选外置控制台目录（`index.html` + `assets/{app.js,app.css,generation.js}`）。
+    /// 未设 = 使用编译期内嵌控制台；相对路径按 plant 文件所在目录解析。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_dir: Option<String>,
 }
 
 impl Default for RestCfg {
@@ -253,6 +257,7 @@ impl Default for RestCfg {
             enabled: true,
             bind: default_rest_bind(),
             enable_web: true,
+            console_dir: None,
         }
     }
 }

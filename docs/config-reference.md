@@ -24,7 +24,10 @@ drivers: { ... }
 - `scripts_root`/`types_root`：相对**配置文件所在目录**；不得是绝对路径、不得含 `..`，
   规范化后必须仍位于 plant 文件目录内，指向目录外的符号链接也会被拒绝（D94/C6）。
 - `rest.enabled: false` 关闭 REST；禁止用 `bind: "off"` 魔法（D26）。
-- `rest.enable_web`：schema 接受，**当前实现仍不读取**（D62）；M7 按 D90 激活为内嵌控制台开关，在那之前设不设都无效果。关闭 REST 用 `rest.enabled: false`。
+- `rest.enable_web`：控制台静态页开关（D90 已激活）。`false` 时 `/`、`/assets/*` 返回 404，API 照常；关闭 REST 用 `rest.enabled: false`。
+- `rest.console_dir`：可选外置控制台目录（`index.html` + `assets/app.js|app.css|generation.js`）。
+  配置后从该目录**现读**（改前端无需重编 Rust），缺失文件 404、不回落内嵌；相对路径按 plant
+  文件所在目录解析。缺省（不设）使用 `include_str!` 内嵌控制台（D128）。
 - `log.level`：`trace` / `debug` / `info` / `warn` / `error`，默认 `info`。`info` 会显示
   `simulator` / `sim_core` / `sim_lua` 的 info 记录，但**抑制第三方库的 info**（保留其
   warn/error），避免默认打开 async-opcua 等库的生命周期噪声；`debug`/`trace` 会打开完整依赖日志。

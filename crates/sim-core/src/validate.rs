@@ -623,6 +623,13 @@ pub fn driver_point_scope(
 fn validate_rest(rest: &RestCfg) -> Result<()> {
     reject_bind_off(Some(&rest.bind), "/rest/bind")?;
     validate_host_port(&rest.bind, "/rest/bind")?;
+    if let Some(dir) = &rest.console_dir {
+        if dir.trim().is_empty() {
+            return Err(
+                ValidationError::new("/rest/console_dir", "must not be empty when set").into(),
+            );
+        }
+    }
     Ok(())
 }
 

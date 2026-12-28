@@ -234,8 +234,15 @@ $defs:
         type: boolean
         default: true
         description: >-
-          保留字段：schema 接受但当前实现不读取，设 true/false 均无效果（D62）。
-          M7 按 D90 激活为内嵌控制台开关。关闭 REST 用 enabled: false。
+          控制台静态页面开关（D90 已激活）。false 时 / 与 /assets/* 返回 404，API 照常。
+          关闭 REST 用 enabled: false。
+      console_dir:
+        type: string
+        minLength: 1
+        description: >-
+          可选外置控制台目录（index.html + assets/app.js|app.css|generation.js）。
+          配置后从该目录现读（改前端无需重编 Rust）；缺省使用编译期内嵌控制台。
+          相对路径按 plant 文件所在目录解析。
 
   log:
     type: object
