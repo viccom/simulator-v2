@@ -477,6 +477,23 @@ details.advanced .textarea { margin-top: 8px; min-height: 110px; font-family: va
 .device-card .dc-tags { display: flex; gap: 5px; flex-wrap: wrap; min-height: 22px; }
 .device-card .dc-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
+/* 通用实体卡片（协议从站等）：复用 device-card 的网格与层次，card-click 给出与
+   表格 row-click 一致的整卡可点反馈，卡内动作按钮由委托解析、不连带开抽屉。 */
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.entity-card { padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); display: grid; gap: 10px; transition: border-color .12s ease, transform .12s ease; }
+.entity-card.card-click { cursor: pointer; }
+.entity-card.card-click:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+.entity-card.card-bad { border-color: var(--bad-line); }
+.entity-card .ec-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.entity-card .ec-id { font-size: 12.5px; font-weight: 650; }
+.entity-card .ec-name { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+.entity-card .ec-name.cell-error { color: var(--bad); }
+.entity-card .ec-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 9px 0; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
+.entity-card .ec-stat .k { font-size: 9.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
+.entity-card .ec-stat .v { margin-top: 2px; font-size: 12px; font-weight: 600; }
+.entity-card .ec-tags { display: flex; gap: 5px; flex-wrap: wrap; min-height: 22px; }
+.entity-card .ec-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
 .mapping-editor { border: 1px solid var(--line); border-radius: 9px; overflow-x: auto; }
 .mapping-editor .me-head, .mapping-editor .me-row { display: flex; gap: 6px; align-items: center; padding: 6px 8px; min-width: max-content; }
 .mapping-editor .me-head { background: var(--surface-2); border-bottom: 1px solid var(--line); font-size: 9.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }

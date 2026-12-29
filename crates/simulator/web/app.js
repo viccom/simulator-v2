@@ -27,6 +27,7 @@ const state = {
   valuesPaused: false,
   filter: '',
   deviceMode: 'table',
+  driverMode: 'table',
   devices: [],
   deviceFilter: { text: '', type: '', status: '' },
   types: [],
@@ -1074,35 +1075,63 @@ function startDrawerStream(id) {
   });
 }
 
+// 整行点击 → 打开「日志/报文」抽屉（原行为是进入配置详情）。配置详情仍由操作列的
+// eye 按钮进入（见下方），符合「查看配置保留在操作按钮」的诉求。
+function driverActionsHtml(driver, live) {
+  return `
+    <button class="btn icon" data-action="driver-detail" data-id="${esc(driver.id)}" aria-label="日志 / 报文" title="日志 / 报文">${icon('i-dot-list')}</button>
+    <button class="btn icon" data-action="driver-config" data-id="${esc(driver.id)}" aria-label="配置详情" title="配置详情">${icon('i-eye')}</button>
+    <button class="btn icon" data-action="driver-edit" data-id="${esc(driver.id)}" aria-label="编辑" title="编辑">${icon('i-edit')}</button>
+    ${driver.enabled
+      ? (live.state === 'running'
+          ? `<button class="btn icon" data-action="driver-stop" data-id="${esc(driver.id)}" aria-label="停止" title="停止">${icon('i-stop')}</button>`
+          : `<button class="btn icon" data-action="driver-start" data-id="${esc(driver.id)}" aria-label="启动" title="启动">${icon('i-play')}</button>`)
+      : `<button class="btn icon danger" data-action="driver-delete" data-id="${esc(driver.id)}" aria-label="删除" title="删除">${icon('i-trash')}</button>`}`;
+}
+
+function driverTableRow(driver) {
+  const live = findRuntime(driver.id) || {};
+  const transport = transportOf(driver);
+  return `<tr class="row-click ${live.state === 'failed' ? 'row-bad' : ''}" data-action="driver-detail" data-id="${esc(driver.id)}">
+    <td><div class="cell-main mono">${esc(driver.id)}</div><div class="cell-sub ${live.state === 'failed' ? 'cell-error' : ''}">${live.state === 'failed' ? esc(live.last_error || '运行失败') : esc(driver.description || '')}</div></td>
+    <td>${protocolTag(driver.protocol, transport)}</td>
+    <td><button class="switch ${driver.enabled ? 'on' : ''}" role="switch" aria-checked="${driver.enabled}" aria-label="启用 ${esc(driver.id)}" data-action="driver-toggle" data-id="${esc(driver.id)}" data-enabled="${driver.enabled}"></button></td>
+    <td>${live.state ? runtimeStatus(live) : '<span class="faint">—</span>'}</td>
+    <td class="mono">${esc(live.bind || driver.bind || '—')}</td>
+    <td class="right mono">${live.devices ?? '—'} / ${live.points ?? '—'}</td>
+    <td>${live.apply_mode ? `<span class="tag outline">${esc(live.apply_mode)}</span>` : '<span class="faint">—</span>'}</td>
+    <td>${live.state === 'failed' ? '<span class="tag red">运行失败</span>' : '<span class="faint">—</span>'}</td>
+    <td><div class="cell-actions">${driverActionsHtml(driver, live)}</div></td>
+  </tr>`;
+}
+
+// 从站卡片：与表格同一套动作（委托解析 closest('[data-action]')，卡内按钮不会
+// 连带触发卡片本身的「日志/报文」抽屉），信息位对齐表格列。
+function driverCard(driver) {
+  const live = findRuntime(driver.id) || {};
+  const transport = transportOf(driver);
+  const failed = live.state === 'failed';
+  return `<article class="entity-card card-click ${failed ? 'card-bad' : ''}" data-action="driver-detail" data-id="${esc(driver.id)}">
+    <div class="ec-top"><div><div class="ec-id mono">${esc(driver.id)}</div><div class="ec-name ${failed ? 'cell-error' : ''}">${failed ? esc(live.last_error || '运行失败') : esc(driver.description || '')}</div></div><button class="switch ${driver.enabled ? 'on' : ''}" role="switch" aria-checked="${driver.enabled}" aria-label="启用 ${esc(driver.id)}" data-action="driver-toggle" data-id="${esc(driver.id)}" data-enabled="${driver.enabled}"></button></div>
+    <div class="ec-stats"><div class="ec-stat"><div class="k">运行态</div><div class="v">${live.state ? runtimeStatus(live) : '<span class="faint">—</span>'}</div></div><div class="ec-stat"><div class="k">设备 / 点位</div><div class="v mono">${live.devices ?? '—'} / ${live.points ?? '—'}</div></div><div class="ec-stat"><div class="k">应用</div><div class="v">${live.apply_mode ? `<span class="tag outline">${esc(live.apply_mode)}</span>` : '<span class="faint">—</span>'}</div></div></div>
+    <div class="ec-tags">${protocolTag(driver.protocol, transport)}${failed ? '<span class="tag red">运行失败</span>' : ''}</div>
+    <div class="ec-foot"><span class="caption mono">${esc(live.bind || driver.bind || '—')}</span><div class="inline-actions">${driverActionsHtml(driver, live)}</div></div>
+  </article>`;
+}
+
+function driverResultsHtml() {
+  if (state.driverMode === 'cards') {
+    return `<div class="card-grid">${state.driversConfig.map(driverCard).join('') || empty('暂无驱动，点击「新建从站」开始')}</div>`;
+  }
+  return `<section class="panel">
+    ${dataTable(['从站', '协议 / 传输', '配置', '运行态', '实际绑定', ['设备 / 点位', 'right'], '应用', '最近错误', ['操作', 'right']], state.driversConfig.map(driverTableRow), '暂无驱动，点击「新建从站」开始')}
+    <div class="panel-foot"><span>配置启用与运行态分离；禁用不等于删除，切换会触发模型事务。</span><span>动态端口以响应中的实际 bind 为准</span></div>
+  </section>`;
+}
+
 async function renderDrivers() {
   const [data] = await Promise.all([api('/api/v1/config/drivers'), ensureProtocols(), ensureTypes()]);
   state.driversConfig = data.drivers || [];
-  const rows = state.driversConfig.map((driver) => {
-    const live = findRuntime(driver.id) || {};
-    const transport = transportOf(driver);
-    // 整行点击 → 打开「日志/报文」抽屉（原行为是进入配置详情）。配置详情仍由操作列的
-    // eye 按钮进入（见下方），符合「查看配置保留在操作按钮」的诉求。
-    return `<tr class="row-click ${live.state === 'failed' ? 'row-bad' : ''}" data-action="driver-detail" data-id="${esc(driver.id)}">
-      <td><div class="cell-main mono">${esc(driver.id)}</div><div class="cell-sub ${live.state === 'failed' ? 'cell-error' : ''}">${live.state === 'failed' ? esc(live.last_error || '运行失败') : esc(driver.description || '')}</div></td>
-      <td>${protocolTag(driver.protocol, transport)}</td>
-      <td><button class="switch ${driver.enabled ? 'on' : ''}" role="switch" aria-checked="${driver.enabled}" aria-label="启用 ${esc(driver.id)}" data-action="driver-toggle" data-id="${esc(driver.id)}" data-enabled="${driver.enabled}"></button></td>
-      <td>${live.state ? runtimeStatus(live) : '<span class="faint">—</span>'}</td>
-      <td class="mono">${esc(live.bind || driver.bind || '—')}</td>
-      <td class="right mono">${live.devices ?? '—'} / ${live.points ?? '—'}</td>
-      <td>${live.apply_mode ? `<span class="tag outline">${esc(live.apply_mode)}</span>` : '<span class="faint">—</span>'}</td>
-      <td>${live.state === 'failed' ? '<span class="tag red">运行失败</span>' : '<span class="faint">—</span>'}</td>
-      <td><div class="cell-actions">
-        <button class="btn icon" data-action="driver-detail" data-id="${esc(driver.id)}" aria-label="日志 / 报文" title="日志 / 报文">${icon('i-dot-list')}</button>
-        <button class="btn icon" data-action="driver-config" data-id="${esc(driver.id)}" aria-label="配置详情" title="配置详情">${icon('i-eye')}</button>
-        <button class="btn icon" data-action="driver-edit" data-id="${esc(driver.id)}" aria-label="编辑" title="编辑">${icon('i-edit')}</button>
-        ${driver.enabled
-          ? (live.state === 'running'
-              ? `<button class="btn icon" data-action="driver-stop" data-id="${esc(driver.id)}" aria-label="停止" title="停止">${icon('i-stop')}</button>`
-              : `<button class="btn icon" data-action="driver-start" data-id="${esc(driver.id)}" aria-label="启动" title="启动">${icon('i-play')}</button>`)
-          : `<button class="btn icon danger" data-action="driver-delete" data-id="${esc(driver.id)}" aria-label="删除" title="删除">${icon('i-trash')}</button>`}
-      </div></td>
-    </tr>`;
-  }).join('');
   const counts = { running: 0, failed: 0, disabled: 0 };
   for (const driver of state.driversConfig) {
     const live = findRuntime(driver.id);
@@ -1114,16 +1143,15 @@ async function renderDrivers() {
     <div class="page-head"><div><div class="eyebrow">Workspace / Drivers</div><h1>协议从站</h1><p class="page-sub">协议面、运行态、绑定地址与映射投影 · 配置启用态与运行态分离</p></div>
     <div class="page-actions"><button class="btn" data-action="refresh">${icon('i-refresh')}刷新</button><button class="btn primary" data-action="driver-new">${icon('i-plus')}新建从站</button></div></div>
     <div class="toolbar">
+      <div class="btn-group" role="group" aria-label="视图切换"><button class="${state.driverMode === 'table' ? 'active' : ''}" data-action="driver-mode" data-mode="table">表格</button><button class="${state.driverMode === 'cards' ? 'active' : ''}" data-action="driver-mode" data-mode="cards">卡片</button></div>
       <label class="searchbox">${icon('i-search')}<span class="sr-only">搜索从站</span><input type="search" id="driver-search" placeholder="按 id、协议或绑定地址过滤…"></label>
       <span class="caption push-right">${counts.running} Running · ${counts.failed} Failed · ${counts.disabled} Disabled</span>
     </div>
-    <section class="panel">
-      ${dataTable(['从站', '协议 / 传输', '配置', '运行态', '实际绑定', ['设备 / 点位', 'right'], '应用', '最近错误', ['操作', 'right']], [rows], '暂无驱动，点击「新建从站」开始')}
-      <div class="panel-foot"><span>配置启用与运行态分离；禁用不等于删除，切换会触发模型事务。</span><span>动态端口以响应中的实际 bind 为准</span></div>
-    </section>`;
+    <div id="driver-results">${driverResultsHtml()}</div>`;
   $('#driver-search').addEventListener('input', (event) => {
     const needle = event.target.value.toLowerCase();
-    $$('table.data tbody tr').forEach((row) => {
+    // 卡片与表格共用同一过滤：按整行文本（id/协议/绑定都在渲染文本里）。
+    $$('table.data tbody tr, #driver-results .entity-card').forEach((row) => {
       row.classList.toggle('hidden', !row.textContent.toLowerCase().includes(needle));
     });
   });
@@ -2464,6 +2492,9 @@ async function action(name, data, element) {
     } else if (name === 'device-mode') {
       state.deviceMode = data.mode;
       await renderDevices();
+    } else if (name === 'driver-mode') {
+      state.driverMode = data.mode;
+      await renderDrivers();
     } else if (name === 'device-new') {
       await ensureTypes();
       openDeviceEditor(null);
