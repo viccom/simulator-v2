@@ -1,0 +1,476 @@
+# rs-iot ↔ hmi-studio-v2 九屏演示模型（7 设备覆盖 9 屏，2026-12-29）
+# 从站分配：Modbus TCP = pv_model(u1)/packaging_model(u2)/meters_model(u3)；
+#           OPC UA = plant_demo/wtp（ns=2;s=Devices/<devid>/<tag>）；IEC104 = genset_model(ca1)/vsd_model(ca2)。
+# 位点（run/fault/…）按 u16 投影（Lua 写 `and 1 or 0`），数值点 f32。
+version: 1
+
+plant:
+  id: hmi-nine-screen-demo
+  name: HMI 九屏行业场景演示（7 因果设备）
+  description: hmi-studio-v2 行业场景演示九屏的因果模型与协议从站（plant-demo/solar-pv/genset/energy-meters/pump-vsd/packaging-line/wtp×3）
+
+simulation: { tick_ms: 200, clock: real, seed: 11 }
+scripts_root: scripts
+lua: { watch: true }
+rest: { enabled: true, bind: "127.0.0.1:21030", enable_web: true }
+log: { level: info, format: text }
+
+device_types:
+  water_plant:
+    description: 净水工艺因果模型（TK-101→P-101→FIL-101→TK-102→P-102 + DOS-101）
+    default_script: plant_demo.lua
+    bindings:
+      opcua: {}
+    variables:
+      - { id: tank_level, type: f32, kind: measurement, access: R, owner: script }
+      - { id: tank_setpoint, type: f32, kind: measurement, access: R, owner: script }
+      - { id: pump_run, type: u16, kind: measurement, access: R, owner: script }
+      - { id: pump_flow, type: f32, kind: measurement, access: R, owner: script }
+      - { id: pump_mode, type: u16, kind: measurement, access: R, owner: script }
+      - { id: pump_power_kw, type: f32, kind: measurement, access: R, owner: script }
+      - { id: pump_energy_kwh, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter_dp, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter_flow, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter_throughput_kl, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter_backwash, type: u16, kind: measurement, access: R, owner: script }
+      - { id: filter_backwashing, type: u16, kind: measurement, access: R, owner: script }
+      - { id: filter_backwash_remaining, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter_backwash_last_duration, type: f32, kind: measurement, access: R, owner: script }
+      - { id: clear_level, type: f32, kind: measurement, access: R, owner: script }
+      - { id: clear_chlorine, type: f32, kind: measurement, access: R, owner: script }
+      - { id: dose_speed, type: f32, kind: measurement, access: R, owner: script }
+      - { id: dose_flow, type: f32, kind: measurement, access: R, owner: script }
+      - { id: supply_speed, type: f32, kind: measurement, access: R, owner: script }
+      - { id: supply_setpoint, type: f32, kind: measurement, access: R, owner: script }
+      - { id: supply_mode, type: u16, kind: measurement, access: R, owner: script }
+      - { id: supply_pressure, type: f32, kind: measurement, access: R, owner: script }
+      - { id: supply_flow, type: f32, kind: measurement, access: R, owner: script }
+      - { id: supply_demand, type: f32, kind: measurement, access: R, owner: script }
+      - { id: supply_power_kw, type: f32, kind: measurement, access: R, owner: script }
+      - { id: supply_energy_kwh, type: f32, kind: measurement, access: R, owner: script }
+
+  solar_pv:
+    description: 光伏光储因果模型（925 kWp + 61 kWh 储能）
+    default_script: pv_model.lua
+    bindings:
+      modbus:
+        blocks: { holding_register: { base: 0, size: 180 } }
+    variables:
+      - { id: irradiance, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: ambient, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: cell_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: dc_total_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: ac_total_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: station_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pv_total_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: grid_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: grid_import_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: aux_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: energy_today, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: energy_export, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pr, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: grid_v, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: grid_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv1_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv1_dc_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv1_energy_today, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv1_vdc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv1_idc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv1_vac, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv1_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv1_load_status, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv1_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv2_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv2_dc_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv2_energy_today, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv2_vdc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv2_idc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv2_vac, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv2_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv2_load_status, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv2_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv3_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv3_dc_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv3_energy_today, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv3_vdc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv3_idc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv3_vac, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv3_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv3_load_status, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv3_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv4_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv4_dc_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv4_energy_today, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv4_vdc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv4_idc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv4_vac, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv4_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv4_load_status, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv4_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv5_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv5_dc_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv5_energy_today, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv5_vdc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv5_idc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv5_vac, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv5_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv5_load_status, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv5_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv6_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv6_dc_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv6_energy_today, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv6_vdc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv6_idc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv6_vac, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv6_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv6_load_status, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv6_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv7_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv7_dc_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv7_energy_today, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv7_vdc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv7_idc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv7_vac, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv7_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv7_load_status, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv7_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv8_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv8_dc_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv8_energy_today, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv8_vdc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv8_idc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv8_vac, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv8_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: inv8_load_status, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: inv8_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: soc, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: battery_power_w, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: battery_v, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: battery_i, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: bms_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: soh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: bat_state, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: out_p1, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: out_p2, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: out_p3, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: vebus_state, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: active_in, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: ess_online, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+
+  genset_house:
+    description: Genset House 因果模型（DSE7320 + 2×HGM9520N）
+    default_script: genset_model.lua
+    bindings:
+      iec104: { ca: 1, ioa_base: 1 }
+    variables:
+      - { id: m_v, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: m_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: m_ok, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: qm, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: qg1, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: load_a_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_auto, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_run, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_v, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_rpm, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_oil, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_ct, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_fuel, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_batt, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g1_hours, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: bus_v, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: bus_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: load_b_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_run, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_brk, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_v, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_share, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_rpm, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_oil, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_ct, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_fuel, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_batt, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g2_hours, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_run, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_brk, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_v, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_share, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_rpm, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_oil, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_ct, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_fuel, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_batt, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: g3_hours, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: sync_slip, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: sync_phase, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: sync_dv, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+
+  metering_mdp:
+    description: MDP-01 电能计量因果模型（PM5560 + 5×PM5100 + 2×PX3）
+    default_script: meters_model.lua
+    bindings:
+      modbus:
+        blocks: { holding_register: { base: 0, size: 106 } }
+    variables:
+      - { id: in_v1, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_v2, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_v3, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_i1, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_i2, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_i3, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_kvar, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_pf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_thdv, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_thdi, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_kwh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: in_dmd, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f1_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f1_kwh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f1_pf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f1_i, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f1_thdi, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f2_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f2_kwh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f2_pf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f2_i, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f2_thdi, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f3_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f3_kwh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f3_pf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f3_i, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f3_thdi, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f4_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f4_kwh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f4_pf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f4_i, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f4_thdi, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f5_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f5_kwh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f5_pf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f5_i, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: f5_thdi, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu1_i, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu1_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu1_kwh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu1_v, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu1_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu1_rh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu2_i, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu2_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu2_kwh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu2_v, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu2_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pdu2_rh, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: it_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: pue, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+
+  booster_station:
+    description: Booster 泵站因果模型（2×VLT FC 302 + 2×ACS580）
+    default_script: vsd_model.lua
+    bindings:
+      iec104: { ca: 2, ioa_base: 1 }
+    variables:
+      - { id: lvl, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: ps, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: pd, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: sp, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: flow, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: sec, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p1_run, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p1_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p1_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p1_rpm, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p1_amp, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p1_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p1_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p1_dc, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p1_code, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p2_run, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p2_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p2_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p2_rpm, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p2_amp, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p2_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p2_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p2_dc, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p2_code, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p3_run, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p3_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p3_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p3_rpm, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p3_amp, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p3_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p3_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p3_dc, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p3_code, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p4_run, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p4_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p4_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p4_rpm, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p4_amp, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p4_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p4_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p4_dc, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+      - { id: p4_code, type: f32, kind: measurement, access: R, owner: script, bindings: { iec104: { access: read } } }
+
+  packaging_line:
+    description: Packaging Line 2 因果模型（S7-1500/NJ501/iQ-R/S7-1200 + G120）
+    default_script: packaging_model.lua
+    bindings:
+      modbus:
+        blocks: { holding_register: { base: 0, size: 124 } }
+    variables:
+      - { id: m1_run, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: m1_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: m1_code, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_speed, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_cycle, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_good, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_rej, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_oee, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_avail, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_perf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_qual, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_down, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_bowl, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m1_temp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_run, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: m2_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: m2_code, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_speed, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_cycle, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_good, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_rej, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_oee, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_avail, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_perf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_qual, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_down, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m2_torque, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_run, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: m3_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: m3_code, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_speed, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_cycle, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_good, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_rej, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_oee, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_avail, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_perf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_qual, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_down, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m3_stock, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_run, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: m4_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: m4_code, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_speed, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_cycle, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_good, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_rej, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_oee, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_avail, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_perf, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_qual, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: m4_down, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: g120_run, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: g120_fault, type: u16, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: u16 } } }
+      - { id: g120_hz, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: g120_rpm, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: g120_amp, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: g120_torque, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: g120_kw, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: line_oee, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: line_output, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: line_plan, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: line_rate, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: dt_jam, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: dt_material, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: dt_flow, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+      - { id: dt_other, type: f32, kind: measurement, access: R, owner: script, bindings: { modbus: { kind: holding_register, type: f32 } } }
+
+  water_plant_wtp:
+    description: WTP 市政水厂因果模型（50,000 m³/d，47 点）
+    default_script: wtp.lua
+    bindings:
+      opcua: {}
+    variables:
+      - { id: intake_flow, type: f32, kind: measurement, access: R, owner: script }
+      - { id: raw_tank_level, type: f32, kind: measurement, access: R, owner: script }
+      - { id: p101a_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: p101b_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: p101b_fault, type: u16, kind: measurement, access: R, owner: script }
+      - { id: xv101_open, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: raw_turbidity, type: f32, kind: measurement, access: R, owner: script }
+      - { id: raw_ph, type: f32, kind: measurement, access: R, owner: script }
+      - { id: coag_dose, type: f32, kind: measurement, access: R, owner: script }
+      - { id: coag_pump_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: coag_tank_level, type: f32, kind: measurement, access: R, owner: script }
+      - { id: flash_mixer_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: floc_speed, type: f32, kind: measurement, access: R, owner: script }
+      - { id: clarifier_turbidity, type: f32, kind: measurement, access: R, owner: script }
+      - { id: sludge_pump_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: filter1_headloss, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter2_headloss, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter3_headloss, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter1_turbidity, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter2_turbidity, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter3_turbidity, type: f32, kind: measurement, access: R, owner: script }
+      - { id: filter1_backwash, type: u16, kind: measurement, access: R, owner: script }
+      - { id: filter2_backwash, type: u16, kind: measurement, access: R, owner: script }
+      - { id: filter3_backwash, type: u16, kind: measurement, access: R, owner: script }
+      - { id: backwash_pump_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: air_blower_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: filtered_flow, type: f32, kind: measurement, access: R, owner: script }
+      - { id: fcv201_pos, type: f32, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: cl2_dose, type: f32, kind: measurement, access: R, owner: script }
+      - { id: cl2_pump_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: clearwell_level, type: f32, kind: measurement, access: R, owner: script }
+      - { id: chlorine_residual, type: f32, kind: measurement, access: R, owner: script }
+      - { id: treated_ph, type: f32, kind: measurement, access: R, owner: script }
+      - { id: treated_turbidity, type: f32, kind: measurement, access: R, owner: script }
+      - { id: p301a_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: p301b_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: p301c_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: p301a_speed, type: f32, kind: measurement, access: R, owner: script }
+      - { id: distribution_pressure, type: f32, kind: measurement, access: R, owner: script }
+      - { id: output_flow, type: f32, kind: measurement, access: R, owner: script }
+      - { id: power_kw, type: f32, kind: measurement, access: R, owner: script }
+      - { id: energy_kwh, type: f32, kind: measurement, access: R, owner: script }
+      - { id: bus_voltage, type: f32, kind: measurement, access: R, owner: script }
+      - { id: power_factor, type: f32, kind: measurement, access: R, owner: script }
+      - { id: flash_mix_level, type: f32, kind: measurement, access: R, owner: script }
+      - { id: clarifier_rake_run, type: u16, kind: setpoint, access: RW, owner: client, script_writable: true }
+      - { id: cl2_dose_sp, type: f32, kind: setpoint, access: RW, owner: client, script_writable: true }
+
+devices:
+  - { id: plant_demo, type: water_plant }
+  - { id: pv_model, type: solar_pv, bindings: { modbus: { unit_id: 1 } } }
+  - { id: genset_model, type: genset_house }
+  - { id: meters_model, type: metering_mdp, bindings: { modbus: { unit_id: 3 } } }
+  - { id: vsd_model, type: booster_station }
+  - { id: packaging_model, type: packaging_line, bindings: { modbus: { unit_id: 2 } } }
+  - { id: wtp, type: water_plant_wtp }
+
+drivers:
+  modbus_tcp:
+    protocol: modbus
+    bind: "127.0.0.1:25020"
+    devices: [pv_model, packaging_model, meters_model]
+    options: { transport: tcp }
+  opcua_server:
+    protocol: opcua
+    bind: "0.0.0.0:24840"
+    devices: [plant_demo, wtp]
+  iec104_server:
+    protocol: iec104
+    bind: "0.0.0.0:24104"
+    devices: [genset_model, vsd_model]
