@@ -328,10 +328,6 @@ function openModal(html) {
 scrim.addEventListener('click', closeOverlays);
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeOverlays();
-  if (event.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
-    event.preventDefault();
-    $('#global-search').focus();
-  }
   if (event.key === 'r' && !event.ctrlKey && !event.metaKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
     event.preventDefault();
     refreshAll();
@@ -1529,16 +1525,32 @@ async function renderLive() {
       </section>
     </div>
     <p class="caption mt-10">实时 only：本控制台不提供历史库、回填、趋势图或保留策略；写入值以服务端回执为准。</p>`;
+  // 增量刷新：保留两个搜索框的焦点与光标，做到逐键即时反馈。整页 renderLive()
+  // 会重建 DOM，输入一个字符就丢焦点——所以只重绘受影响的三块：设备栏、面板头、表体。
+  // 设备栏重绘要传当前过滤后的列表（liveRailMatches），漏传会让 liveDeviceItems
+  // 在 devices.map 上抛异常，连带后续表体更新一起中断（原「搜索无效」的根因）。
   const refresh = () => {
     state.livePage = 0;
     const list = $('#live-devices');
-    if (list) list.innerHTML = liveDeviceItems();
+    if (list) {
+      const devices = state.deviceDefs.filter(liveRailMatches);
+      list.innerHTML = devices.length ? liveDeviceItems(devices) : empty('没有匹配的设备');
+    }
     const head = $('#live-panel-head');
     if (head) head.innerHTML = livePanelHead();
     renderLiveBody();
   };
   $('#live-search').addEventListener('input', (event) => { state.liveFilter.text = event.target.value; refresh(); });
   $('#live-writable').addEventListener('change', (event) => { state.liveFilter.writable = event.target.checked; refresh(); });
+  // 左栏设备搜索此前从未绑定监听器（输入什么都不生效）；过滤只改设备栏内容，
+  // 选中设备与表格不动，因此不走 refresh() 的全量重绘。
+  $('#live-device-search')?.addEventListener('input', (event) => {
+    state.liveDeviceQuery = event.target.value;
+    const list = $('#live-devices');
+    if (!list) return;
+    const devices = state.deviceDefs.filter(liveRailMatches);
+    list.innerHTML = devices.length ? liveDeviceItems(devices) : empty('没有匹配的设备');
+  });
 }
 
 /* ---------- logs ---------- */
@@ -2739,19 +2751,6 @@ function syncDemoNavLinks() {
   link.hidden = !inUnifiedHost;
   if (inUnifiedHost) link.href = '/hmi/';
 }
-
-$('#global-search').addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter') return;
-  const needle = event.target.value.trim();
-  if (!needle) return;
-  const device = state.deviceDefs.find((item) => item.id.includes(needle));
-  if (device) location.hash = `#/devices/${encodeURIComponent(device.id)}`;
-  else {
-    state.liveFilter.text = needle;
-    if (location.hash === '#/live') renderLive().catch(fail);
-    else location.hash = '#/live';
-  }
-});
 
 (async function boot() {
   try {
